@@ -1,0 +1,73 @@
+name: Publish Portloom Site Release
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "ui/site/**"
+      - "schemas/v1/**"
+      - "ui/packages/**"
+      - "ui/package.json"
+      - "ui/package-lock.json"
+      - ".github/workflows/publish-site-release.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: publish-site-latest
+  cancel-in-progress: false
+
+jobs:
+  publish-site:
+    name: Build & publish rolling site-latest release
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+          cache: npm
+          cache-dependency-path: ui/package-lock.json
+
+      - name: Build @portloom/site and workspace packages
+        working-directory: ui
+        run: |
+          npm ci --no-audit --no-fund
+          npm run build:core
+          npm run build:angular
+          npm run build:bootstrap
+          npm run build:site
+
+      - name: Package static bundle with SHA-256 checksum
+        run: |
+          SHORT_SHA="${GITHUB_SHA::7}"
+          mkdir -p .site-release
+          tar -C ui/site/dist -czf .site-release/portloom-site.tar.gz .
+          (cd .site-release && sha256sum portloom-site.tar.gz > portloom-site.tar.gz.sha256)
+          printf '%s\n' "$SHORT_SHA" > .site-release/version.txt
+
+      - name: Update rolling public site-latest release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          SHORT_SHA="${GITHUB_SHA::7}"
+          gh release create site-latest \
+            .site-release/portloom-site.tar.gz \
+            .site-release/portloom-site.tar.gz.sha256 \
+            .site-release/version.txt \
+            --title "Portloom Site (rolling latest)" \
+            --notes "Automated static build for https://portloom.de-braighter.cloud from commit \`${GITHUB_SHA}\`." \
+            --latest=false \
+          || gh release upload site-latest \
+            .site-release/portloom-site.tar.gz \
+            .site-release/portloom-site.tar.gz.sha256 \
+            .site-release/version.txt \
+            --clobber
+          gh release edit site-latest \
+            --notes "Automated static build for https://portloom.de-braighter.cloud from commit \`${GITHUB_SHA}\` (\`${SHORT_SHA}\`)."

@@ -1,0 +1,39 @@
+# Caddy virtual host for the static Portloom showroom, docs, schemas, and llms.txt.
+# Replace PORTLOOM_HOST with portloom.de-braighter.cloud on the Infomaniak Gateway VM.
+# Zero Node.js runtime, zero database, and zero secrets required on the host.
+PORTLOOM_HOST {
+	root * /srv/portloom-site/current
+	encode zstd gzip
+
+	# Security headers
+	header {
+		X-Content-Type-Options "nosniff"
+		Referrer-Policy "strict-origin-when-cross-origin"
+		X-Frame-Options "DENY"
+		Permissions-Policy "camera=(), microphone=(), geolocation=()"
+	}
+
+	# Long-lived immutable cache for content-hashed Vite assets
+	@assets path /assets/*
+	header @assets Cache-Control "public, max-age=31536000, immutable"
+
+	# Public JSON Schemas (Draft 2020-12) — allow cross-origin IDE/CLI/LLM fetching
+	@schemas path /schemas/*
+	header @schemas {
+		Content-Type "application/schema+json; charset=utf-8"
+		Access-Control-Allow-Origin "*"
+		Cache-Control "public, max-age=3600"
+	}
+
+	# AI agent handbooks
+	@llms path /llms.txt /llms-full.txt
+	header @llms {
+		Content-Type "text/plain; charset=utf-8"
+		Access-Control-Allow-Origin "*"
+		Cache-Control "public, max-age=3600"
+	}
+
+	# Serve real files directly, fall back to index.html for Angular SPA routes
+	try_files {path} /index.html
+	file_server
+}
