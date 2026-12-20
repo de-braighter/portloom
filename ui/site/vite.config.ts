@@ -18,6 +18,12 @@ export default defineConfig({
   },
   server: {
     port: 4300,
+    proxy: {
+      '/api': {
+        target: 'http://127.0.0.1:8791',
+        changeOrigin: false,
+      },
+    },
   },
   preview: {
     port: 4300,

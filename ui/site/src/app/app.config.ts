@@ -18,7 +18,7 @@ import referenceMd from '../../contracts/content/reference.md?raw';
 import { SITE_CUSTOM_BLOCKS } from './site-blocks/site-custom-blocks.js';
 import { SiteContentComponent } from './site-content.component.js';
 import { translateSiteEn } from './site-i18n.js';
-import { createSiteMockAdapter } from './site-mock-seed.js';
+import { createSiteTransportAdapter } from './site-mock-seed.js';
 import { SiteShellComponent } from './site-shell.component.js';
 
 const CONTENT_ASSETS: Record<string, string> = {
@@ -41,7 +41,7 @@ if (!loaded.valid || !loaded.compiled) {
 const siteClient = new PortloomClient({
   manifest: loaded.compiled,
   openApi: loaded.openApi,
-  transport: createSiteMockAdapter(loaded.openApi),
+  transport: createSiteTransportAdapter(),
 });
 
 const SITE_WIDGET_KIT: WidgetKit = {

@@ -9,6 +9,8 @@ on:
       - "ui/packages/**"
       - "ui/package.json"
       - "ui/package-lock.json"
+      - "go/**"
+      - "deploy/infomaniak/**"
       - ".github/workflows/publish-site-release.yml"
   workflow_dispatch:
 
@@ -35,6 +37,11 @@ jobs:
           cache: npm
           cache-dependency-path: ui/package-lock.json
 
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go/go.mod
+          cache-dependency-path: go/go.sum
+
       - name: Build @portloom/site and workspace packages
         working-directory: ui
         run: |
@@ -43,6 +50,18 @@ jobs:
           npm run build:angular
           npm run build:bootstrap
           npm run build:site
+
+      - name: Build static Linux portloom-site-server (Go 1.26 + SQLite)
+        working-directory: go
+        env:
+          CGO_ENABLED: "0"
+          GOOS: linux
+          GOARCH: amd64
+        run: |
+          go test ./cmd/portloom-site-server/...
+          mkdir -p ../.site-release
+          go build -trimpath -ldflags="-s -w" -o ../.site-release/portloom-site-server ./cmd/portloom-site-server
+          (cd ../.site-release && sha256sum portloom-site-server > portloom-site-server.sha256)
 
       - name: Package static bundle with SHA-256 checksum
         run: |
@@ -60,14 +79,18 @@ jobs:
           gh release create site-latest \
             .site-release/portloom-site.tar.gz \
             .site-release/portloom-site.tar.gz.sha256 \
+            .site-release/portloom-site-server \
+            .site-release/portloom-site-server.sha256 \
             .site-release/version.txt \
-            --title "Portloom Site (rolling latest)" \
-            --notes "Automated static build for https://portloom.de-braighter.cloud from commit \`${GITHUB_SHA}\`." \
+            --title "Portloom Site & Go SQLite API (rolling latest)" \
+            --notes "Automated build for https://portloom.de-braighter.cloud from commit \`${GITHUB_SHA}\`." \
             --latest=false \
           || gh release upload site-latest \
             .site-release/portloom-site.tar.gz \
             .site-release/portloom-site.tar.gz.sha256 \
+            .site-release/portloom-site-server \
+            .site-release/portloom-site-server.sha256 \
             .site-release/version.txt \
             --clobber
           gh release edit site-latest \
-            --notes "Automated static build for https://portloom.de-braighter.cloud from commit \`${GITHUB_SHA}\` (\`${SHORT_SHA}\`)."
+            --notes "Automated static + Go/SQLite API build for https://portloom.de-braighter.cloud from commit \`${GITHUB_SHA}\` (\`${SHORT_SHA}\`)."

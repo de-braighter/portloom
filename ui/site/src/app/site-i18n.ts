@@ -32,13 +32,13 @@ export const SITE_MESSAGES: Record<string, string> = {
   'reference.hero.subtitle': 'Every $def, property, type, constraint, and canonical URL generated directly from schemas/v1/*.schema.json.',
 
   'feedback.title': 'Questions, runtime requests, or example ideas?',
-  'feedback.submit': 'Record feedback (Browser Twin)',
+  'feedback.submit': 'Send feedback',
   'feedback.field.email': 'Your email',
   'feedback.field.emailPlaceholder': 'engineer@example.com',
   'feedback.field.topic': 'Topic',
   'feedback.field.message': 'Message',
   'feedback.field.messagePlaceholder': 'Tell us which runtime adapter, schema detail, or playground preset would help most.',
-  'feedback.toastSuccess': 'Feedback recorded locally via Portloom BrowserMockAdapter — zero backend required.',
+  'feedback.toastSuccess': 'Thank you — your message was saved by the Portloom Go + SQLite runtime.',
 
   'cta.backShowroom': '← Back to Home',
   'cta.tryPlayground': 'Open Live YAML Playground →',

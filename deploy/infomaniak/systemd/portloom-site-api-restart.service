@@ -1,0 +1,6 @@
+[Unit]
+Description=Restart portloom-site-api.service after binary update
+
+[Service]
+Type=oneshot
+ExecStart=/bin/systemctl try-restart portloom-site-api.service

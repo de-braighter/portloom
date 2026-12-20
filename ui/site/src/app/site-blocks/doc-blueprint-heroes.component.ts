@@ -580,7 +580,7 @@ export class ReferenceHeroComponent {
                     <pl-chalk-box variant="hatched" [seed]="2749" class="h-100">
                       <div class="p-2 px-3 text-center">
                         <div class="pb-1 mb-1 pl-chalk-head" data-pl-chalk-divider>Direct Inquiry</div>
-                        <div class="pl-chalk-sub">Dogfooded Portloom act: submitSiteFeedback</div>
+                        <div class="pl-chalk-sub">Portloom Go 1.26 + SQLite Outbox Runtime</div>
                       </div>
                     </pl-chalk-box>
                   </div>
@@ -596,12 +596,12 @@ export class ReferenceHeroComponent {
             <span class="pl-bp-metric-label">OPEN SOURCE</span>
           </div>
           <div class="pl-bp-metric-cell">
-            <span class="pl-bp-metric-num">GITHUB</span>
-            <span class="pl-bp-metric-label">ISSUES &amp; PRs</span>
+            <span class="pl-bp-metric-num">GO + SQLITE</span>
+            <span class="pl-bp-metric-label">LIVE PORTLOOM API</span>
           </div>
           <div class="pl-bp-metric-cell">
-            <span class="pl-bp-metric-num">100%</span>
-            <span class="pl-bp-metric-label">PORTLOOM ACT</span>
+            <span class="pl-bp-metric-num">OUTBOX</span>
+            <span class="pl-bp-metric-label">PERSISTED RECEIPTS</span>
           </div>
         </div>
       </section>

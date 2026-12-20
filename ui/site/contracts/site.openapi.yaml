@@ -2,7 +2,7 @@ openapi: 3.1.0
 info:
   title: Portloom Website Contract
   version: 1.0.0
-  description: OpenAPI 3.1 + x-portloom v1.0 contract powering portloom.de-braighter.cloud itself.
+  description: OpenAPI 3.1 + x-portloom v1.0 contract powering portloom.de-braighter.cloud itself (Go 1.26 + SQLite runtime).
 
 x-portloom:
   version: "1.0"
@@ -19,19 +19,37 @@ x-portloom:
       flows:
         getSummary:
           outcome:
+            mutator: compute-site-summary
             commit: none
 
     siteFeedback:
+      key: receiptId
       model:
         fromSchema: FeedbackRequestDto
+        addFields:
+          receiptId:
+            type: string
+          receivedAt:
+            type: string
+            format: date-time
+      binding:
+        relational:
+          table: site_feedback
+          primaryKey: receiptId
+          optimisticLock: version
+          indexes:
+            - fields: [receivedAt]
+            - fields: [topic]
       flows:
         submit:
           when:
             guards: [feedback-non-empty]
           outcome:
+            mutator: stamp-feedback-receipt
             commit: insert
             emit:
               - channel: feedbackEvents
+                orderingKeyFrom: receiptId
                 eventType: site.feedback.submitted.v1
                 projection:
                   fromSchema: FeedbackReceiptDto
@@ -63,7 +81,7 @@ paths:
               $ref: "#/components/schemas/FeedbackRequestDto"
       responses:
         "201":
-          description: Feedback recorded locally in BrowserMockAdapter
+          description: Feedback persisted in SQLite with transactional outbox event
           content:
             application/json:
               schema:
@@ -89,7 +107,7 @@ components:
       type: object
       required: [email, topic, message]
       properties:
-        email: { type: string, format: email }
+        email: { type: string, format: email, maxLength: 254 }
         topic:
           type: string
           enum: [RUNTIME_ADAPTER, SCHEMA_QUESTION, PLAYGROUND_IDEA, DOCUMENTATION]
