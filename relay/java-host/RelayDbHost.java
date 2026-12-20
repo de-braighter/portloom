@@ -90,7 +90,7 @@ public final class RelayDbHost {
     public static void main(String[] args) throws Exception {
         String dbName = args.length > 0 && !args[0].isBlank() ? args[0].trim() : "portloom_relay";
         String jdbcMemUrl = "jdbc:h2:mem:" + dbName
-                + ";DB_CLOSE_DELAY=-1;MODE=PostgreSQL;DATABASE_TO_LOWER=TRUE";
+                + ";DB_CLOSE_DELAY=-1;MODE=PostgreSQL;DATABASE_TO_LOWER=TRUE;LOCK_TIMEOUT=10000";
 
         Class.forName("org.h2.Driver");
         Connection keepAlive = DriverManager.getConnection(jdbcMemUrl, "sa", "");

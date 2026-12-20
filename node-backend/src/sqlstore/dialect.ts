@@ -91,11 +91,47 @@ class PgSqlDatabase implements SqlDatabase {
 
   public constructor(dsn: string) {
     const disableSsl = dsn.toLowerCase().includes("sslmode=disable");
+    const cleanDsn = disableSsl ? dsn.replace(/([?&])sslmode=disable(&|$)/i, (_m, p1, p2) => (p2 === "&" ? p1 : "")) : dsn;
     this.pool = new pg.Pool({
-      connectionString: dsn,
+      connectionString: cleanDsn,
       ssl: disableSsl ? false : undefined,
-      max: 8,
+      max: 4,
+      connectionTimeoutMillis: 10000,
     });
+    this.pool.on("error", () => {
+      // Prevent idle client socket resets from crashing the process; broken clients are evicted by pg-pool.
+    });
+  }
+
+  private static isTransientDisconnect(err: unknown): boolean {
+    const msg = err instanceof Error ? err.message : String(err);
+    return (
+      msg.includes("Connection terminated unexpectedly") ||
+      msg.includes("ECONNRESET") ||
+      msg.includes("Connection ended unexpectedly")
+    );
+  }
+
+  private async runPoolQuery(sql: string, values: unknown[]): Promise<pg.QueryResult> {
+    const txClient = this.txStorage.getStore();
+    const params = normalizePgParams(values);
+    if (txClient) {
+      return txClient.query({ text: sql, values: params });
+    }
+    let lastErr: unknown;
+    for (let attempt = 1; attempt <= 4; attempt += 1) {
+      try {
+        // Never pass a statement `name` so H2 PgServer and PostgreSQL use unnamed statements.
+        return await this.pool.query({ text: sql, values: params });
+      } catch (err) {
+        lastErr = err;
+        if (!PgSqlDatabase.isTransientDisconnect(err) || attempt === 4) {
+          throw err;
+        }
+        await new Promise((r) => setTimeout(r, 150 * attempt));
+      }
+    }
+    throw lastErr;
   }
 
   public placeholder(index: number): string {
@@ -111,15 +147,12 @@ class PgSqlDatabase implements SqlDatabase {
   }
 
   public async query(sql: string, values: unknown[] = []): Promise<SqlRow[]> {
-    const runner = this.txStorage.getStore() ?? this.pool;
-    // Never pass a statement `name` so H2 PgServer and PostgreSQL use unnamed statements.
-    const res = await runner.query({ text: sql, values: normalizePgParams(values) });
+    const res = await this.runPoolQuery(sql, values);
     return res.rows as SqlRow[];
   }
 
   public async exec(sql: string, values: unknown[] = []): Promise<SqlExecResult> {
-    const runner = this.txStorage.getStore() ?? this.pool;
-    const res = await runner.query({ text: sql, values: normalizePgParams(values) });
+    const res = await this.runPoolQuery(sql, values);
     return { rowCount: res.rowCount ?? 0 };
   }
 
@@ -127,7 +160,21 @@ class PgSqlDatabase implements SqlDatabase {
     if (this.txStorage.getStore()) {
       return fn();
     }
-    const client = await this.pool.connect();
+    let client: pg.PoolClient | undefined;
+    for (let attempt = 1; attempt <= 4; attempt += 1) {
+      try {
+        client = await this.pool.connect();
+        break;
+      } catch (err) {
+        if (!PgSqlDatabase.isTransientDisconnect(err) || attempt === 4) {
+          throw err;
+        }
+        await new Promise((r) => setTimeout(r, 150 * attempt));
+      }
+    }
+    if (!client) {
+      throw new Error("Failed to acquire PostgreSQL connection");
+    }
     try {
       await client.query("BEGIN");
       const result = await this.txStorage.run(client, fn);

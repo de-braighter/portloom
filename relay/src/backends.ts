@@ -440,18 +440,30 @@ export async function startAllAvailableBackends(ctx: BackendLaunchContext): Prom
       inventory.push(candidate.descriptor);
       continue;
     }
-    try {
-      const running = await candidate.launch(ctx);
-      active.push(running);
+    let lastLaunchErr: unknown;
+    let launched: RunningBackend | undefined;
+    for (let attempt = 1; attempt <= 2; attempt += 1) {
+      try {
+        launched = await candidate.launch(ctx);
+        break;
+      } catch (err) {
+        lastLaunchErr = err;
+        if (attempt < 2) {
+          await new Promise((r) => setTimeout(r, 600));
+        }
+      }
+    }
+    if (launched) {
+      active.push(launched);
       inventory.push({
-        id: running.id,
-        language: running.language,
-        label: running.label,
+        id: launched.id,
+        language: launched.language,
+        label: launched.label,
         status: 'ACTIVE',
-        binaryOrEntry: running.binaryOrEntry,
+        binaryOrEntry: launched.binaryOrEntry,
       });
-    } catch (err) {
-      const reason = err instanceof Error ? err.message : String(err);
+    } else {
+      const reason = lastLaunchErr instanceof Error ? lastLaunchErr.message : String(lastLaunchErr);
       inventory.push({
         ...candidate.descriptor,
         status: 'FAILED_START',
