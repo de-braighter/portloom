@@ -92,12 +92,32 @@ class PgSqlDatabase implements SqlDatabase {
   public constructor(dsn: string) {
     const disableSsl = dsn.toLowerCase().includes("sslmode=disable");
     const cleanDsn = disableSsl ? dsn.replace(/([?&])sslmode=disable(&|$)/i, (_m, p1, p2) => (p2 === "&" ? p1 : "")) : dsn;
-    this.pool = new pg.Pool({
-      connectionString: cleanDsn,
-      ssl: disableSsl ? false : undefined,
-      max: 4,
-      connectionTimeoutMillis: 10000,
-    });
+    let poolConfig: pg.PoolConfig;
+    try {
+      const parsed = new URL(cleanDsn);
+      const explicitPassword = decodeURIComponent(parsed.password);
+      // Do not pass `connectionString` when URL parsing succeeds: `node-pg` treats an empty string
+      // password in `connectionString` as falsy and falls back to ambient `process.env.PGPASSWORD`
+      // (e.g. `PGPASSWORD=root` pre-set on GitHub Actions `windows-latest` runners).
+      poolConfig = {
+        host: parsed.hostname || "127.0.0.1",
+        port: parsed.port ? Number.parseInt(parsed.port, 10) : 5432,
+        user: decodeURIComponent(parsed.username),
+        password: () => explicitPassword,
+        database: decodeURIComponent(parsed.pathname.replace(/^\//, "")),
+        ssl: disableSsl ? false : undefined,
+        max: 4,
+        connectionTimeoutMillis: 10000,
+      };
+    } catch {
+      poolConfig = {
+        connectionString: cleanDsn,
+        ssl: disableSsl ? false : undefined,
+        max: 4,
+        connectionTimeoutMillis: 10000,
+      };
+    }
+    this.pool = new pg.Pool(poolConfig);
     this.pool.on("error", () => {
       // Prevent idle client socket resets from crashing the process; broken clients are evicted by pg-pool.
     });
