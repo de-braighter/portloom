@@ -1,0 +1,31 @@
+{
+  "name": "@portloom/client-core",
+  "version": "1.0.0",
+  "license": "Apache-2.0",
+  "description": "Framework-neutral Portloom UI manifest parser, cross-contract validator, workspace desugarer, schema validator, filter engine, and transport adapters.",
+  "type": "module",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    }
+  },
+  "files": [
+    "dist"
+  ],
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "typecheck": "tsc -p tsconfig.json --noEmit"
+  },
+  "dependencies": {
+    "yaml": "^2.7.0"
+  },
+  "homepage": "https://portloom.de-braighter.cloud",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/de-braighter/portloom.git",
+    "directory": "ui/packages/client-core"
+  }
+}

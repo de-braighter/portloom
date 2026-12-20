@@ -1,0 +1,27 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "portloom-py"
+version = "0.1.0"
+license = "Apache-2.0"
+description = "Polyglot Python 3.14 runtime, spec parser, validator, codegen, SQL store, HTTP server, and test-control server for Portloom."
+requires-python = ">=3.12"
+dependencies = [
+    "pyyaml>=6.0",
+    "pg8000>=1.31",
+    "cryptography>=42.0",
+]
+
+[project.optional-dependencies]
+dev = ["pytest>=8.0"]
+test = ["pytest>=8.0"]
+
+[project.urls]
+Homepage = "https://portloom.de-braighter.cloud"
+Repository = "https://github.com/de-braighter/portloom"
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]

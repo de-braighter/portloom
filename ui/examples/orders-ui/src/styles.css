@@ -1,0 +1,7 @@
+/* Pure CSS imports: Bootstrap 5 stylesheet + lean Portloom native <dialog> styles. Zero Bootstrap JS. */
+@import 'bootstrap/dist/css/bootstrap.min.css';
+@import '@portloom/angular-bootstrap/styles.css';
+
+body {
+  font-family: system-ui, -apple-system, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif;
+}

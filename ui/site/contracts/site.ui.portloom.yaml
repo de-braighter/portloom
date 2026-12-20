@@ -1,0 +1,183 @@
+version: "1.0"
+contract: ./site.openapi.yaml
+defaultRoute: /
+unauthenticatedRoute: /
+
+navigation:
+  - { labelKey: nav.showroom, icon: sparkles, to: / }
+  - { labelKey: nav.manifesto, icon: book, to: /manifesto }
+  - { labelKey: nav.quickstart, icon: terminal, to: /docs/quickstart }
+  - { labelKey: nav.primitives, icon: layers, to: /docs/primitives }
+  - { labelKey: nav.stacks, icon: cpu, to: /docs/stacks }
+  - { labelKey: nav.reference, icon: file-code, to: /docs/reference }
+
+# --- Primitive 1: Global Schema Presentation Hints ---
+schemas:
+  FeedbackRequestDto:
+    labelTemplate: "{{topic}}"
+    fields:
+      email:
+        labelKey: feedback.field.email
+        placeholderKey: feedback.field.emailPlaceholder
+        autocomplete: email
+      topic:
+        labelKey: feedback.field.topic
+        widget: select
+        tones:
+          RUNTIME_ADAPTER: primary
+          SCHEMA_QUESTION: info
+          PLAYGROUND_IDEA: success
+          DOCUMENTATION: neutral
+      message:
+        labelKey: feedback.field.message
+        placeholderKey: feedback.field.messagePlaceholder
+        widget: textarea
+
+# --- Primitives 2, 3 & 4: Every Page of portloom.de-braighter.cloud ---
+pages:
+  home:
+    route: /
+    titleKey: home.pageTitle
+    access: public
+    shell: custom.site-home
+    load:
+      siteMeta:
+        operationId: getSiteSummary
+        required: false
+    blocks:
+      - slot: main
+        kind: custom
+        customHook: site-hero
+        inputs:
+          summary: siteMeta
+
+      - slot: main
+        kind: custom
+        customHook: architecture-comparison
+        inputs:
+          summary: siteMeta
+
+      - slot: main
+        kind: custom
+        customHook: live-yaml-playground
+
+      - slot: main
+        kind: content
+        variant: links
+        links:
+          - { labelKey: cta.readManifesto, to: /manifesto }
+          - { labelKey: cta.quickstart, to: /docs/quickstart }
+          - { labelKey: cta.primitives, to: /docs/primitives }
+          - { labelKey: cta.stacks, to: /docs/stacks }
+          - { labelKey: cta.reference, to: /docs/reference }
+
+  manifesto:
+    route: /manifesto
+    titleKey: manifesto.pageTitle
+    access: public
+    shell: custom.site-editorial
+    blocks:
+      - kind: content
+        variant: hero
+        titleKey: manifesto.hero.title
+        subtitleKey: manifesto.hero.subtitle
+      - kind: content
+        variant: prose
+        markdownRef: ./content/manifesto.md
+      - kind: content
+        variant: links
+        links:
+          - { labelKey: cta.backShowroom, to: / }
+          - { labelKey: cta.quickstart, to: /docs/quickstart }
+          - { labelKey: cta.primitives, to: /docs/primitives }
+
+  docsQuickstart:
+    route: /docs/quickstart
+    titleKey: quickstart.pageTitle
+    access: public
+    shell: custom.site-docs
+    blocks:
+      - kind: content
+        variant: hero
+        titleKey: quickstart.hero.title
+        subtitleKey: quickstart.hero.subtitle
+      - kind: content
+        variant: prose
+        markdownRef: ./content/quickstart.md
+      - kind: act
+        variant: inline
+        operationId: submitSiteFeedback
+        titleKey: feedback.title
+        submitLabelKey: feedback.submit
+        tone: primary
+        onSuccess:
+          toastKey: feedback.toastSuccess
+          toastTone: success
+      - kind: content
+        variant: links
+        links:
+          - { labelKey: cta.primitives, to: /docs/primitives }
+          - { labelKey: cta.stacks, to: /docs/stacks }
+          - { labelKey: cta.reference, to: /docs/reference }
+
+  docsPrimitives:
+    route: /docs/primitives
+    titleKey: primitives.pageTitle
+    access: public
+    shell: custom.site-docs
+    blocks:
+      - kind: content
+        variant: hero
+        titleKey: primitives.hero.title
+        subtitleKey: primitives.hero.subtitle
+      - kind: content
+        variant: prose
+        markdownRef: ./content/primitives.md
+      - kind: content
+        variant: links
+        links:
+          - { labelKey: cta.quickstart, to: /docs/quickstart }
+          - { labelKey: cta.stacks, to: /docs/stacks }
+          - { labelKey: cta.reference, to: /docs/reference }
+
+  docsStacks:
+    route: /docs/stacks
+    titleKey: stacks.pageTitle
+    access: public
+    shell: custom.site-docs
+    blocks:
+      - kind: content
+        variant: hero
+        titleKey: stacks.hero.title
+        subtitleKey: stacks.hero.subtitle
+      - kind: content
+        variant: prose
+        markdownRef: ./content/stacks.md
+      - kind: content
+        variant: links
+        links:
+          - { labelKey: cta.primitives, to: /docs/primitives }
+          - { labelKey: cta.reference, to: /docs/reference }
+          - { labelKey: cta.backShowroom, to: / }
+
+  docsReference:
+    route: /docs/reference
+    titleKey: reference.pageTitle
+    access: public
+    shell: custom.site-docs
+    blocks:
+      - kind: content
+        variant: hero
+        titleKey: reference.hero.title
+        subtitleKey: reference.hero.subtitle
+      - kind: custom
+        customHook: schema-downloads
+      - kind: content
+        variant: prose
+        markdownRef: ./content/reference.md
+      - kind: content
+        variant: links
+        links:
+          - { labelKey: cta.backShowroom, to: / }
+          - { labelKey: cta.quickstart, to: /docs/quickstart }
+          - { labelKey: cta.primitives, to: /docs/primitives }

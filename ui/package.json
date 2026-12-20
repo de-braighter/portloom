@@ -1,0 +1,52 @@
+{
+  "name": "portloom-ui",
+  "private": true,
+  "version": "1.0.0",
+  "license": "Apache-2.0",
+  "description": "Portloom minimal 4-primitive consumer and UI workspace.",
+  "type": "module",
+  "workspaces": [
+    "packages/*",
+    "examples/*",
+    "site"
+  ],
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "build:core": "npm run build --workspace=@portloom/client-core",
+    "build:codegen": "npm run build --workspace=@portloom/ui-codegen",
+    "build:angular": "npm run build --workspace=@portloom/angular",
+    "build:bootstrap": "npm run build --workspace=@portloom/angular-bootstrap",
+    "build:ui-e2e": "npm run build --workspace=@portloom/ui-e2e",
+    "build:react": "npm run build --workspace=@portloom/react",
+    "build:vue": "npm run build --workspace=@portloom/vue",
+    "build:example": "npm run build --workspace=@portloom/example-orders-ui",
+    "build:example-react": "npm run build --workspace=@portloom/example-orders-ui-react",
+    "dev:example-react": "npm run dev --workspace=@portloom/example-orders-ui-react",
+    "build:example-vue": "npm run build --workspace=@portloom/example-orders-ui-vue",
+    "dev:example-vue": "npm run dev --workspace=@portloom/example-orders-ui-vue",
+    "build:site": "npm run build --workspace=@portloom/site",
+    "dev:site": "npm run dev --workspace=@portloom/site",
+    "build": "npm run build:core && npm run build:codegen && npm run build:angular && npm run build:bootstrap && npm run build:react && npm run build:vue && npm run build:ui-e2e && npm run build:example && npm run build:example-react && npm run build:example-vue && npm run build:site",
+    "codegen:example": "npm run codegen --workspace=@portloom/example-orders-ui",
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "typecheck": "npm run typecheck --workspaces --if-present",
+    "clean": "node -e \"const fs=require('fs'); for (const p of ['packages/client-core/dist','packages/ui-codegen/dist','packages/angular/dist','packages/angular-bootstrap/dist','packages/react/dist','packages/vue/dist','packages/ui-e2e/dist','examples/orders-ui/dist','examples/orders-ui-react/dist','examples/orders-ui-vue/dist','site/dist']) fs.rmSync(p,{recursive:true,force:true});\""
+  },
+  "devDependencies": {
+    "@types/node": "^22.13.0",
+    "ajv": "^8.17.1",
+    "jsdom": "^26.0.0",
+    "typescript": "~5.8.2",
+    "vite": "^6.2.6",
+    "vitest": "^3.1.1"
+  },
+  "homepage": "https://portloom.de-braighter.cloud",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/de-braighter/portloom.git",
+    "directory": "ui"
+  }
+}

@@ -1,0 +1,104 @@
+openapi: 3.1.0
+info:
+  title: Portloom Website Contract
+  version: 1.0.0
+  description: OpenAPI 3.1 + x-portloom v1.0 contract powering portloom.de-braighter.cloud itself.
+
+x-portloom:
+  version: "1.0"
+
+  channels:
+    feedbackEvents:
+      kind: event-stream
+      guaranteed: outbox
+
+  slices:
+    siteSummary:
+      model:
+        fromSchema: SiteSummaryDto
+      flows:
+        getSummary:
+          outcome:
+            commit: none
+
+    siteFeedback:
+      model:
+        fromSchema: FeedbackRequestDto
+      flows:
+        submit:
+          when:
+            guards: [feedback-non-empty]
+          outcome:
+            commit: insert
+            emit:
+              - channel: feedbackEvents
+                eventType: site.feedback.submitted.v1
+                projection:
+                  fromSchema: FeedbackReceiptDto
+
+paths:
+  /api/site/summary:
+    get:
+      operationId: getSiteSummary
+      x-portloom:
+        flow: siteSummary.getSummary
+      responses:
+        "200":
+          description: Site architecture summary metrics
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SiteSummaryDto"
+
+  /api/site/feedback:
+    post:
+      operationId: submitSiteFeedback
+      x-portloom:
+        flow: siteFeedback.submit
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/FeedbackRequestDto"
+      responses:
+        "201":
+          description: Feedback recorded locally in BrowserMockAdapter
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/FeedbackReceiptDto"
+
+components:
+  schemas:
+    SiteSummaryDto:
+      type: object
+      required:
+        [backendPrimitives, uiPrimitives, e2eChecks, traditionalLoc, portloomLines, pureFunctions, schemasCount]
+      properties:
+        backendPrimitives: { type: integer }
+        uiPrimitives: { type: integer }
+        e2eChecks: { type: integer }
+        traditionalLoc: { type: integer }
+        traditionalFiles: { type: integer }
+        portloomLines: { type: integer }
+        pureFunctions: { type: integer }
+        schemasCount: { type: integer }
+
+    FeedbackRequestDto:
+      type: object
+      required: [email, topic, message]
+      properties:
+        email: { type: string, format: email }
+        topic:
+          type: string
+          enum: [RUNTIME_ADAPTER, SCHEMA_QUESTION, PLAYGROUND_IDEA, DOCUMENTATION]
+        message: { type: string, minLength: 10, maxLength: 1500 }
+
+    FeedbackReceiptDto:
+      type: object
+      required: [receiptId, topic, receivedAt]
+      properties:
+        receiptId: { type: string }
+        topic: { type: string }
+        receivedAt: { type: string, format: date-time }

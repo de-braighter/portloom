@@ -1,0 +1,21 @@
+{
+  "name": "@portloom/relay",
+  "version": "1.0.0",
+  "private": true,
+  "license": "Apache-2.0",
+  "type": "module",
+  "description": "Wild-Mix Polyglot Relay & Cross-Matrix Runner (M x N) for Portloom.",
+  "scripts": {
+    "relay": "node src/cli.ts",
+    "test": "node --test tests/relay.test.ts"
+  },
+  "engines": {
+    "node": ">=24.0.0"
+  },
+  "homepage": "https://portloom.de-braighter.cloud",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/de-braighter/portloom.git",
+    "directory": "relay"
+  }
+}

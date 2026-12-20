@@ -1,0 +1,894 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://portloom.de-braighter.cloud/schemas/v1/ui-e2e-portloom.schema.json",
+  "title": "Portloom Minimal Orthogonal Frontend & Full-Stack UI E2E Specification (ui-e2e.portloom.yaml v1.0)",
+  "description": "Framework-neutral, code-free 4-primitive UI E2E delta manifest (Actors, Fixtures, Witnesses, Journeys) pairing with ui.portloom.yaml v1.0 and OpenAPI 3.1 for hermetic contract-simulated browser verification and optional full-stack Glass-to-DB runs.",
+  "type": "object",
+  "$defs": {
+    "HookId": {
+      "type": "string",
+      "pattern": "^[a-z][a-z0-9]*(-[a-z0-9]+)*$",
+      "description": "Kebab-case hook identifier matching ui.portloom.yaml customHook or effectHook."
+    },
+    "Identifier": {
+      "type": "string",
+      "pattern": "^[a-zA-Z][a-zA-Z0-9_]*$"
+    },
+    "RoutePath": {
+      "type": "string",
+      "pattern": "^/[a-zA-Z0-9_:/-]*$"
+    },
+    "I18nKey": {
+      "type": "string",
+      "pattern": "^[a-zA-Z0-9_.-]+$"
+    },
+    "SemanticTone": {
+      "type": "string",
+      "enum": [
+        "neutral",
+        "info",
+        "primary",
+        "success",
+        "warning",
+        "danger"
+      ]
+    },
+    "IsoDuration": {
+      "type": "string",
+      "format": "duration",
+      "pattern": "^P(?!$)(\\d+D)?(T(?=\\d)(\\d+H)?(\\d+M)?(\\d+(\\.\\d+)?S)?)?$",
+      "description": "Portable ISO-8601 day-time duration ('PnDTnHnMn.nS'); calendar units (Y, M months, W) are excluded."
+    },
+    "PayloadOrRef": {
+      "description": "Reference to a named entry in 'fixtures' or an inline object/array payload (objects support 'from: <fixtureName>' inheritance).",
+      "oneOf": [
+        {
+          "$ref": "#/$defs/Identifier"
+        },
+        {
+          "type": "object",
+          "additionalProperties": true
+        },
+        {
+          "type": "array",
+          "items": {}
+        }
+      ]
+    },
+    "ViewportSpec": {
+      "type": "object",
+      "required": [
+        "width",
+        "height"
+      ],
+      "properties": {
+        "width": {
+          "type": "integer",
+          "minimum": 240,
+          "maximum": 7680
+        },
+        "height": {
+          "type": "integer",
+          "minimum": 240,
+          "maximum": 4320
+        }
+      },
+      "additionalProperties": false
+    },
+    "UiActorDefinition": {
+      "type": "object",
+      "description": "Primitive 1: Named UI session persona for route access, requiredScopes, and navigation gating checks.",
+      "properties": {
+        "displayName": {
+          "type": "string"
+        },
+        "userId": {
+          "type": "string"
+        },
+        "tenantId": {
+          "type": "string"
+        },
+        "scopes": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "uniqueItems": true
+        },
+        "roles": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "uniqueItems": true
+        },
+        "claims": {
+          "type": "object",
+          "additionalProperties": true
+        }
+      },
+      "additionalProperties": false
+    },
+    "FixtureDefinition": {
+      "description": "Primitive 2: OpenAPI-validated form input or simulated API payload supporting single-inheritance via 'from'.",
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "from": {
+              "$ref": "#/$defs/Identifier"
+            }
+          },
+          "additionalProperties": true
+        },
+        {
+          "type": "array",
+          "items": {}
+        }
+      ]
+    },
+    "AriaTarget": {
+      "type": "object",
+      "description": "Selector-free W3C ARIA locator scoped inside '[data-pl-hook=\"<hookId>\"]'.",
+      "required": [
+        "role"
+      ],
+      "properties": {
+        "role": {
+          "type": "string",
+          "enum": [
+            "button",
+            "link",
+            "textbox",
+            "spinbutton",
+            "combobox",
+            "listbox",
+            "option",
+            "checkbox",
+            "switch",
+            "radio",
+            "slider",
+            "tab",
+            "dialog",
+            "alertdialog",
+            "alert",
+            "status",
+            "region",
+            "table",
+            "row",
+            "cell",
+            "heading",
+            "img"
+          ]
+        },
+        "name": {
+          "type": "string"
+        },
+        "nameKey": {
+          "$ref": "#/$defs/I18nKey"
+        }
+      },
+      "additionalProperties": false
+    },
+    "AriaMicroStep": {
+      "type": "object",
+      "description": "Declarative, code-free ARIA micro-interaction or browser side-effect check for custom UI hooks.",
+      "properties": {
+        "fill": {
+          "type": "object",
+          "required": [
+            "target",
+            "value"
+          ],
+          "properties": {
+            "target": {
+              "$ref": "#/$defs/AriaTarget"
+            },
+            "value": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "boolean"
+                }
+              ]
+            }
+          },
+          "additionalProperties": false
+        },
+        "click": {
+          "type": "object",
+          "required": [
+            "target"
+          ],
+          "properties": {
+            "target": {
+              "$ref": "#/$defs/AriaTarget"
+            }
+          },
+          "additionalProperties": false
+        },
+        "select": {
+          "type": "object",
+          "required": [
+            "target",
+            "option"
+          ],
+          "properties": {
+            "target": {
+              "$ref": "#/$defs/AriaTarget"
+            },
+            "option": {
+              "type": "string"
+            }
+          },
+          "additionalProperties": false
+        },
+        "press": {
+          "type": "object",
+          "required": [
+            "key"
+          ],
+          "properties": {
+            "key": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          "additionalProperties": false
+        },
+        "expectAria": {
+          "type": "object",
+          "required": [
+            "target"
+          ],
+          "properties": {
+            "target": {
+              "$ref": "#/$defs/AriaTarget"
+            },
+            "visible": {
+              "type": "boolean"
+            },
+            "value": {
+              "type": "string"
+            },
+            "textContains": {
+              "type": "string"
+            },
+            "checked": {
+              "type": "boolean"
+            },
+            "expanded": {
+              "type": "boolean"
+            },
+            "invalid": {
+              "type": "boolean"
+            }
+          },
+          "additionalProperties": false
+        },
+        "expectEffect": {
+          "type": "object",
+          "required": [
+            "kind"
+          ],
+          "properties": {
+            "kind": {
+              "type": "string",
+              "enum": [
+                "clipboard",
+                "download"
+              ]
+            },
+            "contains": {
+              "type": "string"
+            },
+            "filenamePattern": {
+              "type": "string"
+            }
+          },
+          "additionalProperties": false
+        }
+      },
+      "oneOf": [
+        {
+          "required": [
+            "fill"
+          ]
+        },
+        {
+          "required": [
+            "click"
+          ]
+        },
+        {
+          "required": [
+            "select"
+          ]
+        },
+        {
+          "required": [
+            "press"
+          ]
+        },
+        {
+          "required": [
+            "expectAria"
+          ]
+        },
+        {
+          "required": [
+            "expectEffect"
+          ]
+        }
+      ],
+      "additionalProperties": false
+    },
+    "UiExpectation": {
+      "type": "object",
+      "description": "Framework-neutral, i18n-resilient UI state and semantic DOM assertions.",
+      "properties": {
+        "route": {
+          "$ref": "#/$defs/RoutePath"
+        },
+        "pageKey": {
+          "$ref": "#/$defs/Identifier"
+        },
+        "pageState": {
+          "$ref": "#/$defs/Identifier"
+        },
+        "toastKey": {
+          "$ref": "#/$defs/I18nKey"
+        },
+        "toastTone": {
+          "$ref": "#/$defs/SemanticTone"
+        },
+        "dialogOpen": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "$ref": "#/$defs/Identifier"
+            }
+          ]
+        },
+        "allowedFlows": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "uniqueItems": true,
+          "description": "Expected enabled OpenAPI operationIds rendered in the UI flow-bar from response '_allowedFlows' (pass [] to assert no flows are currently allowed)."
+        },
+        "hiddenNav": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/RoutePath"
+          },
+          "uniqueItems": true
+        },
+        "badge": {
+          "type": "object",
+          "required": [
+            "field",
+            "value"
+          ],
+          "properties": {
+            "field": {
+              "$ref": "#/$defs/Identifier"
+            },
+            "value": {
+              "type": "string"
+            },
+            "tone": {
+              "$ref": "#/$defs/SemanticTone"
+            }
+          },
+          "additionalProperties": false
+        },
+        "fieldInvalid": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "string"
+          },
+          "uniqueItems": true
+        },
+        "visualSnapshot": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "string",
+              "minLength": 1
+            }
+          ]
+        }
+      },
+      "additionalProperties": false
+    },
+    "OperationExchange": {
+      "type": "object",
+      "properties": {
+        "input": {
+          "$ref": "#/$defs/PayloadOrRef"
+        },
+        "status": {
+          "type": "integer",
+          "minimum": 100,
+          "maximum": 599,
+          "default": 200
+        },
+        "delay": {
+          "$ref": "#/$defs/IsoDuration"
+        },
+        "response": {
+          "$ref": "#/$defs/PayloadOrRef"
+        },
+        "expect": {
+          "$ref": "#/$defs/UiExpectation"
+        }
+      },
+      "additionalProperties": false
+    },
+    "OperationWitness": {
+      "type": "object",
+      "description": "Witness for an OpenAPI operationId queried by 'load'/'view'/'lookup' or invoked by 'act', supporting ConditionRule 'variants' and Reaction.switchOn 'cases'.",
+      "properties": {
+        "input": {
+          "$ref": "#/$defs/PayloadOrRef"
+        },
+        "status": {
+          "type": "integer",
+          "minimum": 100,
+          "maximum": 599,
+          "default": 200
+        },
+        "delay": {
+          "$ref": "#/$defs/IsoDuration"
+        },
+        "response": {
+          "$ref": "#/$defs/PayloadOrRef"
+        },
+        "expect": {
+          "$ref": "#/$defs/UiExpectation"
+        },
+        "variants": {
+          "type": "object",
+          "minProperties": 1,
+          "propertyNames": {
+            "$ref": "#/$defs/Identifier"
+          },
+          "additionalProperties": {
+            "$ref": "#/$defs/OperationExchange"
+          }
+        },
+        "cases": {
+          "type": "object",
+          "minProperties": 1,
+          "propertyNames": {
+            "$ref": "#/$defs/Identifier"
+          },
+          "additionalProperties": {
+            "$ref": "#/$defs/OperationExchange"
+          }
+        }
+      },
+      "not": {
+        "required": [
+          "variants",
+          "cases"
+        ]
+      },
+      "additionalProperties": false
+    },
+    "UiWitnessesDefinition": {
+      "type": "object",
+      "description": "Primitive 3: Complete UI witness catalog covering personas, operation inputs/responses, ConditionRule variants, switchOn reaction cases, and opaque UI custom hooks.",
+      "properties": {
+        "defaultActor": {
+          "$ref": "#/$defs/Identifier"
+        },
+        "restrictedActor": {
+          "$ref": "#/$defs/Identifier",
+          "description": "Secondary actor with reduced scopes used automatically to verify navigation hiding and route access denial."
+        },
+        "operations": {
+          "type": "object",
+          "additionalProperties": {
+            "$ref": "#/$defs/OperationWitness"
+          }
+        },
+        "hooks": {
+          "type": "object",
+          "propertyNames": {
+            "$ref": "#/$defs/HookId"
+          },
+          "additionalProperties": {
+            "type": "object",
+            "required": [
+              "steps"
+            ],
+            "properties": {
+              "value": {},
+              "steps": {
+                "type": "array",
+                "minItems": 1,
+                "items": {
+                  "$ref": "#/$defs/AriaMicroStep"
+                }
+              }
+            },
+            "additionalProperties": false
+          }
+        }
+      },
+      "additionalProperties": false
+    },
+    "JourneyStep": {
+      "type": "object",
+      "properties": {
+        "goto": {
+          "$ref": "#/$defs/RoutePath"
+        },
+        "act": {
+          "type": "object",
+          "required": [
+            "operationId"
+          ],
+          "properties": {
+            "operationId": {
+              "type": "string",
+              "minLength": 1
+            },
+            "case": {
+              "$ref": "#/$defs/Identifier"
+            },
+            "input": {
+              "$ref": "#/$defs/PayloadOrRef"
+            },
+            "confirm": {
+              "type": "string",
+              "enum": [
+                "accept",
+                "dismiss"
+              ]
+            }
+          },
+          "additionalProperties": false
+        },
+        "filter": {
+          "type": "object",
+          "minProperties": 1,
+          "additionalProperties": true
+        },
+        "hook": {
+          "type": "object",
+          "required": [
+            "id"
+          ],
+          "properties": {
+            "id": {
+              "$ref": "#/$defs/HookId"
+            },
+            "steps": {
+              "type": "array",
+              "minItems": 1,
+              "items": {
+                "$ref": "#/$defs/AriaMicroStep"
+              }
+            }
+          },
+          "additionalProperties": false
+        },
+        "advanceClock": {
+          "$ref": "#/$defs/IsoDuration",
+          "description": "Advances backend clock via --control-url in Full-Stack mode to verify liveRefresh UI updates."
+        },
+        "expect": {
+          "$ref": "#/$defs/UiExpectation"
+        }
+      },
+      "oneOf": [
+        {
+          "required": [
+            "goto"
+          ],
+          "not": {
+            "anyOf": [
+              {
+                "required": [
+                  "act"
+                ]
+              },
+              {
+                "required": [
+                  "filter"
+                ]
+              },
+              {
+                "required": [
+                  "hook"
+                ]
+              },
+              {
+                "required": [
+                  "advanceClock"
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "required": [
+            "act"
+          ],
+          "not": {
+            "anyOf": [
+              {
+                "required": [
+                  "goto"
+                ]
+              },
+              {
+                "required": [
+                  "filter"
+                ]
+              },
+              {
+                "required": [
+                  "hook"
+                ]
+              },
+              {
+                "required": [
+                  "advanceClock"
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "required": [
+            "filter"
+          ],
+          "not": {
+            "anyOf": [
+              {
+                "required": [
+                  "goto"
+                ]
+              },
+              {
+                "required": [
+                  "act"
+                ]
+              },
+              {
+                "required": [
+                  "hook"
+                ]
+              },
+              {
+                "required": [
+                  "advanceClock"
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "required": [
+            "hook"
+          ],
+          "not": {
+            "anyOf": [
+              {
+                "required": [
+                  "goto"
+                ]
+              },
+              {
+                "required": [
+                  "act"
+                ]
+              },
+              {
+                "required": [
+                  "filter"
+                ]
+              },
+              {
+                "required": [
+                  "advanceClock"
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "required": [
+            "advanceClock"
+          ],
+          "not": {
+            "anyOf": [
+              {
+                "required": [
+                  "goto"
+                ]
+              },
+              {
+                "required": [
+                  "act"
+                ]
+              },
+              {
+                "required": [
+                  "filter"
+                ]
+              },
+              {
+                "required": [
+                  "hook"
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "required": [
+            "expect"
+          ],
+          "not": {
+            "anyOf": [
+              {
+                "required": [
+                  "goto"
+                ]
+              },
+              {
+                "required": [
+                  "act"
+                ]
+              },
+              {
+                "required": [
+                  "filter"
+                ]
+              },
+              {
+                "required": [
+                  "hook"
+                ]
+              },
+              {
+                "required": [
+                  "advanceClock"
+                ]
+              }
+            ]
+          }
+        }
+      ],
+      "additionalProperties": false
+    },
+    "JourneyDefinition": {
+      "type": "object",
+      "description": "Primitive 4: Opt-in multi-page user journey (e.g. deep-link returnUrl over MFA, confirm dialog dismiss/accept, or full-stack timer liveRefresh).",
+      "required": [
+        "steps"
+      ],
+      "properties": {
+        "description": {
+          "type": "string"
+        },
+        "startActor": {
+          "type": "string",
+          "description": "Initial session state: 'anonymous' or a named entry in 'actors'."
+        },
+        "variantOverrides": {
+          "type": "object",
+          "additionalProperties": {
+            "$ref": "#/$defs/Identifier"
+          }
+        },
+        "visualSnapshot": {
+          "type": "boolean",
+          "default": false
+        },
+        "steps": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "$ref": "#/$defs/JourneyStep"
+          }
+        }
+      },
+      "additionalProperties": false
+    }
+  },
+  "required": [
+    "version",
+    "uiContract"
+  ],
+  "properties": {
+    "version": {
+      "type": "string",
+      "const": "1.0"
+    },
+    "uiContract": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Path to the governing ui.portloom.yaml v1.0 manifest (which links to its OpenAPI 3.1 contract)."
+    },
+    "locales": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "string",
+        "pattern": "^[a-z]{2}(-[A-Z]{2})?$"
+      },
+      "uniqueItems": true,
+      "default": [
+        "en"
+      ]
+    },
+    "viewports": {
+      "type": "object",
+      "propertyNames": {
+        "$ref": "#/$defs/Identifier"
+      },
+      "additionalProperties": {
+        "$ref": "#/$defs/ViewportSpec"
+      },
+      "default": {
+        "desktop": {
+          "width": 1280,
+          "height": 800
+        },
+        "mobile": {
+          "width": 390,
+          "height": 844
+        }
+      }
+    },
+    "actors": {
+      "type": "object",
+      "minProperties": 1,
+      "propertyNames": {
+        "$ref": "#/$defs/Identifier"
+      },
+      "additionalProperties": {
+        "$ref": "#/$defs/UiActorDefinition"
+      }
+    },
+    "fixtures": {
+      "type": "object",
+      "propertyNames": {
+        "$ref": "#/$defs/Identifier"
+      },
+      "additionalProperties": {
+        "$ref": "#/$defs/FixtureDefinition"
+      }
+    },
+    "witnesses": {
+      "$ref": "#/$defs/UiWitnessesDefinition"
+    },
+    "journeys": {
+      "type": "object",
+      "propertyNames": {
+        "$ref": "#/$defs/Identifier"
+      },
+      "additionalProperties": {
+        "$ref": "#/$defs/JourneyDefinition"
+      }
+    }
+  },
+  "additionalProperties": false
+}

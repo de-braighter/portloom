@@ -1,0 +1,1064 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://portloom.de-braighter.cloud/schemas/v1/x-portloom.schema.json",
+  "title": "Portloom Minimal Orthogonal Backend Extension (x-portloom v1.0)",
+  "description": "Language-neutral, driver-neutral 4-primitive hexagonal metamodel (Models/Projections, Bindings, Flows, Triggers) plus deterministic CRUD desugaring presets for OpenAPI 3.1.",
+  "type": "object",
+  "$defs": {
+    "HookId": {
+      "type": "string",
+      "pattern": "^[a-z][a-z0-9]*(-[a-z0-9]+)*$",
+      "description": "Language-neutral kebab-case hook identifier (guard, decider, mutator, converter, upcaster, predicate, or error-mapper)."
+    },
+    "Identifier": {
+      "type": "string",
+      "pattern": "^[a-zA-Z][a-zA-Z0-9_]*$"
+    },
+    "FlowRef": {
+      "type": "string",
+      "pattern": "^[a-zA-Z][a-zA-Z0-9_]*\\.[a-zA-Z][a-zA-Z0-9_]*$",
+      "description": "Canonical '<slice>.<flow>' identifier (e.g. 'order.createDraft', 'order.read', 'order.evaluate')."
+    },
+    "FieldPath": {
+      "type": "string",
+      "pattern": "^[a-zA-Z][a-zA-Z0-9_]*(\\.[a-zA-Z][a-zA-Z0-9_]*)*$"
+    },
+    "IsoDuration": {
+      "type": "string",
+      "format": "duration",
+      "pattern": "^P(?!$)(\\d+D)?(T(?=\\d)(\\d+H)?(\\d+M)?(\\d+(\\.\\d+)?S)?)?$",
+      "description": "Portable ISO-8601 day-time duration ('PnDTnHnMn.nS'); calendar units (Y, M months, W) are excluded so durations parse deterministically across all runtimes."
+    },
+    "PortableJsonSchema": {
+      "type": "object",
+      "description": "Language-neutral JSON Schema (Draft 2020-12 subset) using standard 'type', semantic 'format' (uuid, decimal, date-time, duration, int64), 'enum', 'items', 'properties', and '$ref'.",
+      "properties": {
+        "$ref": {
+          "type": "string"
+        },
+        "type": {
+          "anyOf": [
+            {
+              "type": "string",
+              "enum": [
+                "string",
+                "number",
+                "integer",
+                "boolean",
+                "array",
+                "object"
+              ]
+            },
+            {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "enum": [
+                  "string",
+                  "number",
+                  "integer",
+                  "boolean",
+                  "array",
+                  "object",
+                  "null"
+                ]
+              }
+            }
+          ]
+        },
+        "format": {
+          "type": "string"
+        },
+        "description": {
+          "type": "string"
+        },
+        "enum": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "string"
+          }
+        },
+        "default": {},
+        "minimum": {
+          "type": "number"
+        },
+        "maximum": {
+          "type": "number"
+        },
+        "minLength": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "maxLength": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "pattern": {
+          "type": "string"
+        },
+        "items": {
+          "$ref": "#/$defs/PortableJsonSchema"
+        },
+        "uniqueItems": {
+          "type": "boolean"
+        },
+        "required": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Identifier"
+          }
+        },
+        "additionalProperties": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "$ref": "#/$defs/PortableJsonSchema"
+            }
+          ]
+        },
+        "properties": {
+          "type": "object",
+          "additionalProperties": {
+            "$ref": "#/$defs/PortableJsonSchema"
+          }
+        }
+      },
+      "additionalProperties": false
+    },
+    "Projection": {
+      "type": "object",
+      "description": "Primitive 1: Universal expression-free structural projection & mapping between any two schemas (Wire <-> Domain, Upstream ACL -> Domain, Domain -> Document/Event).",
+      "properties": {
+        "fromSchema": {
+          "type": "string",
+          "description": "Source schema name under '#/components/schemas/<name>', '#/x-portloom/types/<name>', or '<upstream>:<schema>'."
+        },
+        "include": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Identifier"
+          }
+        },
+        "exclude": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Identifier"
+          }
+        },
+        "addFields": {
+          "type": "object",
+          "additionalProperties": {
+            "$ref": "#/$defs/PortableJsonSchema"
+          }
+        },
+        "traits": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/HookId"
+          }
+        },
+        "map": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "object",
+            "properties": {
+              "from": {
+                "$ref": "#/$defs/FieldPath"
+              },
+              "fields": {
+                "type": "array",
+                "minItems": 2,
+                "items": {
+                  "$ref": "#/$defs/FieldPath"
+                }
+              },
+              "ignore": {
+                "type": "boolean"
+              },
+              "defaultValue": {},
+              "converterHook": {
+                "$ref": "#/$defs/HookId"
+              }
+            },
+            "additionalProperties": false
+          }
+        }
+      },
+      "additionalProperties": false
+    },
+    "ResiliencePolicy": {
+      "type": "object",
+      "properties": {
+        "timeout": {
+          "$ref": "#/$defs/IsoDuration",
+          "default": "PT2S"
+        },
+        "retry": {
+          "type": "object",
+          "properties": {
+            "maxAttempts": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 20,
+              "default": 3
+            },
+            "backoff": {
+              "type": "string",
+              "enum": [
+                "fixed",
+                "exponential",
+                "exponential-jitter"
+              ],
+              "default": "exponential-jitter"
+            },
+            "initialDelay": {
+              "$ref": "#/$defs/IsoDuration",
+              "default": "PT0.2S"
+            }
+          },
+          "additionalProperties": false
+        },
+        "circuitBreaker": {
+          "type": "object",
+          "properties": {
+            "failureRateThreshold": {
+              "type": "number",
+              "minimum": 1,
+              "maximum": 100,
+              "default": 50
+            },
+            "openDuration": {
+              "$ref": "#/$defs/IsoDuration",
+              "default": "PT15S"
+            }
+          },
+          "additionalProperties": false
+        }
+      },
+      "additionalProperties": false
+    },
+    "AdapterBinding": {
+      "type": "object",
+      "description": "Primitive 2: Unified Outbound/Storage Port Binding ('relational', 'document', or 'http' covering both entity resources and arbitrary RPC operations).",
+      "properties": {
+        "relational": {
+          "type": "object",
+          "required": [
+            "table"
+          ],
+          "properties": {
+            "table": {
+              "type": "string",
+              "pattern": "^[a-zA-Z_][a-zA-Z0-9_]*$"
+            },
+            "primaryKey": {
+              "$ref": "#/$defs/Identifier",
+              "default": "id"
+            },
+            "optimisticLock": {
+              "anyOf": [
+                {
+                  "type": "boolean"
+                },
+                {
+                  "type": "string"
+                }
+              ],
+              "default": "version"
+            },
+            "columns": {
+              "type": "object",
+              "additionalProperties": {
+                "type": "object",
+                "properties": {
+                  "column": {
+                    "type": "string"
+                  },
+                  "references": {
+                    "type": "string",
+                    "pattern": "^[a-zA-Z_][a-zA-Z0-9_]*\\.[a-zA-Z_][a-zA-Z0-9_]*$"
+                  },
+                  "length": {
+                    "type": "integer",
+                    "minimum": 1
+                  },
+                  "precision": {
+                    "type": "integer",
+                    "minimum": 1
+                  },
+                  "scale": {
+                    "type": "integer",
+                    "minimum": 0
+                  },
+                  "nullable": {
+                    "type": "boolean"
+                  },
+                  "unique": {
+                    "type": "boolean"
+                  },
+                  "converterHook": {
+                    "$ref": "#/$defs/HookId"
+                  }
+                },
+                "additionalProperties": false
+              }
+            },
+            "children": {
+              "type": "object",
+              "additionalProperties": {
+                "type": "object",
+                "required": [
+                  "table",
+                  "foreignKey"
+                ],
+                "properties": {
+                  "table": {
+                    "type": "string"
+                  },
+                  "foreignKey": {
+                    "type": "string"
+                  },
+                  "orderBy": {
+                    "$ref": "#/$defs/Identifier"
+                  }
+                },
+                "additionalProperties": false
+              }
+            },
+            "indexes": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "required": [
+                  "fields"
+                ],
+                "properties": {
+                  "fields": {
+                    "type": "array",
+                    "minItems": 1,
+                    "items": {
+                      "$ref": "#/$defs/FieldPath"
+                    }
+                  },
+                  "unique": {
+                    "type": "boolean",
+                    "default": false
+                  }
+                },
+                "additionalProperties": false
+              }
+            }
+          },
+          "additionalProperties": false
+        },
+        "document": {
+          "type": "object",
+          "required": [
+            "collection"
+          ],
+          "properties": {
+            "collection": {
+              "type": "string"
+            },
+            "documentId": {
+              "$ref": "#/$defs/Identifier",
+              "default": "id"
+            },
+            "partitionKey": {
+              "$ref": "#/$defs/FieldPath"
+            },
+            "optimisticLock": {
+              "type": "boolean",
+              "default": true
+            },
+            "schemaVersion": {
+              "type": "integer",
+              "minimum": 1,
+              "default": 1
+            },
+            "upcasters": {
+              "type": "object",
+              "patternProperties": {
+                "^[1-9][0-9]*$": {
+                  "$ref": "#/$defs/HookId"
+                }
+              },
+              "additionalProperties": false
+            },
+            "ttlField": {
+              "$ref": "#/$defs/FieldPath"
+            },
+            "indexes": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "required": [
+                  "fields"
+                ],
+                "properties": {
+                  "fields": {
+                    "type": "array",
+                    "minItems": 1,
+                    "items": {
+                      "$ref": "#/$defs/FieldPath"
+                    }
+                  },
+                  "unique": {
+                    "type": "boolean",
+                    "default": false
+                  }
+                },
+                "additionalProperties": false
+              }
+            },
+            "projection": {
+              "$ref": "#/$defs/Projection"
+            }
+          },
+          "additionalProperties": false
+        },
+        "http": {
+          "type": "object",
+          "required": [
+            "upstream",
+            "ops"
+          ],
+          "properties": {
+            "upstream": {
+              "$ref": "#/$defs/Identifier"
+            },
+            "cacheTtl": {
+              "$ref": "#/$defs/IsoDuration"
+            },
+            "errorHook": {
+              "$ref": "#/$defs/HookId"
+            },
+            "ops": {
+              "type": "object",
+              "minProperties": 1,
+              "additionalProperties": {
+                "type": "object",
+                "properties": {
+                  "operationId": {
+                    "type": "string"
+                  },
+                  "method": {
+                    "type": "string",
+                    "enum": [
+                      "GET",
+                      "POST",
+                      "PUT",
+                      "PATCH",
+                      "DELETE"
+                    ]
+                  },
+                  "path": {
+                    "type": "string"
+                  },
+                  "idempotencyKeyFrom": {
+                    "$ref": "#/$defs/FieldPath"
+                  },
+                  "request": {
+                    "$ref": "#/$defs/Projection"
+                  },
+                  "response": {
+                    "$ref": "#/$defs/Projection"
+                  }
+                },
+                "anyOf": [
+                  {
+                    "required": [
+                      "operationId"
+                    ]
+                  },
+                  {
+                    "required": [
+                      "method",
+                      "path"
+                    ]
+                  }
+                ],
+                "additionalProperties": false
+              }
+            }
+          },
+          "additionalProperties": false
+        }
+      },
+      "oneOf": [
+        {
+          "required": [
+            "relational"
+          ]
+        },
+        {
+          "required": [
+            "document"
+          ]
+        },
+        {
+          "required": [
+            "http"
+          ]
+        }
+      ],
+      "additionalProperties": false
+    },
+    "EmitStep": {
+      "type": "object",
+      "required": [
+        "channel",
+        "eventType"
+      ],
+      "properties": {
+        "channel": {
+          "$ref": "#/$defs/Identifier"
+        },
+        "eventType": {
+          "type": "string",
+          "minLength": 1
+        },
+        "orderingKeyFrom": {
+          "$ref": "#/$defs/FieldPath",
+          "default": "id"
+        },
+        "projection": {
+          "$ref": "#/$defs/Projection"
+        },
+        "projectorHook": {
+          "$ref": "#/$defs/HookId"
+        }
+      },
+      "additionalProperties": false
+    },
+    "FlowOutcome": {
+      "type": "object",
+      "description": "State/mutation/commit/emit consequence applied either directly or per discrete Decider outcome branch.",
+      "properties": {
+        "toState": {
+          "$ref": "#/$defs/Identifier"
+        },
+        "mutator": {
+          "$ref": "#/$defs/HookId"
+        },
+        "commit": {
+          "type": "string",
+          "enum": [
+            "none",
+            "insert",
+            "update",
+            "upsert",
+            "delete"
+          ],
+          "default": "none"
+        },
+        "emit": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/EmitStep"
+          }
+        }
+      },
+      "additionalProperties": false
+    },
+    "FlowDefinition": {
+      "type": "object",
+      "description": "Primitive 3: Universal 5-step execution unit unifying stateless operations, CRUD overrides, and FSM transitions ('when' -> 'load' -> 'decide/outcome' -> 'commit' -> 'emit').",
+      "properties": {
+        "input": {
+          "$ref": "#/$defs/Projection"
+        },
+        "when": {
+          "type": "object",
+          "properties": {
+            "stateIn": {
+              "type": "array",
+              "minItems": 1,
+              "items": {
+                "$ref": "#/$defs/Identifier"
+              }
+            },
+            "guards": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/HookId"
+              }
+            },
+            "blockedReason": {
+              "type": "string",
+              "minLength": 1,
+              "description": "Optional reason exposed in '_blockedFlows' (keyed by HTTP operationId) when 'includeAllowedFlows: true' and 'stateIn' or synchronous entity 'guards' are not currently satisfied."
+            }
+          },
+          "additionalProperties": false
+        },
+        "load": {
+          "type": "object",
+          "description": "Concurrent query/upstream calls populating typed context slots prior to 'decide'/'mutator'.",
+          "additionalProperties": {
+            "type": "object",
+            "required": [
+              "call"
+            ],
+            "properties": {
+              "call": {
+                "$ref": "#/$defs/FlowRef",
+                "description": "Target '<slice>.<op/flow>' (e.g. 'customer.read' or 'scoring.creditCheck')."
+              },
+              "inputFrom": {
+                "$ref": "#/$defs/FieldPath"
+              },
+              "required": {
+                "type": "boolean",
+                "default": true
+              }
+            },
+            "additionalProperties": false
+          }
+        },
+        "decide": {
+          "$ref": "#/$defs/HookId",
+          "description": "Pure decision hook returning a discrete Outcome enum/union exhaustively matched by 'on'."
+        },
+        "on": {
+          "type": "object",
+          "minProperties": 1,
+          "additionalProperties": {
+            "$ref": "#/$defs/FlowOutcome"
+          }
+        },
+        "outcome": {
+          "$ref": "#/$defs/FlowOutcome",
+          "description": "Direct outcome when no multi-branch 'decide' hook is used."
+        },
+        "outOverrideHook": {
+          "$ref": "#/$defs/HookId"
+        }
+      },
+      "not": {
+        "required": [
+          "on",
+          "outcome"
+        ]
+      },
+      "allOf": [
+        {
+          "if": {
+            "required": [
+              "decide"
+            ]
+          },
+          "then": {
+            "required": [
+              "on"
+            ]
+          }
+        }
+      ],
+      "additionalProperties": false
+    },
+    "SliceDefinition": {
+      "type": "object",
+      "required": [
+        "model"
+      ],
+      "properties": {
+        "key": {
+          "$ref": "#/$defs/Identifier",
+          "default": "id"
+        },
+        "templates": {
+          "type": "array",
+          "description": "Syntactic sugar presets ('crud.create', 'crud.read', 'crud.update', 'crud.delete', 'crud.search', 'crud.upsert', 'crud.all') desugaring into standard 'flows'.",
+          "items": {
+            "type": "string",
+            "pattern": "^(crud\\.(create|read|update|delete|search|upsert|all)|custom\\.[a-z][a-z0-9-]*)$"
+          }
+        },
+        "model": {
+          "$ref": "#/$defs/Projection"
+        },
+        "binding": {
+          "$ref": "#/$defs/AdapterBinding"
+        },
+        "state": {
+          "type": "object",
+          "description": "Optional lifecycle state metadata turning 'flows' with 'when.stateIn' / 'toState' into a verified finite state machine.",
+          "required": [
+            "field",
+            "initial"
+          ],
+          "properties": {
+            "field": {
+              "$ref": "#/$defs/Identifier"
+            },
+            "initial": {
+              "$ref": "#/$defs/Identifier"
+            },
+            "terminal": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/Identifier"
+              }
+            }
+          },
+          "additionalProperties": false
+        },
+        "flows": {
+          "type": "object",
+          "additionalProperties": {
+            "$ref": "#/$defs/FlowDefinition"
+          }
+        }
+      },
+      "additionalProperties": false
+    },
+    "TriggerTarget": {
+      "type": "object",
+      "required": [
+        "flow"
+      ],
+      "properties": {
+        "flow": {
+          "$ref": "#/$defs/FlowRef"
+        },
+        "keyFrom": {
+          "$ref": "#/$defs/FieldPath"
+        },
+        "projection": {
+          "$ref": "#/$defs/Projection"
+        }
+      },
+      "additionalProperties": false
+    },
+    "TriggersDefinition": {
+      "type": "object",
+      "description": "Primitive 4 (Non-HTTP Inbound): Unified asynchronous message subscriptions and transactional state timers firing a 'flow'.",
+      "properties": {
+        "messages": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": [
+              "id",
+              "channel",
+              "eventType",
+              "target"
+            ],
+            "properties": {
+              "id": {
+                "$ref": "#/$defs/HookId"
+              },
+              "channel": {
+                "$ref": "#/$defs/Identifier"
+              },
+              "eventType": {
+                "type": "string",
+                "minLength": 1
+              },
+              "idempotentBy": {
+                "$ref": "#/$defs/FieldPath",
+                "default": "eventId"
+              },
+              "resilience": {
+                "$ref": "#/$defs/ResiliencePolicy"
+              },
+              "deadLetterChannel": {
+                "$ref": "#/$defs/Identifier"
+              },
+              "target": {
+                "$ref": "#/$defs/TriggerTarget"
+              }
+            },
+            "additionalProperties": false
+          }
+        },
+        "timers": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": [
+              "id",
+              "inStates",
+              "target"
+            ],
+            "properties": {
+              "id": {
+                "$ref": "#/$defs/HookId"
+              },
+              "inStates": {
+                "type": "array",
+                "minItems": 1,
+                "items": {
+                  "$ref": "#/$defs/Identifier"
+                }
+              },
+              "after": {
+                "$ref": "#/$defs/IsoDuration"
+              },
+              "atField": {
+                "$ref": "#/$defs/FieldPath"
+              },
+              "repeat": {
+                "type": "object",
+                "required": [
+                  "every"
+                ],
+                "properties": {
+                  "every": {
+                    "$ref": "#/$defs/IsoDuration"
+                  },
+                  "maxOccurrences": {
+                    "type": "integer",
+                    "minimum": 1
+                  }
+                },
+                "additionalProperties": false
+              },
+              "target": {
+                "$ref": "#/$defs/TriggerTarget"
+              }
+            },
+            "oneOf": [
+              {
+                "required": [
+                  "after"
+                ]
+              },
+              {
+                "required": [
+                  "atField"
+                ]
+              }
+            ],
+            "additionalProperties": false
+          }
+        }
+      },
+      "additionalProperties": false
+    },
+    "OperationBindingExtension": {
+      "type": "object",
+      "description": "Primitive 4 (HTTP Inbound): Schema for 'paths.<path>.<method>.x-portloom' triggering a 'flow'.",
+      "required": [
+        "flow"
+      ],
+      "properties": {
+        "flow": {
+          "$ref": "#/$defs/FlowRef"
+        },
+        "keyParam": {
+          "type": "string",
+          "default": "id"
+        },
+        "maxPageSize": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 1000,
+          "default": 100
+        },
+        "defaultSort": {
+          "type": "object",
+          "required": [
+            "field"
+          ],
+          "properties": {
+            "field": {
+              "$ref": "#/$defs/FieldPath"
+            },
+            "direction": {
+              "type": "string",
+              "enum": [
+                "ASC",
+                "DESC"
+              ],
+              "default": "ASC"
+            }
+          },
+          "additionalProperties": false
+        },
+        "includeAllowedFlows": {
+          "type": "boolean",
+          "default": false,
+          "description": "When true on a slice read/transition operation, augments the JSON response with '_allowedFlows' (array of currently executable HTTP operationIds), '_blockedFlows' (map of blocked HTTP operationId to its 'when.blockedReason'), and 'allowedTransitions' (array of currently executable slice flow names)."
+        }
+      },
+      "additionalProperties": false
+    },
+    "PropertyExtension": {
+      "type": "object",
+      "description": "Schema for 'components.schemas.<Schema>.properties.<prop>.x-portloom' configuring field projection or search filter operators.",
+      "properties": {
+        "from": {
+          "$ref": "#/$defs/FieldPath"
+        },
+        "converterHook": {
+          "$ref": "#/$defs/HookId"
+        },
+        "filter": {
+          "type": "object",
+          "properties": {
+            "field": {
+              "$ref": "#/$defs/FieldPath"
+            },
+            "op": {
+              "type": "string",
+              "enum": [
+                "eq",
+                "neq",
+                "in",
+                "gt",
+                "gte",
+                "lt",
+                "lte",
+                "contains",
+                "containsIgnoreCase",
+                "startsWith",
+                "isNull"
+              ]
+            },
+            "predicateHook": {
+              "$ref": "#/$defs/HookId"
+            }
+          },
+          "oneOf": [
+            {
+              "required": [
+                "op"
+              ]
+            },
+            {
+              "required": [
+                "predicateHook"
+              ]
+            }
+          ],
+          "additionalProperties": false
+        }
+      },
+      "additionalProperties": false
+    }
+  },
+  "required": [
+    "version",
+    "slices"
+  ],
+  "properties": {
+    "version": {
+      "type": "string",
+      "const": "1.0"
+    },
+    "context": {
+      "type": "object",
+      "additionalProperties": {
+        "type": "object",
+        "required": [
+          "schema",
+          "source"
+        ],
+        "properties": {
+          "schema": {
+            "$ref": "#/$defs/PortableJsonSchema"
+          },
+          "source": {
+            "type": "string",
+            "enum": [
+              "auth-principal",
+              "tenant-claim",
+              "request-metadata",
+              "custom-hook"
+            ]
+          },
+          "providerHook": {
+            "$ref": "#/$defs/HookId"
+          },
+          "required": {
+            "type": "boolean",
+            "default": true
+          }
+        },
+        "additionalProperties": false
+      }
+    },
+    "types": {
+      "type": "object",
+      "additionalProperties": {
+        "$ref": "#/$defs/PortableJsonSchema"
+      }
+    },
+    "templates": {
+      "type": "object",
+      "additionalProperties": {
+        "$ref": "#/$defs/FlowDefinition"
+      }
+    },
+    "upstreams": {
+      "type": "object",
+      "additionalProperties": {
+        "type": "object",
+        "properties": {
+          "spec": {
+            "type": "string"
+          },
+          "authProfile": {
+            "type": "string",
+            "pattern": "^[a-z][a-z0-9-]*$"
+          },
+          "resilience": {
+            "$ref": "#/$defs/ResiliencePolicy"
+          }
+        },
+        "additionalProperties": false
+      }
+    },
+    "channels": {
+      "type": "object",
+      "additionalProperties": {
+        "type": "object",
+        "required": [
+          "kind"
+        ],
+        "properties": {
+          "kind": {
+            "type": "string",
+            "enum": [
+              "event-stream",
+              "command-queue"
+            ]
+          },
+          "envelope": {
+            "type": "string",
+            "enum": [
+              "cloudevents-1.0",
+              "raw"
+            ],
+            "default": "cloudevents-1.0"
+          },
+          "guaranteed": {
+            "type": "string",
+            "enum": [
+              "outbox",
+              "direct"
+            ],
+            "default": "outbox"
+          }
+        },
+        "additionalProperties": false
+      }
+    },
+    "slices": {
+      "type": "object",
+      "minProperties": 1,
+      "additionalProperties": {
+        "$ref": "#/$defs/SliceDefinition"
+      }
+    },
+    "triggers": {
+      "$ref": "#/$defs/TriggersDefinition"
+    }
+  },
+  "additionalProperties": false
+}

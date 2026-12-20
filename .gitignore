@@ -1,0 +1,55 @@
+# Java / Maven
+target/
+*.class
+*.jar
+*.war
+*.ear
+.mvn/wrapper/maven-wrapper.jar
+
+# Node.js / TypeScript / Web UI / MCP / Relay
+**/node_modules/
+**/dist/
+**/dist-test/
+ui/examples/orders-ui/src/generated/
+relay/.cache/
+npm-debug.log*
+
+# Go & Native Windows Executables
+*.exe
+*.dll
+*.so
+*.dylib
+go/bin/
+win32/bin/
+tui/bin/
+
+# Rust / Cargo
+rust/target/
+rust/bin/
+
+# Python
+python/.venv/
+**/__pycache__/
+**/.pytest_cache/
+**/*.pyc
+*.egg-info/
+
+# Logs, Local DBs & Environment Secrets
+*.log
+*.db
+*.sqlite
+*.sqlite3
+.env
+.env.*
+!.env.example
+
+# IDEs & OS
+.idea/
+*.iml
+.vscode/
+.settings/
+.project
+.classpath
+.DS_Store
+Thumbs.db
+*~

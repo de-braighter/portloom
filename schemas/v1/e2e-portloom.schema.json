@@ -1,0 +1,813 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://portloom.de-braighter.cloud/schemas/v1/e2e-portloom.schema.json",
+  "title": "Portloom Minimal Orthogonal API E2E Specification (e2e.portloom.yaml v1.0)",
+  "description": "Language-neutral, driver-neutral 4-primitive E2E delta manifest (Actors, Fixtures, Witnesses, Scenarios) pairing with OpenAPI 3.1 + x-portloom v1.0 for automated FSM path synthesis, contract/boundary verification, clock & outbox control, and direct storage invariant checks.",
+  "type": "object",
+  "$defs": {
+    "HookId": {
+      "type": "string",
+      "pattern": "^[a-z][a-z0-9]*(-[a-z0-9]+)*$",
+      "description": "Language-neutral kebab-case hook identifier matching x-portloom HookId (guard, decider, upcaster, errorHook, converterHook)."
+    },
+    "Identifier": {
+      "type": "string",
+      "pattern": "^[a-zA-Z][a-zA-Z0-9_]*$"
+    },
+    "FlowRef": {
+      "type": "string",
+      "pattern": "^[a-zA-Z][a-zA-Z0-9_]*\\.[a-zA-Z][a-zA-Z0-9_]*$",
+      "description": "Canonical '<slice>.<flow>' or '<slice>.<op>' identifier from x-portloom (e.g. 'order.createDraft', 'customer.read', 'scoring.creditCheck')."
+    },
+    "FieldPath": {
+      "type": "string",
+      "pattern": "^[a-zA-Z][a-zA-Z0-9_]*(\\.[a-zA-Z][a-zA-Z0-9_]*)*$"
+    },
+    "IsoDuration": {
+      "type": "string",
+      "format": "duration",
+      "pattern": "^P(?!$)(\\d+D)?(T(?=\\d)(\\d+H)?(\\d+M)?(\\d+(\\.\\d+)?S)?)?$",
+      "description": "Portable ISO-8601 day-time duration ('PnDTnHnMn.nS'); calendar units (Y, M months, W) are excluded."
+    },
+    "PayloadOrRef": {
+      "description": "Reference to a named entry in 'fixtures' or an inline object/array payload (objects may inherit from a fixture via 'from').",
+      "oneOf": [
+        {
+          "$ref": "#/$defs/Identifier"
+        },
+        {
+          "type": "object",
+          "additionalProperties": true
+        },
+        {
+          "type": "array",
+          "items": {}
+        }
+      ]
+    },
+    "ActorDefinition": {
+      "type": "object",
+      "description": "Primitive 1: Named test principal signed by the runner's built-in OIDC/JWKS issuer and mapped to x-portloom.context.",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "description": "Optional principal ID; defaults to a deterministic UUID per actor name."
+        },
+        "tenantId": {
+          "type": "string"
+        },
+        "roles": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "uniqueItems": true
+        },
+        "scopes": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "uniqueItems": true
+        },
+        "claims": {
+          "type": "object",
+          "additionalProperties": true
+        },
+        "headers": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "string"
+          }
+        }
+      },
+      "additionalProperties": false
+    },
+    "FixtureDefinition": {
+      "description": "Primitive 2: Named reusable input payload, upstream response body, or raw legacy storage record. Object fixtures support single-inheritance via 'from: <fixtureName>'.",
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "from": {
+              "$ref": "#/$defs/Identifier"
+            }
+          },
+          "additionalProperties": true
+        },
+        {
+          "type": "array",
+          "items": {}
+        }
+      ]
+    },
+    "UpstreamStubResponse": {
+      "type": "object",
+      "description": "Simulated outbound HTTP response or network fault served by the runner's built-in upstream stub server.",
+      "properties": {
+        "status": {
+          "type": "integer",
+          "minimum": 100,
+          "maximum": 599,
+          "default": 200
+        },
+        "body": {
+          "$ref": "#/$defs/PayloadOrRef"
+        },
+        "headers": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "string"
+          }
+        },
+        "delay": {
+          "$ref": "#/$defs/IsoDuration"
+        },
+        "fault": {
+          "type": "string",
+          "enum": [
+            "timeout",
+            "connection-reset"
+          ]
+        }
+      },
+      "additionalProperties": false
+    },
+    "StubMap": {
+      "type": "object",
+      "description": "Map from outbound '<slice>.<op>' (e.g. 'customer.read', 'scoring.creditCheck') to a single response or an ordered sequence for retry testing.",
+      "patternProperties": {
+        "^[a-zA-Z][a-zA-Z0-9_]*\\.[a-zA-Z][a-zA-Z0-9_]*$": {
+          "oneOf": [
+            {
+              "$ref": "#/$defs/UpstreamStubResponse"
+            },
+            {
+              "type": "array",
+              "minItems": 1,
+              "items": {
+                "$ref": "#/$defs/UpstreamStubResponse"
+              }
+            }
+          ]
+        }
+      },
+      "additionalProperties": false
+    },
+    "DbAssertion": {
+      "type": "object",
+      "description": "Optional domain-level storage assertion evaluated by external read-only DB probes (--db-url) on top of automatic slice.binding checks.",
+      "required": [
+        "where"
+      ],
+      "properties": {
+        "table": {
+          "type": "string",
+          "pattern": "^[a-zA-Z_][a-zA-Z0-9_]*$"
+        },
+        "collection": {
+          "type": "string",
+          "minLength": 1
+        },
+        "where": {
+          "type": "object",
+          "minProperties": 1,
+          "additionalProperties": true
+        },
+        "count": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "expect": {
+          "type": "object",
+          "additionalProperties": true
+        }
+      },
+      "oneOf": [
+        {
+          "required": [
+            "table"
+          ],
+          "not": {
+            "required": [
+              "collection"
+            ]
+          }
+        },
+        {
+          "required": [
+            "collection"
+          ],
+          "not": {
+            "required": [
+              "table"
+            ]
+          }
+        }
+      ],
+      "additionalProperties": false
+    },
+    "Expectation": {
+      "type": "object",
+      "description": "Declarative contract, lifecycle, channel, upstream, and storage assertions.",
+      "properties": {
+        "status": {
+          "oneOf": [
+            {
+              "type": "integer",
+              "minimum": 100,
+              "maximum": 599
+            },
+            {
+              "type": "array",
+              "minItems": 1,
+              "items": {
+                "type": "integer",
+                "minimum": 100,
+                "maximum": 599
+              }
+            }
+          ]
+        },
+        "problem": {
+          "type": "object",
+          "description": "Expected RFC 9457 ProblemDetail attributes on error responses.",
+          "properties": {
+            "type": {
+              "type": "string"
+            },
+            "code": {
+              "type": "string"
+            },
+            "status": {
+              "type": "integer",
+              "minimum": 400,
+              "maximum": 599
+            },
+            "detailContains": {
+              "type": "string"
+            }
+          },
+          "additionalProperties": false
+        },
+        "state": {
+          "$ref": "#/$defs/Identifier"
+        },
+        "allowedFlows": {
+          "type": "array",
+          "items": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/FlowRef"
+              },
+              {
+                "$ref": "#/$defs/Identifier"
+              }
+            ]
+          },
+          "uniqueItems": true,
+          "description": "Expected executable flows for the current entity state, specified either as canonical '<slice>.<flow>' FlowRefs or as the HTTP operationIds emitted in response '_allowedFlows'."
+        },
+        "body": {
+          "$ref": "#/$defs/PayloadOrRef"
+        },
+        "emitted": {
+          "type": "array",
+          "description": "Expected messages drained from channels (pass [] to assert no message was emitted).",
+          "items": {
+            "type": "object",
+            "required": [
+              "channel",
+              "eventType"
+            ],
+            "properties": {
+              "channel": {
+                "$ref": "#/$defs/Identifier"
+              },
+              "eventType": {
+                "type": "string",
+                "minLength": 1
+              },
+              "count": {
+                "type": "integer",
+                "minimum": 0,
+                "default": 1
+              },
+              "payload": {
+                "$ref": "#/$defs/PayloadOrRef"
+              }
+            },
+            "additionalProperties": false
+          }
+        },
+        "dlq": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": [
+              "channel"
+            ],
+            "properties": {
+              "channel": {
+                "$ref": "#/$defs/Identifier"
+              },
+              "eventType": {
+                "type": "string"
+              },
+              "count": {
+                "type": "integer",
+                "minimum": 0,
+                "default": 1
+              }
+            },
+            "additionalProperties": false
+          }
+        },
+        "upstreamCalls": {
+          "type": "object",
+          "patternProperties": {
+            "^[a-zA-Z][a-zA-Z0-9_]*\\.[a-zA-Z][a-zA-Z0-9_]*$": {
+              "type": "object",
+              "properties": {
+                "count": {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                "sameIdempotencyKey": {
+                  "type": "boolean"
+                },
+                "lastRequest": {
+                  "$ref": "#/$defs/PayloadOrRef"
+                }
+              },
+              "additionalProperties": false
+            }
+          },
+          "additionalProperties": false
+        },
+        "db": {
+          "oneOf": [
+            {
+              "$ref": "#/$defs/DbAssertion"
+            },
+            {
+              "type": "array",
+              "minItems": 1,
+              "items": {
+                "$ref": "#/$defs/DbAssertion"
+              }
+            }
+          ]
+        }
+      },
+      "additionalProperties": false
+    },
+    "FlowWitness": {
+      "type": "object",
+      "description": "Minimal data/stub witness steering a flow, guard outcome, decider branch, or upstream error hook.",
+      "properties": {
+        "actor": {
+          "$ref": "#/$defs/Identifier"
+        },
+        "input": {
+          "$ref": "#/$defs/PayloadOrRef"
+        },
+        "stubs": {
+          "$ref": "#/$defs/StubMap"
+        },
+        "expect": {
+          "$ref": "#/$defs/Expectation"
+        }
+      },
+      "additionalProperties": false
+    },
+    "WitnessesDefinition": {
+      "type": "object",
+      "description": "Primitive 3: Complete witness table for opaque HookIds and parameterized flows enabling automatic FSM, timer, retry, and negative-path synthesis.",
+      "properties": {
+        "defaultActor": {
+          "$ref": "#/$defs/Identifier"
+        },
+        "isolationActor": {
+          "$ref": "#/$defs/Identifier",
+          "description": "Secondary actor in a distinct tenant used automatically for cross-tenant isolation tests."
+        },
+        "flows": {
+          "type": "object",
+          "patternProperties": {
+            "^[a-zA-Z][a-zA-Z0-9_]*\\.[a-zA-Z][a-zA-Z0-9_]*$": {
+              "$ref": "#/$defs/FlowWitness"
+            }
+          },
+          "additionalProperties": false
+        },
+        "guards": {
+          "type": "object",
+          "propertyNames": {
+            "$ref": "#/$defs/HookId"
+          },
+          "additionalProperties": {
+            "type": "object",
+            "required": [
+              "pass",
+              "fail"
+            ],
+            "properties": {
+              "pass": {
+                "$ref": "#/$defs/FlowWitness"
+              },
+              "fail": {
+                "$ref": "#/$defs/FlowWitness"
+              }
+            },
+            "additionalProperties": false
+          }
+        },
+        "decisions": {
+          "type": "object",
+          "propertyNames": {
+            "$ref": "#/$defs/HookId"
+          },
+          "additionalProperties": {
+            "type": "object",
+            "minProperties": 1,
+            "propertyNames": {
+              "$ref": "#/$defs/Identifier"
+            },
+            "additionalProperties": {
+              "$ref": "#/$defs/FlowWitness"
+            }
+          }
+        },
+        "upcasters": {
+          "type": "object",
+          "propertyNames": {
+            "$ref": "#/$defs/HookId"
+          },
+          "additionalProperties": {
+            "type": "object",
+            "required": [
+              "slice",
+              "fromVersion",
+              "raw"
+            ],
+            "properties": {
+              "slice": {
+                "$ref": "#/$defs/Identifier"
+              },
+              "fromVersion": {
+                "type": "integer",
+                "minimum": 1
+              },
+              "raw": {
+                "$ref": "#/$defs/PayloadOrRef"
+              },
+              "expect": {
+                "$ref": "#/$defs/Expectation"
+              }
+            },
+            "additionalProperties": false
+          }
+        },
+        "errors": {
+          "type": "object",
+          "propertyNames": {
+            "$ref": "#/$defs/HookId"
+          },
+          "additionalProperties": {
+            "type": "array",
+            "minItems": 1,
+            "items": {
+              "$ref": "#/$defs/FlowWitness"
+            }
+          }
+        }
+      },
+      "additionalProperties": false
+    },
+    "ScenarioStep": {
+      "type": "object",
+      "properties": {
+        "actor": {
+          "$ref": "#/$defs/Identifier"
+        },
+        "stubs": {
+          "$ref": "#/$defs/StubMap"
+        },
+        "call": {
+          "$ref": "#/$defs/FlowRef"
+        },
+        "key": {
+          "type": "string"
+        },
+        "input": {
+          "$ref": "#/$defs/PayloadOrRef"
+        },
+        "ifMatch": {
+          "type": "string"
+        },
+        "saveAs": {
+          "$ref": "#/$defs/Identifier"
+        },
+        "inject": {
+          "type": "object",
+          "required": [
+            "channel",
+            "eventType",
+            "payload"
+          ],
+          "properties": {
+            "channel": {
+              "$ref": "#/$defs/Identifier"
+            },
+            "eventType": {
+              "type": "string",
+              "minLength": 1
+            },
+            "eventId": {
+              "type": "string"
+            },
+            "payload": {
+              "$ref": "#/$defs/PayloadOrRef"
+            }
+          },
+          "additionalProperties": false
+        },
+        "advanceClock": {
+          "$ref": "#/$defs/IsoDuration"
+        },
+        "seedDb": {
+          "type": "object",
+          "required": [
+            "records"
+          ],
+          "properties": {
+            "table": {
+              "type": "string",
+              "pattern": "^[a-zA-Z_][a-zA-Z0-9_]*$"
+            },
+            "collection": {
+              "type": "string",
+              "minLength": 1
+            },
+            "records": {
+              "type": "array",
+              "minItems": 1,
+              "items": {
+                "$ref": "#/$defs/PayloadOrRef"
+              }
+            }
+          },
+          "oneOf": [
+            {
+              "required": [
+                "table"
+              ],
+              "not": {
+                "required": [
+                  "collection"
+                ]
+              }
+            },
+            {
+              "required": [
+                "collection"
+              ],
+              "not": {
+                "required": [
+                  "table"
+                ]
+              }
+            }
+          ],
+          "additionalProperties": false
+        },
+        "expect": {
+          "$ref": "#/$defs/Expectation"
+        }
+      },
+      "oneOf": [
+        {
+          "required": [
+            "call"
+          ],
+          "not": {
+            "anyOf": [
+              {
+                "required": [
+                  "inject"
+                ]
+              },
+              {
+                "required": [
+                  "advanceClock"
+                ]
+              },
+              {
+                "required": [
+                  "seedDb"
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "required": [
+            "inject"
+          ],
+          "not": {
+            "anyOf": [
+              {
+                "required": [
+                  "call"
+                ]
+              },
+              {
+                "required": [
+                  "advanceClock"
+                ]
+              },
+              {
+                "required": [
+                  "seedDb"
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "required": [
+            "advanceClock"
+          ],
+          "not": {
+            "anyOf": [
+              {
+                "required": [
+                  "call"
+                ]
+              },
+              {
+                "required": [
+                  "inject"
+                ]
+              },
+              {
+                "required": [
+                  "seedDb"
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "required": [
+            "seedDb"
+          ],
+          "not": {
+            "anyOf": [
+              {
+                "required": [
+                  "call"
+                ]
+              },
+              {
+                "required": [
+                  "inject"
+                ]
+              },
+              {
+                "required": [
+                  "advanceClock"
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "required": [
+            "expect"
+          ],
+          "not": {
+            "anyOf": [
+              {
+                "required": [
+                  "call"
+                ]
+              },
+              {
+                "required": [
+                  "inject"
+                ]
+              },
+              {
+                "required": [
+                  "advanceClock"
+                ]
+              },
+              {
+                "required": [
+                  "seedDb"
+                ]
+              }
+            ]
+          }
+        }
+      ],
+      "additionalProperties": false
+    },
+    "ScenarioDefinition": {
+      "type": "object",
+      "description": "Primitive 4: Opt-in multi-step scenario for cross-actor, timer-cancellation, concurrency, or custom domain stories.",
+      "required": [
+        "steps"
+      ],
+      "properties": {
+        "description": {
+          "type": "string"
+        },
+        "actor": {
+          "$ref": "#/$defs/Identifier"
+        },
+        "stubs": {
+          "$ref": "#/$defs/StubMap"
+        },
+        "reach": {
+          "type": "object",
+          "description": "Synthesizes the shortest witness path bringing an aggregate instance into 'state' before running 'steps'.",
+          "required": [
+            "slice",
+            "state"
+          ],
+          "properties": {
+            "slice": {
+              "$ref": "#/$defs/Identifier"
+            },
+            "state": {
+              "$ref": "#/$defs/Identifier"
+            },
+            "saveAs": {
+              "$ref": "#/$defs/Identifier",
+              "default": "current"
+            }
+          },
+          "additionalProperties": false
+        },
+        "steps": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "$ref": "#/$defs/ScenarioStep"
+          }
+        }
+      },
+      "additionalProperties": false
+    }
+  },
+  "required": [
+    "version",
+    "contract"
+  ],
+  "properties": {
+    "version": {
+      "type": "string",
+      "const": "1.0"
+    },
+    "contract": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Path to the OpenAPI 3.1 + x-portloom v1.0 contract file."
+    },
+    "actors": {
+      "type": "object",
+      "minProperties": 1,
+      "propertyNames": {
+        "$ref": "#/$defs/Identifier"
+      },
+      "additionalProperties": {
+        "$ref": "#/$defs/ActorDefinition"
+      }
+    },
+    "fixtures": {
+      "type": "object",
+      "propertyNames": {
+        "$ref": "#/$defs/Identifier"
+      },
+      "additionalProperties": {
+        "$ref": "#/$defs/FixtureDefinition"
+      }
+    },
+    "witnesses": {
+      "$ref": "#/$defs/WitnessesDefinition"
+    },
+    "scenarios": {
+      "type": "object",
+      "propertyNames": {
+        "$ref": "#/$defs/Identifier"
+      },
+      "additionalProperties": {
+        "$ref": "#/$defs/ScenarioDefinition"
+      }
+    }
+  },
+  "additionalProperties": false
+}

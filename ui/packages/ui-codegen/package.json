@@ -1,0 +1,34 @@
+{
+  "name": "@portloom/ui-codegen",
+  "version": "1.0.0",
+  "license": "Apache-2.0",
+  "description": "Generates strict TypeScript DTO models, typed OperationDescriptors, and Custom Hook / I18n contracts from openapi.yaml and ui.portloom.yaml.",
+  "type": "module",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "bin": {
+    "portloom-ui-codegen": "./dist/cli.js"
+  },
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    }
+  },
+  "files": [
+    "dist"
+  ],
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "typecheck": "tsc -p tsconfig.json --noEmit"
+  },
+  "dependencies": {
+    "@portloom/client-core": "1.0.0"
+  },
+  "homepage": "https://portloom.de-braighter.cloud",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/de-braighter/portloom.git",
+    "directory": "ui/packages/ui-codegen"
+  }
+}

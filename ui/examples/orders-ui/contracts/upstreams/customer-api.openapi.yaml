@@ -1,0 +1,54 @@
+openapi: 3.1.0
+info:
+  title: Customer Service API
+  version: 1.0.0
+paths:
+  /customers:
+    get:
+      operationId: searchCustomers
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "#/components/schemas/CustomerResponse"
+  /customers/{id}:
+    get:
+      operationId: getCustomer
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CustomerResponse"
+components:
+  schemas:
+    CustomerResponse:
+      type: object
+      required: [id, customerNumber, name, blocked, autoApproveLimit]
+      properties:
+        id:
+          type: string
+          format: uuid
+        customerNumber:
+          type: string
+        name:
+          type: string
+        blocked:
+          type: boolean
+        autoApproveLimit:
+          type: string
+          format: decimal
+        internalLegacyFlag:
+          type: string

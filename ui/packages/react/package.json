@@ -1,0 +1,42 @@
+{
+  "name": "@portloom/react",
+  "version": "1.0.0",
+  "license": "Apache-2.0",
+  "description": "Idiomatic React 19 runtime kernel and Bootstrap 5 CSS WidgetKit (zero UI JS dependencies) for Portloom.",
+  "type": "module",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    },
+    "./styles.css": "./dist/bootstrap-portloom.css"
+  },
+  "files": [
+    "dist"
+  ],
+  "scripts": {
+    "build": "tsc -p tsconfig.json && node -e \"import('node:fs').then((fs)=>fs.copyFileSync('../angular-bootstrap/src/bootstrap-portloom.css','dist/bootstrap-portloom.css'))\"",
+    "typecheck": "tsc -p tsconfig.json --noEmit"
+  },
+  "dependencies": {
+    "@portloom/client-core": "1.0.0"
+  },
+  "peerDependencies": {
+    "react": "^19.0.0",
+    "react-dom": "^19.0.0"
+  },
+  "devDependencies": {
+    "@types/react": "^19.0.10",
+    "@types/react-dom": "^19.0.4",
+    "react": "^19.0.0",
+    "react-dom": "^19.0.0"
+  },
+  "homepage": "https://portloom.de-braighter.cloud",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/de-braighter/portloom.git",
+    "directory": "ui/packages/react"
+  }
+}

@@ -1,0 +1,25 @@
+# Portloom
+
+> Declare topology. Write only the delta. One OpenAPI 3.1 contract, 4 core backend primitives (+ context, upstreams & channels), 4 core UI primitives (+ shells & navigation), and zero generated controller/repository boilerplate. An open architecture project by de-braighter (https://de-braighter.cloud).
+
+Portloom is a language-neutral, driver-neutral, framework-neutral contract-first architecture governed by four strict JSON Schema Draft 2020-12 files. Verified across a 5x7 polyglot cross-matrix (35/35 PASS) and an Olympic Polyglot Relay where all 5 backend processes run concurrently against one shared H2 database speaking the PostgreSQL wire protocol (PgServer) and JDBC: Rust (axum + tokio), Go 1.26, Python 3.13+, Node.js 24 / TypeScript, and Java 21 / Spring Boot 3 backends paired with Angular 19, React 19, Vue 3, a browser-free Windows Native Win32 (HWND) desktop binary, an ANSI/SSH Terminal TUI (orders-tui), and a Headless MCP AI-Agent client — all passing the exact same unchanged black-box E2E contracts.
+
+## Full Single-URL Reference for AI Agents
+
+- [llms-full.txt](https://portloom.de-braighter.cloud/llms-full.txt): Complete handbook including manifesto, 5-minute quickstart, 4+4+Witness primitives, polyglot runtimes, working YAML examples, and normative schema reference.
+
+## Documentation Pages
+
+- [Showroom & Live YAML Playground](https://portloom.de-braighter.cloud/): Interactive YAML validation, live rendered preview, state-machine topology, and synthesized E2E matrix.
+- [Manifesto](https://portloom.de-braighter.cloud/manifesto): Why AI doesn't need faster shovels — it needs compressed architecture.
+- [5-Minute Quickstart](https://portloom.de-braighter.cloud/docs/quickstart): Empty project to OpenAPI + x-portloom, pure hooks, ui.portloom.yaml, and e2e.portloom.yaml.
+- [4+4+Witness Primitives](https://portloom.de-braighter.cloud/docs/primitives): Complete breakdown of Projection, AdapterBinding, Flow, Triggers, FieldHint, PageDefinition, Block, Reaction, supporting container keys, and macro desugaring.
+- [Polyglot Runtimes & Skinning](https://portloom.de-braighter.cloud/docs/stacks): The 5x7 Polyglot Cross-Matrix (35/35 PASS across Rust, Go, Python, Node.js, Java 21 x Angular 19, React 19, Vue 3, Native Win32 HWND, Terminal TUI, Headless MCP AI-Agent), Olympic Relay, WIDGET_KIT, and the semantic data-pl-* DOM contract.
+- [Normative Schema Reference](https://portloom.de-braighter.cloud/docs/reference): Auto-generated reference of all 4 Draft 2020-12 JSON schemas.
+
+## Canonical JSON Schemas (Draft 2020-12)
+
+- [x-portloom.schema.json](https://portloom.de-braighter.cloud/schemas/v1/x-portloom.schema.json): OpenAPI 3.1 extension defining Projections, AdapterBindings, Flows, and Triggers.
+- [ui-portloom.schema.json](https://portloom.de-braighter.cloud/schemas/v1/ui-portloom.schema.json): Framework-neutral UI metamodel defining FieldHints, Pages, 4 Block kinds, Reactions, and Workspaces.
+- [e2e-portloom.schema.json](https://portloom.de-braighter.cloud/schemas/v1/e2e-portloom.schema.json): Black-box API verification manifest defining Actors, Fixtures, Witnesses, and Scenarios.
+- [ui-e2e-portloom.schema.json](https://portloom.de-braighter.cloud/schemas/v1/ui-e2e-portloom.schema.json): Browser verification manifest defining UI Actors, Fixtures, Operation/Hook Witnesses, and Journeys.

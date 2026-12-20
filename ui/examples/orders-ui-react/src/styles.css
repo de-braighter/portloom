@@ -1,0 +1,7 @@
+/* Pure CSS imports: Bootstrap 5 stylesheet + shared Portloom Dark Studio CSS. Zero UI JS dependencies. */
+@import 'bootstrap/dist/css/bootstrap.min.css';
+@import '@portloom/react/styles.css';
+
+body {
+  font-family: system-ui, -apple-system, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif;
+}

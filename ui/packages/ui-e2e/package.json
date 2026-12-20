@@ -1,0 +1,36 @@
+{
+  "name": "@portloom/ui-e2e",
+  "version": "1.0.0",
+  "license": "Apache-2.0",
+  "description": "Framework-neutral, code-free Portloom UI & Full-Stack E2E engine (ui-e2e.portloom.yaml v1.0) driving real headless Chromium via CDP with semantic A11y & WCAG 1.4.3 (4.5:1) contrast audit, multi-locale i18n, responsive viewport, and OpenAPI Contract Simulator verification.",
+  "type": "module",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "bin": {
+    "portloom-ui-e2e": "./dist/cli.js"
+  },
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    }
+  },
+  "files": [
+    "dist"
+  ],
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "typecheck": "tsc -p tsconfig.json --noEmit"
+  },
+  "dependencies": {
+    "@portloom/client-core": "1.0.0",
+    "ajv": "^8.17.1",
+    "yaml": "^2.7.0"
+  },
+  "homepage": "https://portloom.de-braighter.cloud",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/de-braighter/portloom.git",
+    "directory": "ui/packages/ui-e2e"
+  }
+}

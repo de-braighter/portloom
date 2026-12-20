@@ -1,0 +1,41 @@
+{
+  "name": "@portloom/site",
+  "version": "1.0.0",
+  "private": true,
+  "license": "Apache-2.0",
+  "description": "Official Portloom marketing, manifesto, documentation, and live YAML playground site — dogfooded with Portloom itself (site.ui.portloom.yaml).",
+  "type": "module",
+  "scripts": {
+    "generate": "node ./scripts/generate-site-artifacts.mjs",
+    "dev": "npm run generate && vite",
+    "build": "npm run generate && vite build",
+    "preview": "vite preview --port 4300",
+    "typecheck": "tsc -p tsconfig.json --noEmit"
+  },
+  "dependencies": {
+    "@angular/common": "^19.2.0",
+    "@angular/compiler": "^19.2.0",
+    "@angular/core": "^19.2.0",
+    "@angular/forms": "^19.2.0",
+    "@angular/platform-browser": "^19.2.0",
+    "@angular/router": "^19.2.0",
+    "@portloom/angular": "1.0.0",
+    "@portloom/angular-bootstrap": "1.0.0",
+    "@portloom/client-core": "1.0.0",
+    "bootstrap": "^5.3.3",
+    "rxjs": "^7.8.1",
+    "zone.js": "^0.15.0"
+  },
+  "devDependencies": {
+    "@angular/compiler-cli": "^19.2.0",
+    "@portloom/ui-e2e": "1.0.0",
+    "ajv": "^8.17.1",
+    "vite": "^6.2.6"
+  },
+  "homepage": "https://portloom.de-braighter.cloud",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/de-braighter/portloom.git",
+    "directory": "ui/site"
+  }
+}

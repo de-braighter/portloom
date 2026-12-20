@@ -1,0 +1,29 @@
+[package]
+name = "orders-rust"
+version = "0.1.0"
+edition = "2021"
+license = "Apache-2.0"
+homepage = "https://portloom.de-braighter.cloud"
+repository = "https://github.com/de-braighter/portloom"
+
+[[bin]]
+name = "orders-rust"
+path = "src/main.rs"
+
+[dependencies]
+axum = "0.8"
+base64 = "0.22"
+chrono = { version = "0.4", features = ["serde"] }
+hmac = "0.12"
+http = "1"
+indexmap = { version = "2", features = ["serde"] }
+regex = "1"
+reqwest = { version = "0.12", default-features = false, features = ["json"] }
+rsa = { version = "0.9", features = ["sha2"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["preserve_order"] }
+serde_yaml = "0.9"
+sha2 = "0.10"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "signal", "sync", "time"] }
+tokio-postgres = "0.7"
+uuid = { version = "1", features = ["v4"] }

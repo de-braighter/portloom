@@ -1,0 +1,38 @@
+{
+  "name": "@portloom/vue",
+  "version": "1.0.0",
+  "license": "Apache-2.0",
+  "description": "Idiomatic Vue 3 Composition API runtime kernel and Bootstrap 5 CSS WidgetKit (zero UI JS dependencies) for Portloom.",
+  "type": "module",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    },
+    "./styles.css": "./dist/bootstrap-portloom.css"
+  },
+  "files": [
+    "dist"
+  ],
+  "scripts": {
+    "build": "tsc -p tsconfig.json && node -e \"import('node:fs').then((fs)=>fs.copyFileSync('../angular-bootstrap/src/bootstrap-portloom.css','dist/bootstrap-portloom.css'))\"",
+    "typecheck": "tsc -p tsconfig.json --noEmit"
+  },
+  "dependencies": {
+    "@portloom/client-core": "1.0.0"
+  },
+  "peerDependencies": {
+    "vue": "^3.5.0"
+  },
+  "devDependencies": {
+    "vue": "^3.5.13"
+  },
+  "homepage": "https://portloom.de-braighter.cloud",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/de-braighter/portloom.git",
+    "directory": "ui/packages/vue"
+  }
+}

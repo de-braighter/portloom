@@ -1,0 +1,29 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 640 220" role="img" aria-label="Portloom Order Workbench">
+  <defs>
+    <linearGradient id="accent" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#38bdf8"/>
+      <stop offset="100%" stop-color="#34d399"/>
+    </linearGradient>
+  </defs>
+  <rect width="640" height="220" rx="18" fill="rgba(255,255,255,0.06)" stroke="rgba(255,255,255,0.16)"/>
+  <g transform="translate(36,42)">
+    <rect x="0" y="0" width="160" height="58" rx="10" fill="rgba(15,23,42,0.75)" stroke="url(#accent)" stroke-width="1.5"/>
+    <text x="16" y="24" fill="#94a3b8" font-family="system-ui,sans-serif" font-size="11" font-weight="600">PRIMITIVE 1</text>
+    <text x="16" y="44" fill="#f8fafc" font-family="system-ui,sans-serif" font-size="15" font-weight="700">FieldHints</text>
+  </g>
+  <g transform="translate(240,42)">
+    <rect x="0" y="0" width="160" height="58" rx="10" fill="rgba(15,23,42,0.75)" stroke="url(#accent)" stroke-width="1.5"/>
+    <text x="16" y="24" fill="#94a3b8" font-family="system-ui,sans-serif" font-size="11" font-weight="600">PRIMITIVE 2</text>
+    <text x="16" y="44" fill="#f8fafc" font-family="system-ui,sans-serif" font-size="15" font-weight="700">Pages &amp; States</text>
+  </g>
+  <g transform="translate(444,42)">
+    <rect x="0" y="0" width="160" height="58" rx="10" fill="rgba(15,23,42,0.75)" stroke="url(#accent)" stroke-width="1.5"/>
+    <text x="16" y="24" fill="#94a3b8" font-family="system-ui,sans-serif" font-size="11" font-weight="600">PRIMITIVE 3</text>
+    <text x="16" y="44" fill="#f8fafc" font-family="system-ui,sans-serif" font-size="15" font-weight="700">4 Block Kinds</text>
+  </g>
+  <g transform="translate(138,128)">
+    <rect x="0" y="0" width="364" height="54" rx="10" fill="url(#accent)" opacity="0.18" stroke="url(#accent)" stroke-width="1.5"/>
+    <text x="182" y="23" text-anchor="middle" fill="#bae6fd" font-family="system-ui,sans-serif" font-size="11" font-weight="600">PRIMITIVE 4 • OPENAPI 3.1 + BOOTSTRAP 5 CSS</text>
+    <text x="182" y="42" text-anchor="middle" fill="#f8fafc" font-family="system-ui,sans-serif" font-size="15" font-weight="700">Declarative Reactions &amp; Live FSM Flows</text>
+  </g>
+</svg>

@@ -1,0 +1,969 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://portloom.de-braighter.cloud/schemas/v1/ui-portloom.schema.json",
+  "title": "Portloom Minimal Orthogonal Consumer & UI Specification (ui.portloom.yaml v1.0)",
+  "description": "Framework-neutral, design-system-neutral 4-primitive UI metamodel (Schema FieldHints, Pages, 4 Block kinds: content/view/act/custom, Reactions) plus deterministic workspace desugaring macros.",
+  "type": "object",
+  "$defs": {
+    "HookId": {
+      "type": "string",
+      "pattern": "^[a-z][a-z0-9]*(-[a-z0-9]+)*$"
+    },
+    "Identifier": {
+      "type": "string",
+      "pattern": "^[a-zA-Z][a-zA-Z0-9_]*$"
+    },
+    "DataPath": {
+      "type": "string",
+      "pattern": "^(\\$self|\\$params|\\$context|[a-zA-Z][a-zA-Z0-9_]*)(\\.[a-zA-Z_][a-zA-Z0-9_]*)*$"
+    },
+    "I18nKey": {
+      "type": "string",
+      "pattern": "^[a-zA-Z0-9_.-]+$"
+    },
+    "RoutePath": {
+      "type": "string",
+      "pattern": "^/[a-zA-Z0-9_:/-]*$"
+    },
+    "SemanticTone": {
+      "type": "string",
+      "enum": [
+        "neutral",
+        "info",
+        "primary",
+        "success",
+        "warning",
+        "danger"
+      ]
+    },
+    "ShortcutKey": {
+      "type": "string",
+      "pattern": "^((Mod|Ctrl|Alt|Shift)\\+)+([A-Za-z0-9]|Enter|Escape)$",
+      "description": "Platform-neutral keyboard shortcut chord ('Mod' maps to Cmd on macOS and Ctrl elsewhere, e.g. 'Mod+J')."
+    },
+    "FlowUxHint": {
+      "type": "object",
+      "description": "UX decoration (label, tone, shortcut, confirmation, dialog mode) for FSM flow operations.",
+      "properties": {
+        "labelKey": {
+          "$ref": "#/$defs/I18nKey"
+        },
+        "tone": {
+          "$ref": "#/$defs/SemanticTone",
+          "default": "neutral"
+        },
+        "shortcut": {
+          "$ref": "#/$defs/ShortcutKey"
+        },
+        "confirmKey": {
+          "$ref": "#/$defs/I18nKey"
+        },
+        "variant": {
+          "type": "string",
+          "enum": [
+            "button",
+            "modal",
+            "drawer"
+          ],
+          "default": "modal"
+        }
+      },
+      "additionalProperties": false
+    },
+    "ConditionRule": {
+      "type": "object",
+      "required": [
+        "field"
+      ],
+      "properties": {
+        "field": {
+          "$ref": "#/$defs/DataPath"
+        },
+        "equals": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "number"
+            },
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "notEquals": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "number"
+            },
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "in": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "number"
+              },
+              {
+                "type": "boolean"
+              }
+            ]
+          }
+        },
+        "isPresent": {
+          "type": "boolean"
+        }
+      },
+      "oneOf": [
+        {
+          "required": [
+            "equals"
+          ]
+        },
+        {
+          "required": [
+            "notEquals"
+          ]
+        },
+        {
+          "required": [
+            "in"
+          ]
+        },
+        {
+          "required": [
+            "isPresent"
+          ]
+        }
+      ],
+      "additionalProperties": false
+    },
+    "FieldHint": {
+      "type": "object",
+      "description": "Primitive 1: Schema-bound field widget override inherited automatically by every table, detail view, form, and action dialog across the app.",
+      "properties": {
+        "labelKey": {
+          "$ref": "#/$defs/I18nKey"
+        },
+        "placeholderKey": {
+          "$ref": "#/$defs/I18nKey"
+        },
+        "helpKey": {
+          "$ref": "#/$defs/I18nKey"
+        },
+        "widget": {
+          "type": "string",
+          "enum": [
+            "text",
+            "textarea",
+            "markdown",
+            "password",
+            "number",
+            "currency",
+            "date",
+            "datetime",
+            "select",
+            "radio",
+            "toggle",
+            "lookup",
+            "sub-table",
+            "badge",
+            "custom"
+          ]
+        },
+        "hidden": {
+          "type": "boolean",
+          "default": false
+        },
+        "readOnly": {
+          "type": "boolean"
+        },
+        "autocomplete": {
+          "type": "string"
+        },
+        "currencyField": {
+          "$ref": "#/$defs/Identifier"
+        },
+        "lookup": {
+          "type": "object",
+          "required": [
+            "schema",
+            "searchOperationId"
+          ],
+          "properties": {
+            "schema": {
+              "$ref": "#/$defs/Identifier"
+            },
+            "searchOperationId": {
+              "type": "string"
+            },
+            "valueField": {
+              "$ref": "#/$defs/Identifier",
+              "default": "id"
+            }
+          },
+          "additionalProperties": false
+        },
+        "tones": {
+          "type": "object",
+          "additionalProperties": {
+            "$ref": "#/$defs/SemanticTone"
+          }
+        },
+        "columns": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Identifier"
+          }
+        },
+        "visibleWhen": {
+          "$ref": "#/$defs/ConditionRule"
+        },
+        "requiredWhen": {
+          "$ref": "#/$defs/ConditionRule"
+        },
+        "customHook": {
+          "$ref": "#/$defs/HookId"
+        }
+      },
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "widget": {
+                "const": "custom"
+              }
+            },
+            "required": [
+              "widget"
+            ]
+          },
+          "then": {
+            "required": [
+              "customHook"
+            ]
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "widget": {
+                "const": "lookup"
+              }
+            },
+            "required": [
+              "widget"
+            ]
+          },
+          "then": {
+            "required": [
+              "lookup"
+            ]
+          }
+        }
+      ],
+      "additionalProperties": false
+    },
+    "FieldGroup": {
+      "type": "object",
+      "required": [
+        "fields"
+      ],
+      "properties": {
+        "titleKey": {
+          "$ref": "#/$defs/I18nKey"
+        },
+        "columns": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 4,
+          "default": 1
+        },
+        "visibleWhen": {
+          "$ref": "#/$defs/ConditionRule"
+        },
+        "fields": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "$ref": "#/$defs/Identifier"
+          }
+        }
+      },
+      "additionalProperties": false
+    },
+    "Reaction": {
+      "type": "object",
+      "description": "Primitive 4: Client-side reaction step or discrete response branch ('switchOn') after an 'act' operation succeeds.",
+      "properties": {
+        "effect": {
+          "type": "string",
+          "enum": [
+            "establish-session",
+            "clear-session",
+            "refresh-data",
+            "close-dialog",
+            "custom-hook"
+          ]
+        },
+        "effectHook": {
+          "$ref": "#/$defs/HookId"
+        },
+        "setState": {
+          "$ref": "#/$defs/Identifier"
+        },
+        "openDialog": {
+          "$ref": "#/$defs/Identifier"
+        },
+        "toastKey": {
+          "$ref": "#/$defs/I18nKey"
+        },
+        "toastTone": {
+          "$ref": "#/$defs/SemanticTone",
+          "default": "success"
+        },
+        "navigate": {
+          "type": "object",
+          "properties": {
+            "to": {
+              "$ref": "#/$defs/RoutePath"
+            },
+            "toReturnUrlOr": {
+              "$ref": "#/$defs/RoutePath"
+            },
+            "params": {
+              "type": "object",
+              "additionalProperties": {
+                "$ref": "#/$defs/DataPath"
+              }
+            }
+          },
+          "oneOf": [
+            {
+              "required": [
+                "to"
+              ]
+            },
+            {
+              "required": [
+                "toReturnUrlOr"
+              ]
+            }
+          ],
+          "additionalProperties": false
+        },
+        "switchOn": {
+          "$ref": "#/$defs/DataPath"
+        },
+        "cases": {
+          "type": "object",
+          "minProperties": 1,
+          "additionalProperties": {
+            "$ref": "#/$defs/Reaction"
+          }
+        }
+      },
+      "additionalProperties": false
+    },
+    "Block": {
+      "type": "object",
+      "description": "Primitive 3: The 4 orthogonal UI building blocks — 'content' (editorial/static), 'view' (read-only data), 'act' (button/form/allowed-flows on operationId), 'custom' (hook escape-hatch).",
+      "required": [
+        "kind"
+      ],
+      "properties": {
+        "slot": {
+          "$ref": "#/$defs/Identifier",
+          "default": "main"
+        },
+        "inStates": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "$ref": "#/$defs/Identifier"
+          }
+        },
+        "visibleWhen": {
+          "$ref": "#/$defs/ConditionRule"
+        },
+        "kind": {
+          "type": "string",
+          "enum": [
+            "content",
+            "view",
+            "act",
+            "custom"
+          ]
+        },
+        "variant": {
+          "type": "string",
+          "description": "For 'content': hero|prose|callout|faq|links. For 'view': table|list|detail|kpi. For 'act': inline|button|modal|drawer|flow-bar."
+        },
+        "titleKey": {
+          "$ref": "#/$defs/I18nKey"
+        },
+        "subtitleKey": {
+          "$ref": "#/$defs/I18nKey"
+        },
+        "tone": {
+          "$ref": "#/$defs/SemanticTone"
+        },
+        "media": {
+          "type": "string"
+        },
+        "markdownRef": {
+          "type": "string"
+        },
+        "textKey": {
+          "$ref": "#/$defs/I18nKey"
+        },
+        "textTemplate": {
+          "type": "string"
+        },
+        "links": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": [
+              "labelKey"
+            ],
+            "properties": {
+              "labelKey": {
+                "$ref": "#/$defs/I18nKey"
+              },
+              "to": {
+                "$ref": "#/$defs/RoutePath"
+              },
+              "externalHref": {
+                "type": "string",
+                "format": "uri"
+              },
+              "openDialog": {
+                "$ref": "#/$defs/Identifier"
+              }
+            },
+            "additionalProperties": false
+          }
+        },
+        "operationId": {
+          "type": "string",
+          "description": "OpenAPI operationId queried by 'view' or executed by 'act' (0 input fields = button; 1+ fields = form)."
+        },
+        "allowedFlowsFrom": {
+          "$ref": "#/$defs/DataPath",
+          "description": "For 'act' ('flow-bar' or guarded 'button'): renders active flows from '_allowedFlows' and disabled reason-annotated buttons from sibling '_blockedFlows'."
+        },
+        "flowUx": {
+          "type": "object",
+          "description": "Optional per-operationId UX decoration (tone, shortcut, confirmation) for 'flow-bar' blocks on free pages.",
+          "additionalProperties": {
+            "$ref": "#/$defs/FlowUxHint"
+          }
+        },
+        "shortcut": {
+          "$ref": "#/$defs/ShortcutKey",
+          "description": "Keyboard shortcut chord bound while this 'act' block is mounted and enabled."
+        },
+        "dataFrom": {
+          "$ref": "#/$defs/DataPath"
+        },
+        "selectedIdFrom": {
+          "$ref": "#/$defs/DataPath",
+          "description": "For 'view' ('list' | 'table'): highlights the item whose primary key matches this DataPath (e.g. '$params.id')."
+        },
+        "onSelect": {
+          "$ref": "#/$defs/Reaction",
+          "description": "For 'view' ('list' | 'table'): Reaction executed with the selected item as payload."
+        },
+        "schema": {
+          "$ref": "#/$defs/Identifier"
+        },
+        "layout": {
+          "type": "string",
+          "enum": [
+            "stack",
+            "cards",
+            "tabs",
+            "stepper"
+          ],
+          "default": "stack"
+        },
+        "columns": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Identifier"
+          }
+        },
+        "quickFilters": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Identifier"
+          }
+        },
+        "fixedFilter": {
+          "type": "object",
+          "additionalProperties": {
+            "$ref": "#/$defs/DataPath"
+          }
+        },
+        "sections": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/FieldGroup"
+          }
+        },
+        "fields": {
+          "type": "object",
+          "description": "Optional block-local overrides on top of global 'schemas.<Schema>.fields'.",
+          "additionalProperties": {
+            "$ref": "#/$defs/FieldHint"
+          }
+        },
+        "submitLabelKey": {
+          "$ref": "#/$defs/I18nKey"
+        },
+        "confirmKey": {
+          "$ref": "#/$defs/I18nKey"
+        },
+        "onSuccess": {
+          "$ref": "#/$defs/Reaction"
+        },
+        "customHook": {
+          "$ref": "#/$defs/HookId"
+        },
+        "inputs": {
+          "type": "object",
+          "additionalProperties": {
+            "$ref": "#/$defs/DataPath"
+          }
+        },
+        "actions": {
+          "type": "object",
+          "description": "Declarative action bindings triggered by a 'custom' block callback ('onAction(key, payload)') or rendered per item in 'view' ('list' | 'table').",
+          "additionalProperties": {
+            "type": "object",
+            "required": [
+              "operationId"
+            ],
+            "properties": {
+              "operationId": {
+                "type": "string"
+              },
+              "labelKey": {
+                "$ref": "#/$defs/I18nKey"
+              },
+              "tone": {
+                "$ref": "#/$defs/SemanticTone"
+              },
+              "shortcut": {
+                "$ref": "#/$defs/ShortcutKey"
+              },
+              "confirmKey": {
+                "$ref": "#/$defs/I18nKey"
+              },
+              "visibleWhen": {
+                "$ref": "#/$defs/ConditionRule"
+              },
+              "onSuccess": {
+                "$ref": "#/$defs/Reaction"
+              }
+            },
+            "additionalProperties": false
+          }
+        }
+      },
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "kind": {
+                "const": "act"
+              }
+            },
+            "required": [
+              "kind"
+            ]
+          },
+          "then": {
+            "anyOf": [
+              {
+                "required": [
+                  "operationId"
+                ]
+              },
+              {
+                "required": [
+                  "allowedFlowsFrom"
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "kind": {
+                "const": "custom"
+              }
+            },
+            "required": [
+              "kind"
+            ]
+          },
+          "then": {
+            "required": [
+              "customHook"
+            ]
+          }
+        }
+      ],
+      "additionalProperties": false
+    },
+    "PageDefinition": {
+      "type": "object",
+      "description": "Primitive 2: Universal page container combining route, shell, optional local UI state machine, reactive data loads, and blocks.",
+      "required": [
+        "route",
+        "blocks"
+      ],
+      "properties": {
+        "route": {
+          "$ref": "#/$defs/RoutePath"
+        },
+        "titleKey": {
+          "$ref": "#/$defs/I18nKey"
+        },
+        "access": {
+          "type": "string",
+          "enum": [
+            "public",
+            "anonymous-only",
+            "authenticated"
+          ],
+          "default": "authenticated"
+        },
+        "requiredScopes": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "shell": {
+          "type": "string",
+          "pattern": "^(app-workspace|split-showcase|centered-card|public-content|fullscreen|custom\\.[a-z][a-z0-9-]*)$",
+          "default": "app-workspace"
+        },
+        "states": {
+          "type": "object",
+          "required": [
+            "initial",
+            "values"
+          ],
+          "properties": {
+            "initial": {
+              "$ref": "#/$defs/Identifier"
+            },
+            "values": {
+              "type": "array",
+              "minItems": 2,
+              "items": {
+                "$ref": "#/$defs/Identifier"
+              }
+            }
+          },
+          "additionalProperties": false
+        },
+        "load": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "object",
+            "required": [
+              "operationId"
+            ],
+            "properties": {
+              "operationId": {
+                "type": "string"
+              },
+              "params": {
+                "type": "object",
+                "additionalProperties": {
+                  "$ref": "#/$defs/DataPath"
+                }
+              },
+              "required": {
+                "type": "boolean",
+                "default": true
+              },
+              "liveRefresh": {
+                "type": "boolean",
+                "default": false
+              }
+            },
+            "additionalProperties": false
+          }
+        },
+        "blocks": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "$ref": "#/$defs/Block"
+          }
+        },
+        "dialogs": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "object",
+            "required": [
+              "blocks"
+            ],
+            "properties": {
+              "titleKey": {
+                "$ref": "#/$defs/I18nKey"
+              },
+              "presentation": {
+                "type": "string",
+                "enum": [
+                  "modal",
+                  "drawer"
+                ],
+                "default": "modal"
+              },
+              "blocks": {
+                "type": "array",
+                "minItems": 1,
+                "items": {
+                  "$ref": "#/$defs/Block"
+                }
+              }
+            },
+            "additionalProperties": false
+          }
+        }
+      },
+      "additionalProperties": false
+    },
+    "WorkspaceMacro": {
+      "type": "object",
+      "description": "Syntactic sugar macro desugaring at load time into two standard 'pages' ('basePath' table view + 'basePath/:id' detail/flow-bar view) composed purely of 'view' and 'act' blocks.",
+      "required": [
+        "basePath",
+        "schema",
+        "searchOperationId",
+        "readOperationId"
+      ],
+      "properties": {
+        "basePath": {
+          "$ref": "#/$defs/RoutePath"
+        },
+        "schema": {
+          "$ref": "#/$defs/Identifier"
+        },
+        "requiredScope": {
+          "type": "string"
+        },
+        "liveRefresh": {
+          "type": "boolean",
+          "default": true
+        },
+        "searchOperationId": {
+          "type": "string"
+        },
+        "readOperationId": {
+          "type": "string"
+        },
+        "createOperationId": {
+          "type": "string"
+        },
+        "columns": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Identifier"
+          }
+        },
+        "quickFilters": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Identifier"
+          }
+        },
+        "sections": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/FieldGroup"
+          }
+        },
+        "related": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": [
+              "searchOperationId",
+              "fixedFilter"
+            ],
+            "properties": {
+              "titleKey": {
+                "$ref": "#/$defs/I18nKey"
+              },
+              "schema": {
+                "$ref": "#/$defs/Identifier"
+              },
+              "searchOperationId": {
+                "type": "string"
+              },
+              "columns": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/$defs/Identifier"
+                }
+              },
+              "fixedFilter": {
+                "type": "object",
+                "minProperties": 1,
+                "additionalProperties": {
+                  "$ref": "#/$defs/DataPath"
+                }
+              }
+            },
+            "additionalProperties": false
+          }
+        },
+        "flowUx": {
+          "type": "object",
+          "description": "UX decoration (tone, shortcut, confirmation, dialog mode) for allowed/blocked FSM flow operations.",
+          "additionalProperties": {
+            "$ref": "#/$defs/FlowUxHint"
+          }
+        }
+      },
+      "additionalProperties": false
+    },
+    "NavigationItem": {
+      "type": "object",
+      "required": [
+        "labelKey"
+      ],
+      "properties": {
+        "labelKey": {
+          "$ref": "#/$defs/I18nKey"
+        },
+        "icon": {
+          "type": "string"
+        },
+        "to": {
+          "$ref": "#/$defs/RoutePath"
+        },
+        "requiredScope": {
+          "type": "string"
+        },
+        "children": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/NavigationItem"
+          }
+        }
+      },
+      "oneOf": [
+        {
+          "required": [
+            "to"
+          ]
+        },
+        {
+          "required": [
+            "children"
+          ]
+        }
+      ],
+      "additionalProperties": false
+    }
+  },
+  "required": [
+    "version",
+    "contract"
+  ],
+  "properties": {
+    "version": {
+      "type": "string",
+      "const": "1.0"
+    },
+    "contract": {
+      "type": "string"
+    },
+    "defaultRoute": {
+      "$ref": "#/$defs/RoutePath",
+      "default": "/"
+    },
+    "unauthenticatedRoute": {
+      "$ref": "#/$defs/RoutePath",
+      "default": "/login"
+    },
+    "navigation": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/NavigationItem"
+      }
+    },
+    "schemas": {
+      "type": "object",
+      "description": "Primitive 1: Global schema presentation catalog (labelTemplate + field widgets).",
+      "additionalProperties": {
+        "type": "object",
+        "properties": {
+          "labelTemplate": {
+            "type": "string"
+          },
+          "fields": {
+            "type": "object",
+            "additionalProperties": {
+              "$ref": "#/$defs/FieldHint"
+            }
+          }
+        },
+        "additionalProperties": false
+      }
+    },
+    "pages": {
+      "type": "object",
+      "additionalProperties": {
+        "$ref": "#/$defs/PageDefinition"
+      }
+    },
+    "workspaces": {
+      "type": "object",
+      "additionalProperties": {
+        "$ref": "#/$defs/WorkspaceMacro"
+      }
+    }
+  },
+  "anyOf": [
+    {
+      "required": [
+        "pages"
+      ]
+    },
+    {
+      "required": [
+        "workspaces"
+      ]
+    }
+  ],
+  "additionalProperties": false
+}

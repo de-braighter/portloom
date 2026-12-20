@@ -1,0 +1,250 @@
+name: Portloom Polyglot CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  java-backend:
+    name: Java 21 / Spring Boot 3 & Black-Box E2E
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+          cache: maven
+      - name: Run Maven package & JUnit suites (excluding external polyglot binary tests)
+        run: mvn -B -s .mvn/settings.xml package '-Dtest=!Orders*PolyglotBlackBoxE2ETest' -Dsurefire.failIfNoSpecifiedTests=false
+
+  go-and-tui:
+    name: Go 1.26 Backend & Terminal TUI (tuie2e)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.26.x"
+          cache-dependency-path: |
+            go/go.sum
+            tui/go.sum
+      - name: Test Go Backend
+        working-directory: go
+        run: go test ./...
+      - name: Test Terminal TUI & 2D ScreenBuffer UI-E2E
+        working-directory: tui
+        run: go test ./...
+
+  rust-backend:
+    name: Rust Backend (axum + tokio)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: rust
+      - name: Run Cargo tests
+        working-directory: rust
+        run: cargo test
+
+  python-backend:
+    name: Python Backend
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - name: Install dependencies & run pytest
+        working-directory: python
+        run: |
+          python -m pip install --upgrade pip
+          pip install -e ".[dev]"
+          pytest
+
+  node-and-mcp:
+    name: Node.js 24 Backend & Headless MCP Client
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+      - name: Build & test Node.js Backend
+        working-directory: node-backend
+        run: |
+          npm ci
+          npm run build
+          npm test
+      - name: Build & test Headless MCP AI-Agent Client (orders.ui-e2e.portloom.yaml)
+        working-directory: mcp-client
+        run: |
+          npm ci
+          npm run build
+          npm run typecheck
+          npm test
+
+  web-ui-and-showroom:
+    name: Web UIs (Angular 19, React 19, Vue 3, Showroom) & Chromium WCAG 1.4.3 E2E
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.26.x"
+          cache-dependency-path: go/go.sum
+      - name: Build orders-go binary for full-stack UI-E2E
+        working-directory: go
+        run: go build -o bin/orders-go ./examples/orders/cmd/orders-go
+      - id: chrome
+        uses: browser-actions/setup-chrome@v1
+      - name: Build, typecheck & run Headless Chromium UI-E2E
+        working-directory: ui
+        env:
+          PORTLOOM_BROWSER_PATH: ${{ steps.chrome.outputs.chrome-path }}
+        run: |
+          npm ci
+          npm run build
+          npm run typecheck
+          npm test
+
+  polyglot-blackbox-e2e:
+    name: Polyglot Black-Box API E2E (5 × 21 Matrix)
+    runs-on: ubuntu-latest
+    needs: [java-backend, go-and-tui, rust-backend, python-backend, node-and-mcp]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+          cache: maven
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.26.x"
+          cache-dependency-path: go/go.sum
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: rust
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+      - name: Build Go orders-go binary
+        working-directory: go
+        run: go build -o bin/orders-go ./examples/orders/cmd/orders-go
+      - name: Build Rust orders-rust release binary
+        working-directory: rust
+        run: |
+          cargo build --release
+          mkdir -p bin
+          cp target/release/orders-rust bin/orders-rust
+      - name: Install Python orders runtime
+        run: |
+          python -m pip install --upgrade pip
+          pip install -e "./python[dev]"
+          python -m venv python/.venv
+          python/.venv/bin/pip install -e "./python[dev]"
+      - name: Build Node.js orders backend
+        working-directory: node-backend
+        run: |
+          npm ci
+          npm run build
+      - name: Run all 5 × 21 Polyglot Black-Box E2E suites
+        run: mvn -B -s .mvn/settings.xml package '-Dtest=Orders*BlackBoxE2ETest' -Dsurefire.failIfNoSpecifiedTests=false
+
+  polyglot-relay-matrix:
+    name: Full 5 × 7 Cross-Matrix & Olympic Polyglot Relay (35 / 35)
+    runs-on: windows-latest
+    needs: [java-backend, go-and-tui, rust-backend, python-backend, node-and-mcp, web-ui-and-showroom, win32-native]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+          cache: maven
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.26.x"
+          cache-dependency-path: |
+            go/go.sum
+            tui/go.sum
+            win32/go.sum
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: rust
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+      - id: chrome
+        uses: browser-actions/setup-chrome@v1
+      - name: Build Java backend classes & populate local Maven dependencies
+        run: mvn -B -s .mvn/settings.xml test-compile dependency:go-offline
+      - name: Build Go backend, TUI & Win32 binaries
+        shell: bash
+        run: |
+          (cd go && go build -o bin/orders-go.exe ./examples/orders/cmd/orders-go)
+          (cd tui && go build -o orders-tui.exe ./cmd/orders-tui)
+          (cd win32 && go build -o orders-win32.exe ./cmd/orders-win32)
+      - name: Build Rust release backend binary
+        working-directory: rust
+        shell: bash
+        run: |
+          cargo build --release
+          mkdir -p bin
+          cp target/release/orders-rust.exe bin/orders-rust.exe
+      - name: Prepare Python virtualenv
+        shell: bash
+        run: |
+          python -m venv python/.venv
+          python/.venv/Scripts/pip install --upgrade pip
+          python/.venv/Scripts/pip install -e "./python[dev]"
+      - name: Build Node.js backend, MCP client & Web UI bundles
+        shell: bash
+        run: |
+          (cd node-backend && npm ci && npm run build)
+          (cd mcp-client && npm ci && npm run build)
+          (cd ui && npm ci && npm run build)
+      - name: Execute Olympic Polyglot Relay & 35 / 35 Cross-Matrix Sweep
+        working-directory: relay
+        env:
+          PORTLOOM_BROWSER_PATH: ${{ steps.chrome.outputs.chrome-path }}
+        run: npm test
+      - name: Upload verified MATRIX-REPORT.md
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: portloom-matrix-report
+          path: relay/MATRIX-REPORT.md
+
+  win32-native:
+    name: Windows Native Win32 (HWND) Desktop & Native UI-E2E
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.26.x"
+          cache-dependency-path: win32/go.sum
+      - name: Build orders-win32.exe & run Native Win32 HWND UI-E2E
+        working-directory: win32
+        run: |
+          go test ./...
+          go build -o orders-win32.exe ./cmd/orders-win32

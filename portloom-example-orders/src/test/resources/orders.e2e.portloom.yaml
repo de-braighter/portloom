@@ -1,0 +1,118 @@
+version: "1.0"
+contract: ./orders.openapi.yaml
+
+actors:
+  buyerA:
+    tenantId: "11111111-1111-4111-8111-111111111111"
+    scopes: ["orders:read", "orders:write", "orders:approve", "customers:read"]
+    roles: ["MANAGER"]
+  buyerB:
+    tenantId: "22222222-2222-4222-8222-222222222222"
+    scopes: ["orders:read", "orders:write", "orders:approve", "customers:read"]
+    roles: ["MANAGER"]
+
+fixtures:
+  standardOrder:
+    customerId: "11111111-1111-4111-8111-111111111101"
+    amount: "1490.00"
+    currency: "EUR"
+    lines:
+      - { position: 1, productId: "33333333-3333-4333-8333-333333333301", quantity: 2 }
+  smallOrder:
+    from: standardOrder
+    amount: "120.00"
+  emptyOrder:
+    from: standardOrder
+    lines: []
+  customerActive:
+    id: "11111111-1111-4111-8111-111111111101"
+    customerNumber: "CUST-1001"
+    name: "Acme Industrial GmbH"
+    blocked: false
+    autoApproveLimit: "500.00"
+
+witnesses:
+  defaultActor: buyerA
+  isolationActor: buyerB
+
+  flows:
+    order.createDraft:
+      input: standardOrder
+
+  guards:
+    order-not-empty:
+      pass:
+        input: standardOrder
+      fail:
+        input: emptyOrder
+        expect:
+          status: 400
+          problem: { code: "DOMAIN_VALIDATION_FAILED" }
+
+  decisions:
+    order-approval:
+      APPROVED:
+        input: smallOrder
+        stubs:
+          customer.read: { status: 200, body: customerActive }
+          scoring.creditCheck: { status: 200, body: { solvent: true } }
+      MANUAL_REVIEW:
+        input: standardOrder
+        stubs:
+          customer.read: { status: 200, body: customerActive }
+          scoring.creditCheck: { status: 200, body: { solvent: true } }
+      REJECTED:
+        input: standardOrder
+        stubs:
+          customer.read: { status: 200, body: customerActive }
+          scoring.creditCheck: { status: 200, body: { solvent: false } }
+
+scenarios:
+  cancelStopsReviewTimers:
+    description: "Cancelling an order in UNDER_REVIEW suppresses both PT24H reminder and PT48H SLA expiry timers."
+    actor: buyerA
+    reach: { slice: order, state: UNDER_REVIEW, saveAs: reviewedOrder }
+    steps:
+      - call: order.cancel
+        key: "$reviewedOrder.id"
+        expect:
+          status: 200
+          state: CANCELLED
+      - advanceClock: PT48H
+        expect:
+          state: CANCELLED
+          emitted: []
+          db:
+            table: orders
+            where: { id: "$reviewedOrder.id" }
+            expect: { status: "CANCELLED" }
+
+  upstreamRetryAndIdempotencyKey:
+    description: "Transient 503s on customerService retry 3 times while scoringPartner receives a deterministic Idempotency-Key and SQL stores flattened Money."
+    actor: buyerA
+    stubs:
+      customer.read:
+        - { status: 503 }
+        - { status: 503 }
+        - { status: 200, body: customerActive }
+      scoring.creditCheck:
+        status: 200
+        body: { solvent: true }
+    steps:
+      - call: order.createDraft
+        input: standardOrder
+        saveAs: ord
+      - call: order.submit
+        key: "$ord.id"
+      - expect:
+          state: UNDER_REVIEW
+          emitted:
+            - { channel: orderEvents, eventType: order.submitted.v1, count: 1 }
+            - { channel: reviewTasks, eventType: review.requested.v1, count: 1 }
+          upstreamCalls:
+            customer.read: { count: 3 }
+            scoring.creditCheck: { count: 1, sameIdempotencyKey: true }
+          db:
+            table: orders
+            where: { id: "$ord.id" }
+            expect: { total_amount: "1490.00", total_currency: "EUR" }

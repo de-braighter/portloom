@@ -1,0 +1,32 @@
+{
+  "name": "@portloom/node-backend",
+  "version": "1.0.0",
+  "license": "Apache-2.0",
+  "private": true,
+  "type": "module",
+  "description": "Polyglot TypeScript / Node.js 24 backend runtime, spec validator, codegen, and orders example for Portloom.",
+  "engines": {
+    "node": ">=24.0.0"
+  },
+  "scripts": {
+    "codegen": "node dist/codegen/cli.js --spec ../portloom-example-orders/src/main/resources/orders.openapi.yaml --out src/examples/orders/generated",
+    "build": "tsc -p tsconfig.json",
+    "test": "tsc -p tsconfig.test.json && node --test dist/test-run/test/*.test.js",
+    "start": "node dist/examples/orders/cli.js"
+  },
+  "dependencies": {
+    "pg": "^8.16.0",
+    "yaml": "^2.7.1"
+  },
+  "devDependencies": {
+    "@types/node": "^24.0.0",
+    "@types/pg": "^8.11.11",
+    "typescript": "^5.8.3"
+  },
+  "homepage": "https://portloom.de-braighter.cloud",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/de-braighter/portloom.git",
+    "directory": "node-backend"
+  }
+}

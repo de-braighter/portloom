@@ -1,0 +1,332 @@
+version: "1.0"
+contract: ./orders.openapi.yaml
+defaultRoute: /orders
+unauthenticatedRoute: /login
+
+navigation:
+  - { labelKey: nav.orders, icon: receipt, to: /orders, requiredScope: orders:read }
+  - { labelKey: nav.customers, icon: users, to: /customers, requiredScope: customers:read }
+  - { labelKey: nav.composer, icon: layers, to: /composer/panel-chips, requiredScope: orders:read }
+  - { labelKey: nav.help, icon: life-buoy, to: /help }
+
+# --- Primitive 1: Global Schema Semantics ---
+schemas:
+  LoginRequestDto:
+    fields:
+      email:    { autocomplete: username, labelKey: login.field.email, placeholderKey: login.field.emailPlaceholder }
+      password: { widget: password, autocomplete: current-password, labelKey: login.field.password }
+
+  VerifyMfaRequestDto:
+    fields:
+      code: { labelKey: login.mfa.codeLabel, placeholderKey: login.mfa.codePlaceholder, autocomplete: one-time-code }
+
+  CustomerDto:
+    labelTemplate: "{{customerNumber}} – {{name}}"
+    fields:
+      customerNumber:   { labelKey: customer.field.number }
+      name:             { labelKey: customer.field.name }
+      blocked:          { labelKey: customer.field.blocked }
+      autoApproveLimit: { labelKey: customer.field.autoApproveLimit }
+
+  OrderDto:
+    labelTemplate: "Order #{{id}}"
+    fields:
+      customerId:
+        labelKey: order.field.customer
+        widget: lookup
+        lookup: { schema: CustomerDto, searchOperationId: searchCustomers }
+      amount:
+        labelKey: order.field.amount
+        widget: currency
+        currencyField: currency
+      currency:
+        hidden: true
+      status:
+        labelKey: order.field.status
+        widget: badge
+        tones:
+          DRAFT: neutral
+          SUBMITTED: info
+          UNDER_REVIEW: warning
+          APPROVED: success
+          REJECTED: danger
+          CANCELLED: neutral
+          EXPIRED: warning
+      lines:
+        labelKey: order.field.lines
+        widget: sub-table
+        columns: [position, productId, quantity]
+
+  CreateOrderDto:
+    fields:
+      customerId:
+        labelKey: order.field.customer
+        widget: lookup
+        lookup: { schema: CustomerDto, searchOperationId: searchCustomers }
+      amount:
+        labelKey: order.field.amount
+        widget: currency
+        currencyField: currency
+      currency:
+        hidden: true
+      lines:
+        labelKey: order.field.lines
+        widget: sub-table
+        columns: [position, productId, quantity]
+
+  ChangeSetDto:
+    labelTemplate: "{{id}}"
+    fields:
+      status:
+        labelKey: composer.field.status
+        widget: badge
+        tones:
+          CONFLICT: danger
+          OPEN: primary
+          READY: success
+          PROMOTED: success
+          DROPPED: neutral
+      forkRevision:       { labelKey: composer.field.basis }
+      writeSummary:       { labelKey: composer.field.writeSummary }
+      unchangedNodes:     { labelKey: composer.field.unchanged }
+      promotionKey:       { labelKey: composer.field.promotionKey }
+
+  GateCheckDto:
+    fields:
+      verdict:
+        widget: badge
+        tones:
+          PASS: success
+          REFUSED: danger
+          PENDING: neutral
+
+# --- Primitives 2, 3 & 4: Free Pages ---
+pages:
+  login:
+    route: /login
+    titleKey: login.pageTitle
+    access: anonymous-only
+    shell: split-showcase
+    states:
+      initial: CREDENTIALS
+      values: [CREDENTIALS, MFA_CHALLENGE]
+
+    load:
+      systemStatus: { operationId: getPublicSystemStatus, required: false }
+
+    blocks:
+      - slot: showcase
+        kind: content
+        variant: hero
+        titleKey: login.welcome.title
+        subtitleKey: login.welcome.subtitle
+        media: /assets/brand-showcase.svg
+
+      - slot: showcase
+        kind: content
+        variant: prose
+        markdownRef: ./content/platform-trust-and-onboarding.md
+
+      - slot: main
+        kind: content
+        variant: callout
+        tone: warning
+        visibleWhen: { field: systemStatus.maintenanceActive, equals: true }
+        textTemplate: "{{systemStatus.bannerMessage}}"
+
+      - slot: main
+        inStates: [CREDENTIALS]
+        kind: act
+        variant: inline
+        operationId: loginWithPassword
+        titleKey: login.credentials.heading
+        submitLabelKey: login.credentials.submit
+        onSuccess:
+          switchOn: step
+          cases:
+            AUTHENTICATED:
+              effect: establish-session
+              navigate: { toReturnUrlOr: /orders }
+            MFA_REQUIRED:
+              setState: MFA_CHALLENGE
+
+      - slot: main
+        inStates: [MFA_CHALLENGE]
+        kind: content
+        variant: callout
+        tone: info
+        textKey: login.mfa.instructions
+
+      - slot: main
+        inStates: [MFA_CHALLENGE]
+        kind: act
+        variant: inline
+        operationId: verifyMfaCode
+        submitLabelKey: login.mfa.verify
+        onSuccess:
+          effect: establish-session
+          navigate: { toReturnUrlOr: /orders }
+
+      - slot: main
+        kind: content
+        variant: links
+        links:
+          - { labelKey: login.helpAndPrivacy, to: /help }
+
+  help:
+    route: /help
+    titleKey: help.pageTitle
+    access: public
+    shell: public-content
+    blocks:
+      - { kind: content, variant: hero, titleKey: help.hero.title, subtitleKey: help.hero.subtitle }
+      - { kind: content, variant: prose, markdownRef: ./content/help-guide.md }
+      - { kind: content, variant: faq, markdownRef: ./content/faq.md }
+      - kind: act
+        variant: inline
+        operationId: submitSupportQuestion
+        titleKey: help.contactForm.title
+        submitLabelKey: help.contactForm.send
+        fields:
+          message: { widget: textarea }
+        onSuccess:
+          toastKey: help.contactForm.thankYou
+          toastTone: success
+      - kind: content
+        variant: links
+        links:
+          - { labelKey: help.backToLogin, to: /login }
+          - { labelKey: help.openOrders, to: /orders }
+
+  composer:
+    route: /composer/:id
+    titleKey: composer.pageTitle
+    access: authenticated
+    requiredScopes: [orders:read]
+    shell: custom.studio-workbench
+    load:
+      activeChange:
+        operationId: getChangeSet
+        params: { id: "$params.id" }
+
+    blocks:
+      # Top Command Bar: Target Context + Guarded FSM Flow-Bar with Ctrl+J Shortcut & Blocked Reason
+      - slot: topbar
+        kind: content
+        variant: callout
+        tone: info
+        textTemplate: "{{activeChange.testTarget}}  →  {{activeChange.productiveTarget}} · change {{activeChange.id}} ({{activeChange.status}})"
+
+      - slot: topbar
+        kind: act
+        variant: flow-bar
+        allowedFlowsFrom: activeChange._allowedFlows
+        flowUx:
+          judgeChangeSet:   { labelKey: composer.action.judge, tone: neutral, shortcut: Mod+J }
+          promoteChangeSet: { labelKey: composer.action.promote, tone: primary, shortcut: Mod+Enter }
+          revertChangeSet:  { labelKey: composer.action.revert, tone: danger, confirmKey: composer.revert.confirm }
+
+      # Left Rail: Master-Selection List ('view: list') + Global Productive Sync
+      - slot: leftRail
+        kind: view
+        variant: list
+        titleKey: composer.left.title
+        schema: ChangeSetDto
+        operationId: searchChangeSets
+        columns: [id, status, subtitle, metaLine]
+        selectedIdFrom: "$params.id"
+        onSelect:
+          navigate:
+            to: /composer/:id
+            params: { id: id }
+
+      - slot: leftRail
+        kind: act
+        variant: button
+        operationId: pullFromProductive
+        tone: neutral
+        submitLabelKey: composer.action.pullProductive
+        onSuccess:
+          effect: refresh-data
+          toastKey: composer.pulledToast
+
+      # Center Main Stage: 3-Way Semantic Diff (with bidirectional 'actions' callback!) + Live Preview
+      - slot: main
+        kind: custom
+        customHook: semantic-node-diff
+        inputs:
+          changeSet: activeChange
+        actions:
+          resolveConflict:
+            operationId: resolveChangeSetConflict
+            onSuccess:
+              effect: refresh-data
+              toastKey: composer.conflictResolved
+
+      - slot: main
+        kind: custom
+        customHook: concept-live-preview
+        inputs:
+          changeSet: activeChange
+
+      # Right Gate Inspector: Gate Verdict List + Commit Receipt Detail
+      - slot: rightGate
+        kind: view
+        variant: list
+        titleKey: composer.gate.title
+        schema: GateCheckDto
+        dataFrom: activeChange.gateChecks
+        columns: [label, verdict, detail]
+
+      - slot: rightGate
+        kind: view
+        variant: detail
+        schema: ChangeSetDto
+        dataFrom: activeChange
+        sections:
+          - titleKey: composer.gate.receiptTitle
+            columns: 1
+            fields: [forkRevision, writeSummary, unchangedNodes, promotionKey]
+
+      # Bottom Lineage Bar
+      - slot: footer
+        kind: custom
+        customHook: promotion-lineage-bar
+        inputs:
+          changeSet: activeChange
+
+# --- Desugaring Macros ---
+workspaces:
+  customers:
+    basePath: /customers
+    schema: CustomerDto
+    requiredScope: customers:read
+    searchOperationId: searchCustomers
+    readOperationId: getCustomer
+    columns: [customerNumber, name, blocked, autoApproveLimit]
+    sections:
+      - { titleKey: customer.masterData, columns: 2, fields: [customerNumber, name, blocked, autoApproveLimit] }
+    related:
+      - titleKey: customer.recentOrders
+        schema: OrderDto
+        searchOperationId: searchOrders
+        columns: [id, amount, status]
+        fixedFilter: { customerId: "$self.id" }
+
+  orders:
+    basePath: /orders
+    schema: OrderDto
+    requiredScope: orders:read
+    liveRefresh: true
+    searchOperationId: searchOrders
+    readOperationId: getOrder
+    createOperationId: createOrderDraft
+    quickFilters: [status]
+    columns: [id, customerId, amount, status]
+    sections:
+      - { titleKey: order.header, columns: 2, fields: [customerId, amount, status] }
+      - { titleKey: order.lines, fields: [lines] }
+    flowUx:
+      submitOrder:    { tone: primary, labelKey: order.action.submit }
+      managerApprove: { tone: success, labelKey: order.action.approve }
+      cancelOrder:    { tone: danger, labelKey: order.action.cancel, confirmKey: order.cancel.confirm, variant: button }

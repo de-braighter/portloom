@@ -1,0 +1,691 @@
+openapi: 3.1.0
+info:
+  title: Order Management API
+  version: 1.0.0
+
+x-portloom:
+  version: "1.0"
+
+  context:
+    actor:
+      source: auth-principal
+      schema: { $ref: "#/x-portloom/types/Actor" }
+
+  types:
+    Actor:
+      type: object
+      required: [userId, tenantId, roles]
+      properties:
+        userId:      { type: string, format: uuid }
+        tenantId:    { type: string, format: uuid }
+        email:       { type: string, format: email }
+        displayName: { type: string }
+        roles:       { type: array, items: { type: string }, uniqueItems: true }
+        scopes:      { type: array, items: { type: string }, uniqueItems: true }
+    Money:
+      type: object
+      required: [amount, currency]
+      properties:
+        amount:   { type: string, format: decimal }
+        currency: { type: string, minLength: 3, maxLength: 3 }
+    CreditDecision:
+      type: object
+      required: [solvent]
+      properties:
+        solvent: { type: boolean }
+
+  upstreams:
+    customerService:
+      spec: ./upstreams/customer-api.openapi.yaml
+      authProfile: internal-oauth2
+      resilience: { timeout: PT1.2S, retry: { maxAttempts: 3 } }
+    scoringPartner:
+      authProfile: partner-api-key
+      resilience: { timeout: PT2S }
+
+  channels:
+    orderEvents:    { kind: event-stream, guaranteed: outbox }
+    reviewTasks:    { kind: command-queue, guaranteed: outbox }
+    orderEventsDlq: { kind: event-stream, guaranteed: outbox }
+
+  slices:
+    customer:
+      model:
+        fromSchema: CustomerDto
+      binding:
+        http:
+          upstream: customerService
+          cacheTtl: PT5M
+          ops:
+            read: { operationId: getCustomer }
+            search: { operationId: searchCustomers }
+
+    scoring:
+      model:
+        fromSchema: "#/x-portloom/types/CreditDecision"
+      binding:
+        http:
+          upstream: scoringPartner
+          ops:
+            creditCheck:
+              method: POST
+              path: /v2/credit-checks
+              idempotencyKeyFrom: id
+              request:  { fromSchema: CreditCheckReqDto }
+              response: { fromSchema: CreditCheckResDto }
+
+    order:
+      templates: [crud.read, crud.search]
+      model:
+        fromSchema: OrderDto
+        exclude: [amount, currency]
+        addFields:
+          tenantId: { type: string, format: uuid }
+          total:    { $ref: "#/x-portloom/types/Money" }
+        map:
+          total: { fields: [amount, currency], converterHook: money-wire-converter }
+
+      binding:
+        relational:
+          table: orders
+          primaryKey: id
+          optimisticLock: version
+          columns:
+            customerId:     { column: customer_id, references: customers.id }
+            total.amount:   { column: total_amount, precision: 19, scale: 2 }
+            total.currency: { column: total_currency, length: 3 }
+          children:
+            lines: { table: order_lines, foreignKey: order_id, orderBy: position }
+
+      state:
+        field: status
+        initial: DRAFT
+        terminal: [APPROVED, REJECTED, CANCELLED, EXPIRED]
+
+      flows:
+        createDraft:
+          when: { guards: [order-not-empty] }
+          outcome: { toState: DRAFT, commit: insert }
+
+        submit:
+          when: { stateIn: [DRAFT] }
+          outcome:
+            toState: SUBMITTED
+            commit: update
+            emit: [{ channel: orderEvents, eventType: order.submitted.v1, projection: { fromSchema: OrderEventDto } }]
+
+        evaluate:
+          when: { stateIn: [SUBMITTED] }
+          load:
+            customer: { call: customer.read, inputFrom: customerId }
+            credit:   { call: scoring.creditCheck }
+          decide: order-approval
+          on:
+            APPROVED:
+              toState: APPROVED
+              commit: update
+              emit: [{ channel: orderEvents, eventType: order.approved.v1, projection: { fromSchema: OrderEventDto } }]
+            MANUAL_REVIEW:
+              toState: UNDER_REVIEW
+              commit: update
+              emit: [{ channel: reviewTasks, eventType: review.requested.v1, projection: { fromSchema: OrderEventDto } }]
+            REJECTED:
+              toState: REJECTED
+              commit: update
+              emit: [{ channel: orderEvents, eventType: order.rejected.v1, projection: { fromSchema: OrderEventDto } }]
+
+        sendReviewReminder:
+          when: { stateIn: [UNDER_REVIEW] }
+          outcome:
+            toState: UNDER_REVIEW
+            commit: none
+            emit: [{ channel: reviewTasks, eventType: review.reminder.v1, projection: { fromSchema: OrderEventDto } }]
+
+        expireReview:
+          when: { stateIn: [UNDER_REVIEW] }
+          outcome:
+            toState: EXPIRED
+            commit: update
+            emit: [{ channel: orderEvents, eventType: order.expired.v1, projection: { fromSchema: OrderEventDto } }]
+
+        managerApprove:
+          when: { stateIn: [UNDER_REVIEW, SUBMITTED] }
+          outcome:
+            toState: APPROVED
+            commit: update
+            emit: [{ channel: orderEvents, eventType: order.approved.v1, projection: { fromSchema: OrderEventDto } }]
+
+        cancel:
+          when: { stateIn: [DRAFT, SUBMITTED, UNDER_REVIEW] }
+          outcome: { toState: CANCELLED, commit: update }
+
+  triggers:
+    messages:
+      - id: auto-evaluate-submitted-order
+        channel: orderEvents
+        eventType: order.submitted.v1
+        idempotentBy: eventId
+        deadLetterChannel: orderEventsDlq
+        target: { flow: order.evaluate, keyFrom: orderId }
+    timers:
+      - id: review-reminder
+        inStates: [UNDER_REVIEW]
+        after: PT24H
+        repeat: { every: PT24H, maxOccurrences: 1 }
+        target: { flow: order.sendReviewReminder }
+      - id: review-sla-deadline
+        inStates: [UNDER_REVIEW]
+        after: PT48H
+        target: { flow: order.expireReview }
+
+paths:
+  /api/public/system-status:
+    get:
+      operationId: getPublicSystemStatus
+      responses:
+        "200":
+          description: Current system status banner
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/SystemStatusDto" }
+
+  /api/auth/login:
+    post:
+      operationId: loginWithPassword
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/LoginRequestDto" }
+      responses:
+        "200":
+          description: Login step result
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/LoginResponseDto" }
+
+  /api/auth/mfa/verify:
+    post:
+      operationId: verifyMfaCode
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/VerifyMfaRequestDto" }
+      responses:
+        "200":
+          description: Established session
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/AuthSessionDto" }
+
+  /api/public/support-questions:
+    post:
+      operationId: submitSupportQuestion
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/SupportQuestionDto" }
+      responses:
+        "201":
+          description: Ticket created
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/SupportTicketDto" }
+
+  /api/customers/search:
+    post:
+      operationId: searchCustomers
+      security: [{ bearerAuth: ["customers:read"] }]
+      x-portloom: { flow: customer.search, maxPageSize: 100, defaultSort: { field: customerNumber, direction: ASC } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/CustomerSearchFilters" }
+      responses:
+        "200":
+          description: Search result page
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/CustomerSearchPageDto" }
+
+  /api/customers/{id}:
+    get:
+      operationId: getCustomer
+      security: [{ bearerAuth: ["customers:read"] }]
+      x-portloom: { flow: customer.read }
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+      responses:
+        "200":
+          description: Customer details
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/CustomerDto" }
+
+  /api/orders:
+    post:
+      operationId: createOrderDraft
+      security: [{ bearerAuth: ["orders:write"] }]
+      x-portloom: { flow: order.createDraft, includeAllowedFlows: true }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/CreateOrderDto" }
+      responses:
+        "201":
+          description: Created
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/OrderDto" }
+
+  /api/orders/{id}:
+    get:
+      operationId: getOrder
+      security: [{ bearerAuth: ["orders:read"] }]
+      x-portloom: { flow: order.read, includeAllowedFlows: true }
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/OrderDto" }
+
+  /api/orders/search:
+    post:
+      operationId: searchOrders
+      security: [{ bearerAuth: ["orders:read"] }]
+      x-portloom: { flow: order.search, maxPageSize: 100, defaultSort: { field: id, direction: DESC } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/OrderSearchFilters" }
+      responses:
+        "200":
+          description: Search result page
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/OrderSearchPageDto" }
+
+  /api/orders/{id}/submit:
+    post:
+      operationId: submitOrder
+      security: [{ bearerAuth: ["orders:write"] }]
+      x-portloom: { flow: order.submit, includeAllowedFlows: true }
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+      responses:
+        "200":
+          description: Order submitted
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/OrderDto" }
+
+  /api/orders/{id}/approve:
+    post:
+      operationId: managerApprove
+      security: [{ bearerAuth: ["orders:approve"] }]
+      x-portloom: { flow: order.managerApprove, includeAllowedFlows: true }
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+      responses:
+        "200":
+          description: Order approved
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/OrderDto" }
+
+  /api/orders/{id}/cancel:
+    post:
+      operationId: cancelOrder
+      security: [{ bearerAuth: ["orders:write"] }]
+      x-portloom: { flow: order.cancel, includeAllowedFlows: true }
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+      responses:
+        "200":
+          description: Order cancelled
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/OrderDto" }
+
+  /api/composer/change-sets/search:
+    post:
+      operationId: searchChangeSets
+      security: [{ bearerAuth: ["orders:read"] }]
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/ChangeSetSearchFilters" }
+      responses:
+        "200":
+          description: Change sets in test environment
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ChangeSetSearchPageDto" }
+
+  /api/composer/change-sets/{id}:
+    get:
+      operationId: getChangeSet
+      security: [{ bearerAuth: ["orders:read"] }]
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      responses:
+        "200":
+          description: Detailed 3-way promotion view for change set
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ChangeSetDto" }
+
+  /api/composer/change-sets/{id}/resolve-conflict:
+    post:
+      operationId: resolveChangeSetConflict
+      security: [{ bearerAuth: ["orders:write"] }]
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/ResolveConflictRequestDto" }
+      responses:
+        "200":
+          description: Conflict resolved on change set node
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ChangeSetDto" }
+
+  /api/composer/change-sets/{id}/judge:
+    post:
+      operationId: judgeChangeSet
+      security: [{ bearerAuth: ["orders:write"] }]
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      responses:
+        "200":
+          description: Gate judgment executed against production baseline
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ChangeSetDto" }
+
+  /api/composer/change-sets/{id}/promote:
+    post:
+      operationId: promoteChangeSet
+      security: [{ bearerAuth: ["orders:approve"] }]
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      responses:
+        "200":
+          description: Change set promoted into production in one guarded commit
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ChangeSetDto" }
+
+  /api/composer/change-sets/{id}/revert:
+    post:
+      operationId: revertChangeSet
+      security: [{ bearerAuth: ["orders:write"] }]
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      responses:
+        "200":
+          description: Change set dropped/reverted
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ChangeSetDto" }
+
+  /api/composer/pull-productive:
+    post:
+      operationId: pullFromProductive
+      security: [{ bearerAuth: ["orders:write"] }]
+      responses:
+        "200":
+          description: Rebased open change sets onto latest production revision
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/PullProductiveResponseDto" }
+
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+  schemas:
+    ActorDto:
+      type: object
+      required: [userId, tenantId, roles]
+      properties:
+        userId:      { type: string, format: uuid }
+        tenantId:    { type: string, format: uuid }
+        email:       { type: string, format: email }
+        displayName: { type: string }
+        roles:       { type: array, items: { type: string }, uniqueItems: true }
+        scopes:      { type: array, items: { type: string }, uniqueItems: true }
+
+    SystemStatusDto:
+      type: object
+      required: [maintenanceActive, bannerMessage]
+      properties:
+        maintenanceActive: { type: boolean }
+        bannerMessage:     { type: string }
+
+    LoginRequestDto:
+      type: object
+      required: [email, password]
+      properties:
+        email:    { type: string, format: email }
+        password: { type: string, minLength: 4 }
+
+    LoginResponseDto:
+      type: object
+      required: [step]
+      properties:
+        step:           { type: string, enum: [AUTHENTICATED, MFA_REQUIRED] }
+        token:          { type: string }
+        mfaChallengeId: { type: string }
+        actor:          { $ref: "#/components/schemas/ActorDto" }
+
+    VerifyMfaRequestDto:
+      type: object
+      required: [code]
+      properties:
+        code: { type: string, pattern: "^[0-9]{6}$" }
+
+    AuthSessionDto:
+      type: object
+      required: [token, actor]
+      properties:
+        token: { type: string }
+        actor: { $ref: "#/components/schemas/ActorDto" }
+
+    SupportQuestionDto:
+      type: object
+      required: [email, subject, message]
+      properties:
+        email:   { type: string, format: email }
+        subject: { type: string, minLength: 3, maxLength: 120 }
+        message: { type: string, minLength: 10, maxLength: 2000 }
+
+    SupportTicketDto:
+      type: object
+      required: [ticketId, receivedAt]
+      properties:
+        ticketId:   { type: string }
+        receivedAt: { type: string, format: date-time }
+
+    CustomerDto:
+      type: object
+      required: [id, customerNumber, name, blocked, autoApproveLimit]
+      properties:
+        id:               { type: string, format: uuid }
+        customerNumber:   { type: string }
+        name:             { type: string }
+        blocked:          { type: boolean }
+        autoApproveLimit: { type: string, format: decimal }
+
+    CustomerSearchFilters:
+      type: object
+      additionalProperties: false
+      properties:
+        name:    { type: string, x-portloom: { filter: { field: name, op: containsIgnoreCase } } }
+        blocked: { type: boolean, x-portloom: { filter: { field: blocked, op: eq } } }
+
+    CustomerSearchPageDto:
+      type: object
+      required: [items, page, size, totalElements, totalPages, hasNext]
+      properties:
+        items:         { type: array, items: { $ref: "#/components/schemas/CustomerDto" } }
+        page:          { type: integer }
+        size:          { type: integer }
+        totalElements: { type: integer }
+        totalPages:    { type: integer }
+        hasNext:       { type: boolean }
+
+    OrderDto:
+      type: object
+      required: [id, customerId, status, amount, currency, lines]
+      properties:
+        id:         { type: string, format: uuid }
+        customerId: { type: string, format: uuid }
+        status:     { type: string, enum: [DRAFT, SUBMITTED, UNDER_REVIEW, APPROVED, REJECTED, CANCELLED, EXPIRED] }
+        amount:     { type: string, format: decimal }
+        currency:   { type: string, minLength: 3, maxLength: 3 }
+        lines:      { type: array, items: { $ref: "#/components/schemas/OrderLineDto" } }
+
+    CreateOrderDto:
+      type: object
+      required: [customerId, amount, currency, lines]
+      properties:
+        customerId: { type: string, format: uuid }
+        amount:     { type: string, format: decimal }
+        currency:   { type: string, minLength: 3, maxLength: 3 }
+        lines:      { type: array, minItems: 1, items: { $ref: "#/components/schemas/OrderLineDto" } }
+
+    OrderLineDto:
+      type: object
+      required: [position, productId, quantity]
+      properties:
+        position:  { type: integer, minimum: 1 }
+        productId: { type: string, format: uuid }
+        quantity:  { type: integer, minimum: 1 }
+
+    OrderSearchFilters:
+      type: object
+      additionalProperties: false
+      properties:
+        status:     { type: string, enum: [DRAFT, SUBMITTED, UNDER_REVIEW, APPROVED, REJECTED, CANCELLED, EXPIRED] }
+        customerId: { type: string, format: uuid, x-portloom: { filter: { field: customerId, op: eq } } }
+        productId:  { type: string, format: uuid, x-portloom: { filter: { field: lines.productId, op: eq } } }
+
+    OrderSearchPageDto:
+      type: object
+      required: [items, page, size, totalElements, totalPages, hasNext]
+      properties:
+        items:         { type: array, items: { $ref: "#/components/schemas/OrderDto" } }
+        page:          { type: integer }
+        size:          { type: integer }
+        totalElements: { type: integer }
+        totalPages:    { type: integer }
+        hasNext:       { type: boolean }
+
+    OrderEventDto:
+      type: object
+      required: [orderId, status]
+      properties:
+        orderId: { type: string, format: uuid, x-portloom: { from: id } }
+        status:  { type: string }
+
+    CreditCheckReqDto:
+      type: object
+      properties:
+        orderId:    { type: string, format: uuid, x-portloom: { from: id } }
+        customerId: { type: string, format: uuid }
+
+    CreditCheckResDto:
+      type: object
+      properties:
+        solvent: { type: boolean }
+
+    ChangeSetNodeDiffDto:
+      type: object
+      required: [nodeId, nodeKind, testSummary, productionStatus, conflicted]
+      properties:
+        nodeId:           { type: string }
+        nodeKind:         { type: string }
+        removedLine:      { type: string }
+        addedLine:        { type: string }
+        testSummary:      { type: string }
+        productionStatus: { type: string }
+        conflicted:       { type: boolean }
+        resolution:       { type: string, enum: [UNRESOLVED, TAKE_TEST, TAKE_PRODUCTION, MERGE_IN_TEST] }
+        forkValue:        { type: string }
+        testValue:        { type: string }
+        productionValue:  { type: string }
+
+    GateCheckDto:
+      type: object
+      required: [id, label, verdict, detail]
+      properties:
+        id:      { type: string }
+        label:   { type: string }
+        verdict: { type: string, enum: [PASS, REFUSED, PENDING] }
+        detail:  { type: string }
+
+    ChangeSetDto:
+      type: object
+      required: [id, status, subtitle, metaLine, reason, testTarget, productiveTarget, forkRevision, testRevision, productiveRevision, writeSummary, unchangedNodes, promotionKey, nodes, gateChecks]
+      properties:
+        id:                 { type: string }
+        status:             { type: string, enum: [CONFLICT, OPEN, READY, PROMOTED, DROPPED] }
+        subtitle:           { type: string }
+        metaLine:           { type: string }
+        reason:             { type: string }
+        testTarget:         { type: string }
+        productiveTarget:   { type: string }
+        forkRevision:       { type: integer }
+        testRevision:       { type: integer }
+        productiveRevision: { type: integer }
+        writeSummary:       { type: string }
+        unchangedNodes:     { type: string }
+        promotionKey:       { type: string }
+        nodes:              { type: array, items: { $ref: "#/components/schemas/ChangeSetNodeDiffDto" } }
+        gateChecks:         { type: array, items: { $ref: "#/components/schemas/GateCheckDto" } }
+
+    ChangeSetSearchFilters:
+      type: object
+      additionalProperties: false
+      properties:
+        status: { type: string, enum: [CONFLICT, OPEN, READY, PROMOTED, DROPPED] }
+
+    ChangeSetSearchPageDto:
+      type: object
+      required: [items, page, size, totalElements, totalPages, hasNext]
+      properties:
+        items:         { type: array, items: { $ref: "#/components/schemas/ChangeSetDto" } }
+        page:          { type: integer }
+        size:          { type: integer }
+        totalElements: { type: integer }
+        totalPages:    { type: integer }
+        hasNext:       { type: boolean }
+
+    ResolveConflictRequestDto:
+      type: object
+      required: [nodeId, resolution]
+      properties:
+        nodeId:     { type: string }
+        resolution: { type: string, enum: [TAKE_TEST, TAKE_PRODUCTION, MERGE_IN_TEST] }
+
+    PullProductiveResponseDto:
+      type: object
+      required: [productiveRevision, syncedCount]
+      properties:
+        productiveRevision: { type: integer }
+        syncedCount:        { type: integer }
