@@ -7,9 +7,14 @@ import {
   signal,
   type TemplateRef,
 } from '@angular/core';
-import { Router } from '@angular/router';
+import { NavigationEnd, Router } from '@angular/router';
 import siteOpenApiYaml from '../../contracts/site.openapi.yaml?raw';
 import siteUiYaml from '../../contracts/site.ui.portloom.yaml?raw';
+import {
+  activeSkinSignal,
+  applySkinFromLocation,
+  navigatePreservingSkin,
+} from './site-skin.js';
 
 interface NavEntry {
   label: string;
@@ -23,6 +28,7 @@ const SITE_NAV: NavEntry[] = [
   { label: 'Primitives', to: '/docs/primitives' },
   { label: 'Stacks', to: '/docs/stacks' },
   { label: 'Reference', to: '/docs/reference' },
+  { label: 'Playground', to: '/playground' },
 ];
 
 const DOC_NAV: NavEntry[] = [
@@ -50,21 +56,51 @@ const DOC_NAV: NavEntry[] = [
   ],
   template: `
     <div class="d-flex flex-column min-vh-100 pl-site-root">
+      <!-- Subtle Folded-Blueprint Paper Creases in Default Blueprint Mode -->
+      @if (isBlueprint()) {
+        <div class="pl-bp-crease-v" aria-hidden="true"></div>
+        <div class="pl-bp-crease-h" aria-hidden="true"></div>
+      }
+
       <header class="pl-site-header sticky-top">
-        <div class="container-xxl px-3 px-md-4 py-2 d-flex flex-wrap align-items-center justify-content-between gap-2">
+        <div class="pl-site-container py-3 d-flex flex-wrap align-items-center justify-content-between gap-3">
           <button
             type="button"
-            class="btn btn-link text-decoration-none p-0 d-flex align-items-center gap-2 pl-site-brand"
+            class="btn btn-link text-decoration-none p-0 d-flex align-items-center gap-3 pl-site-brand"
             data-pl-nav="/"
             (click)="go('/')"
             aria-label="Portloom home"
           >
-            <span class="pl-jq-orb" aria-hidden="true"></span>
-            <span class="fw-bold fs-5 text-white">Portloom</span>
-            <span class="pl-jq-chip pl-jq-chip-cyan d-none d-sm-inline-flex">v1.0</span>
+            @if (isBlueprint()) {
+              <!-- Hand-Sketched Chalk Interwoven 4-Loop Portloom Knot Icon -->
+              <svg
+                width="30"
+                height="30"
+                viewBox="0 0 36 36"
+                fill="none"
+                stroke-linecap="round"
+                aria-hidden="true"
+              >
+                <g stroke="rgba(238, 245, 252, 0.18)" stroke-width="3.6">
+                  <ellipse cx="18" cy="18" rx="13" ry="6.2" transform="rotate(45 18 18)" />
+                  <ellipse cx="18" cy="18" rx="13" ry="6.2" transform="rotate(-45 18 18)" />
+                </g>
+                <g stroke="#f4f8fc" stroke-width="1.65" stroke-dasharray="6 1.5 10 1.8 4 1.4">
+                  <ellipse cx="18" cy="18" rx="13" ry="6.2" transform="rotate(45 18 18)" />
+                  <ellipse cx="18" cy="18" rx="13" ry="6.2" transform="rotate(-45 18 18)" />
+                </g>
+                <circle cx="18" cy="18" r="3.2" fill="#06284b" stroke="#f4f8fc" stroke-width="1.55" />
+              </svg>
+              <span class="pl-bp-brand-pipe" aria-hidden="true"></span>
+              <span class="pl-bp-brand-wordmark">PORTLOOM</span>
+            } @else {
+              <span class="pl-jq-orb" aria-hidden="true"></span>
+              <span class="fw-bold fs-5 text-white">Portloom</span>
+              <span class="pl-jq-chip pl-jq-chip-cyan d-none d-sm-inline-flex">v1.0</span>
+            }
           </button>
 
-          <nav class="pl-site-nav d-flex flex-wrap align-items-center gap-1" aria-label="Primary navigation">
+          <nav class="pl-site-nav d-flex flex-wrap align-items-center gap-1 gap-xl-2" aria-label="Primary navigation">
             @for (item of navItems; track item.to) {
               <button
                 type="button"
@@ -84,18 +120,27 @@ const DOC_NAV: NavEntry[] = [
               href="/llms-full.txt"
               target="_blank"
               rel="noopener noreferrer"
-              class="btn btn-sm btn-outline-secondary d-none d-md-inline-flex"
+              class="btn btn-sm btn-outline-secondary pl-site-header-extra"
             >
-              llms.txt
+              LLMS.TXT
             </a>
             <button
               type="button"
-              class="btn btn-sm btn-outline-primary"
+              class="btn btn-sm btn-outline-secondary pl-site-header-extra"
               data-pl-action="inspect-site-yaml"
               (click)="openYamlModal('ui')"
             >
-              site.ui.portloom.yaml
+              SITE.YAML
             </button>
+            <a
+              href="https://github.com/de-braighter/portloom"
+              target="_blank"
+              rel="noopener noreferrer"
+              class="btn btn-sm btn-outline-secondary"
+              aria-label="Portloom GitHub repository"
+            >
+              GITHUB ↗
+            </a>
           </div>
         </div>
       </header>
@@ -106,7 +151,7 @@ const DOC_NAV: NavEntry[] = [
           [attr.data-pl-page]="pageKeySig() || null"
           [attr.data-pl-state]="pageStateSig() || null"
         >
-          <div class="container-xxl px-3 px-md-4 py-4 py-lg-5 d-flex flex-column gap-5">
+          <div class="pl-site-container py-4 py-lg-5 d-flex flex-column gap-5">
             @if (mainTemplateSig(); as mt) {
               <ng-container [ngTemplateOutlet]="mt" />
             }
@@ -118,7 +163,7 @@ const DOC_NAV: NavEntry[] = [
           [attr.data-pl-page]="pageKeySig() || null"
           [attr.data-pl-state]="pageStateSig() || null"
         >
-          <div class="container px-3 px-md-4 py-4 py-lg-5" style="max-width: 58rem">
+          <div class="pl-site-container py-4 py-lg-5">
             <div class="card p-4 p-lg-5 shadow-sm">
               @if (mainTemplateSig(); as mt) {
                 <ng-container [ngTemplateOutlet]="mt" />
@@ -127,11 +172,11 @@ const DOC_NAV: NavEntry[] = [
           </div>
         </main>
       } @else if (shellSig() === 'custom.site-docs') {
-        <div class="container-xxl px-3 px-md-4 py-4 py-lg-5 flex-grow-1">
-          <div class="row g-4 align-items-start">
-            <aside class="col-12 col-lg-3" aria-label="Documentation sections">
+        <div class="pl-site-container py-4 py-lg-5 flex-grow-1">
+          <div class="pl-site-docs-layout">
+            <aside aria-label="Documentation sections">
               <div class="card p-3 pl-site-docs-aside">
-                <div class="small text-uppercase fw-semibold mb-2 px-2" style="color: #94a3b8; letter-spacing: 0.08em">
+                <div class="small text-uppercase fw-semibold mb-2 px-2 pl-ink-muted" style="letter-spacing: 0.1em">
                   Documentation
                 </div>
                 <nav class="d-flex flex-column gap-1" aria-label="Docs navigation">
@@ -150,6 +195,9 @@ const DOC_NAV: NavEntry[] = [
                 </nav>
                 <hr class="pl-site-hr my-3" />
                 <div class="px-2 d-flex flex-column gap-2">
+                  <a href="https://github.com/de-braighter/portloom" target="_blank" rel="noopener noreferrer" class="small pl-site-cyan-link">
+                    github.com/de-braighter/portloom ↗
+                  </a>
                   <a href="/schemas/v1/x-portloom.schema.json" target="_blank" rel="noopener noreferrer" class="small pl-site-muted-link">
                     x-portloom.schema.json ↗
                   </a>
@@ -169,7 +217,7 @@ const DOC_NAV: NavEntry[] = [
               </div>
             </aside>
             <main
-              class="col-12 col-lg-9"
+              style="min-width: 0"
               [attr.data-pl-page]="pageKeySig() || null"
               [attr.data-pl-state]="pageStateSig() || null"
             >
@@ -187,7 +235,7 @@ const DOC_NAV: NavEntry[] = [
           [attr.data-pl-page]="pageKeySig() || null"
           [attr.data-pl-state]="pageStateSig() || null"
         >
-          <div class="container-xxl px-3 px-md-4 py-4">
+          <div class="pl-site-container py-4">
             @if (mainTemplateSig(); as mt) {
               <ng-container [ngTemplateOutlet]="mt" />
             }
@@ -196,7 +244,7 @@ const DOC_NAV: NavEntry[] = [
       }
 
       <footer class="pl-site-footer mt-auto">
-        <div class="container-xxl px-3 px-md-4 py-4 d-flex flex-column flex-md-row align-items-start align-items-md-center justify-content-between gap-3">
+        <div class="pl-site-container py-4 d-flex flex-column flex-md-row align-items-start align-items-md-center justify-content-between gap-3">
           <div class="d-flex flex-column gap-1">
             <div class="d-flex flex-wrap align-items-center gap-2">
               <span class="pl-jq-chip pl-jq-chip-green">Built with Portloom</span>
@@ -207,7 +255,7 @@ const DOC_NAV: NavEntry[] = [
               >
                 view this site's own site.ui.portloom.yaml
               </button>
-              <span style="color: #94a3b8">·</span>
+              <span class="pl-ink-muted">·</span>
               <button
                 type="button"
                 class="btn btn-link btn-sm p-0 pl-site-muted-link"
@@ -216,7 +264,7 @@ const DOC_NAV: NavEntry[] = [
                 site.openapi.yaml
               </button>
             </div>
-            <div class="small" style="color: #cbd5e1">
+            <div class="small pl-ink-secondary">
               An open architecture project by
               <a
                 href="https://de-braighter.cloud"
@@ -226,11 +274,22 @@ const DOC_NAV: NavEntry[] = [
               >
                 de-braighter
               </a>
-              (<code class="pl-site-inline-code">de-braighter.cloud</code>)
+              (<code class="pl-site-inline-code">de-braighter.cloud</code>) · Released under
+              <a
+                href="https://github.com/de-braighter/portloom/blob/main/LICENSE"
+                target="_blank"
+                rel="noopener noreferrer"
+                class="pl-site-muted-link"
+              >
+                Apache-2.0
+              </a>
             </div>
           </div>
 
           <div class="d-flex flex-wrap align-items-center gap-3 small">
+            <a href="https://github.com/de-braighter/portloom" target="_blank" rel="noopener noreferrer" class="pl-site-cyan-link">
+              GitHub ↗
+            </a>
             <a href="/schemas/v1/ui-portloom.schema.json" target="_blank" rel="noopener noreferrer" class="pl-site-muted-link">
               Schemas v1
             </a>
@@ -253,7 +312,6 @@ const DOC_NAV: NavEntry[] = [
       >
         <div class="d-flex flex-wrap align-items-center justify-content-between gap-2 px-4 py-3 border-bottom">
           <div class="d-flex align-items-center gap-2">
-            <span class="pl-jq-orb" aria-hidden="true"></span>
             <h2 class="h6 mb-0 fw-semibold">Self-Hosted Contract Source</h2>
             <div class="btn-group btn-group-sm ms-2" role="tablist" aria-label="Contract files">
               <button
@@ -325,6 +383,7 @@ export class SiteShellComponent {
 
   protected readonly navItems = SITE_NAV;
   protected readonly docItems = DOC_NAV;
+  protected readonly isBlueprint = computed(() => activeSkinSignal() === 'blueprint');
   protected readonly activeYamlTab = signal<'ui' | 'openapi'>('ui');
   protected readonly activeYamlContent = computed(() =>
     this.activeYamlTab() === 'ui' ? siteUiYaml : siteOpenApiYaml,
@@ -332,6 +391,15 @@ export class SiteShellComponent {
 
   private readonly router = inject(Router);
   private readonly hostEl = inject(ElementRef<HTMLElement>);
+
+  constructor() {
+    applySkinFromLocation();
+    this.router.events.subscribe((ev) => {
+      if (ev instanceof NavigationEnd) {
+        applySkinFromLocation();
+      }
+    });
+  }
 
   protected isActive(route: string): boolean {
     const current = (this.router.url || '/').split('?')[0]?.split('#')[0] || '/';
@@ -342,7 +410,7 @@ export class SiteShellComponent {
   }
 
   protected go(route: string): void {
-    void this.router.navigateByUrl(route).then(() => {
+    void navigatePreservingSkin(this.router, route).then(() => {
       if (typeof globalThis.window?.scrollTo === 'function') {
         globalThis.window.scrollTo({ top: 0, behavior: 'auto' });
       }

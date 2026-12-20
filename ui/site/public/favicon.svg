@@ -1,13 +1,9 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" role="img" aria-label="Portloom">
-  <defs>
-    <linearGradient id="orb" x1="0%" y1="0%" x2="100%" y2="100%">
-      <stop offset="0%" stop-color="#c084fc" />
-      <stop offset="55%" stop-color="#60a5fa" />
-      <stop offset="100%" stop-color="#22d3ee" />
-    </linearGradient>
-  </defs>
-  <rect width="64" height="64" rx="16" fill="#080b12" />
-  <rect x="3" y="3" width="58" height="58" rx="14" fill="none" stroke="#22d3ee" stroke-opacity="0.45" stroke-width="2" />
-  <rect x="14" y="14" width="36" height="36" rx="10" fill="url(#orb)" />
-  <path d="M24 25h16M24 32h11M24 39h16" stroke="#080b12" stroke-width="3.5" stroke-linecap="round" />
+  <rect width="64" height="64" rx="8" fill="#06284b" />
+  <rect x="3.5" y="3.5" width="57" height="57" rx="5" fill="none" stroke="#eef4fa" stroke-opacity="0.55" stroke-width="1.5" />
+  <g fill="none" stroke="#f2f6fa" stroke-width="2.6">
+    <ellipse cx="32" cy="32" rx="21" ry="9.8" transform="rotate(45 32 32)" />
+    <ellipse cx="32" cy="32" rx="21" ry="9.8" transform="rotate(-45 32 32)" />
+  </g>
+  <circle cx="32" cy="32" r="5" fill="#06284b" stroke="#f2f6fa" stroke-width="2.2" />
 </svg>

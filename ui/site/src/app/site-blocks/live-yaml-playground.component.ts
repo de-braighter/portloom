@@ -7,6 +7,7 @@ import {
 } from '@portloom/client-core';
 import { PLAYGROUND_PRESETS, type PlaygroundPreset } from './playground-presets.js';
 import { PlaygroundPreviewComponent } from './playground-preview.component.js';
+import { activeSkinSignal } from '../site-skin.js';
 import {
   extractPortloomTopology,
   synthesizeE2eMatrix,
@@ -59,27 +60,33 @@ function runValidation(uiYaml: string, openApiYaml: string): ValidationSnapshot 
       data-pl-custom="live-yaml-playground"
       aria-label="Interactive Live YAML Playground"
     >
-      <div class="d-flex flex-wrap align-items-end justify-content-between gap-3">
-        <div>
-          <span class="pl-jq-chip pl-jq-chip-cyan mb-2">Interactive Zero-Backend Sandbox</span>
-          <h2 class="h3 fw-bold mb-1">Live YAML Playground</h2>
-          <p class="mb-0" style="color: #94a3b8">
-            Edit <code class="pl-site-inline-code">ui.portloom.yaml</code> or <code class="pl-site-inline-code">openapi.yaml</code> on the left — watch live validation, the rendered Portloom app, FSM topology, and synthesized E2E matrix update on the right.
-          </p>
-        </div>
-        <div class="d-flex flex-wrap gap-2" role="group" aria-label="Playground presets">
-          @for (p of presets; track p.id) {
-            <button
-              type="button"
-              class="btn btn-sm"
-              [class.btn-primary]="activePresetId() === p.id"
-              [class.btn-outline-secondary]="activePresetId() !== p.id"
-              [attr.data-pl-preset]="p.id"
-              (click)="selectPreset(p.id)"
-            >
-              {{ p.label }}
-            </button>
-          }
+      <div class="pt-1">
+        <div class="d-flex flex-wrap align-items-end justify-content-between gap-3">
+          <div>
+            @if (isBlueprint()) {
+              <div class="pl-bp-doc-kicker mb-2">Interactive Zero-Backend Sandbox</div>
+            } @else {
+              <span class="pl-jq-chip pl-jq-chip-cyan mb-2">Interactive Zero-Backend Sandbox</span>
+            }
+            <h1 class="pl-bp-h2 mb-1">Live YAML Playground.</h1>
+            <p class="mb-0 pl-ink-secondary">
+              Edit <code class="pl-site-inline-code">ui.portloom.yaml</code> or <code class="pl-site-inline-code">openapi.yaml</code> on the left — watch live validation, the rendered Portloom app, FSM topology, and synthesized E2E matrix update on the right.
+            </p>
+          </div>
+          <div class="d-flex flex-wrap gap-2" role="group" aria-label="Playground presets">
+            @for (p of presets; track p.id) {
+              <button
+                type="button"
+                class="btn btn-sm"
+                [class.btn-primary]="activePresetId() === p.id"
+                [class.btn-outline-secondary]="activePresetId() !== p.id"
+                [attr.data-pl-preset]="p.id"
+                (click)="selectPreset(p.id)"
+              >
+                {{ p.label }}
+              </button>
+            }
+          </div>
         </div>
       </div>
 
@@ -436,6 +443,7 @@ function runValidation(uiYaml: string, openApiYaml: string): ValidationSnapshot 
 })
 export class LiveYamlPlaygroundComponent implements OnDestroy {
   protected readonly presets = PLAYGROUND_PRESETS;
+  protected readonly isBlueprint = computed(() => activeSkinSignal() === 'blueprint');
   protected readonly activePresetId = signal<PlaygroundPreset['id']>('composer-studio');
   protected readonly editorTab = signal<'ui' | 'openapi'>('ui');
   protected readonly outputTab = signal<'preview' | 'topology' | 'e2e'>('preview');

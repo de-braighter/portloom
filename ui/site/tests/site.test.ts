@@ -232,6 +232,7 @@ describe('@portloom/site contracts, artifacts, playground logic & headless Chrom
     expect(result.diagnostics).toEqual([]);
     expect(Object.keys(result.compiled?.pages ?? {})).toEqual([
       'home',
+      'playground',
       'manifesto',
       'docsQuickstart',
       'docsPrimitives',
@@ -318,7 +319,7 @@ describe('@portloom/site contracts, artifacts, playground logic & headless Chrom
       const { server, baseUrl } = await startStaticSpaServer(DIST_DIR);
       const browser = await CdpBrowserSession.launch(true);
       const declaredKeys = Object.keys(SITE_MESSAGES);
-      const routes = ['/', '/manifesto', '/docs/quickstart', '/docs/primitives', '/docs/stacks', '/docs/reference'];
+      const routes = ['/', '/playground', '/manifesto', '/docs/quickstart', '/docs/primitives', '/docs/stacks', '/docs/reference'];
       const viewports = [
         { name: 'desktop', width: 1280, height: 800 },
         { name: 'mobile', width: 390, height: 844 },
@@ -335,10 +336,24 @@ describe('@portloom/site contracts, artifacts, playground logic & headless Chrom
           }
         }
 
-        // Interactive Live YAML Playground test on Desktop
+        // Interactive Live YAML Playground test on Desktop: navigate from / CTA to dedicated /playground route
         await browser.createFreshPage();
         await browser.setViewport(1280, 800);
         await browser.goto(`${baseUrl}/`);
+
+        // Showroom / must not inline the playground anymore
+        const playgroundOnHome = await browser.evaluate<boolean>(
+          `Boolean(document.querySelector('[data-pl-custom="live-yaml-playground"]'))`,
+        );
+        expect(playgroundOnHome).toBe(false);
+
+        // Click TRY THE PLAYGROUND CTA on / to navigate to /playground
+        await browser.evaluate(`(() => {
+          document.querySelector('[data-pl-custom="site-hero"] button[data-pl-nav="/playground"]')?.click();
+        })()`);
+        await new Promise((r) => setTimeout(r, 250));
+        const playgroundPath = await browser.evaluate<string>(`window.location.pathname`);
+        expect(playgroundPath).toBe('/playground');
 
         const initialBadge = await browser.evaluate<string>(
           `document.querySelector('[data-pl-validation-badge]')?.textContent?.trim() || ''`,
@@ -423,6 +438,37 @@ describe('@portloom/site contracts, artifacts, playground logic & headless Chrom
           `Boolean(document.querySelector('[data-pl-playground-canvas] #field-email'))`,
         );
         expect(loginInputPresent).toBe(true);
+
+        // Verify default / uses Technical Cyanotype Blueprint skin (data-pl-skin="blueprint" + SVG paper grain)
+        const defaultSkinAttr = await browser.evaluate<string>(
+          `document.documentElement.getAttribute('data-pl-skin') || ''`,
+        );
+        expect(defaultSkinAttr).toBe('blueprint');
+        const defaultGrainProp = await browser.evaluate<string>(
+          `document.documentElement.style.getPropertyValue('--pl-paper-grain') || ''`,
+        );
+        expect(defaultGrainProp).toContain('data:image/svg+xml');
+
+        // Verify ?skin=midnight (preserved Liquid-Glass Midnight Studio skin)
+        await browser.createFreshPage();
+        await browser.setViewport(1280, 800);
+        await browser.goto(`${baseUrl}/?skin=midnight`);
+        const midnightSkinAttr = await browser.evaluate<string>(
+          `document.documentElement.getAttribute('data-pl-skin') || ''`,
+        );
+        expect(midnightSkinAttr).toBe('midnight');
+        const midnightHomeIssues = await auditSitePage(browser, declaredKeys);
+        expect(midnightHomeIssues, `[midnight] / violations:\n${midnightHomeIssues.join('\n')}`).toEqual([]);
+
+        // Verify navigation preserves ?skin=midnight without any header switcher button
+        await browser.evaluate(`(() => {
+          document.querySelector('header button[data-pl-nav="/docs/stacks"]')?.click();
+        })()`);
+        await new Promise((r) => setTimeout(r, 250));
+        const afterNavSearch = await browser.evaluate<string>(`window.location.search`);
+        expect(afterNavSearch).toContain('skin=midnight');
+        const midnightDocsIssues = await auditSitePage(browser, declaredKeys);
+        expect(midnightDocsIssues, `[midnight] /docs/stacks violations:\n${midnightDocsIssues.join('\n')}`).toEqual([]);
       } finally {
         await browser.close();
         await new Promise<void>((r) => server.close(() => r()));

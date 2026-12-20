@@ -1,7 +1,7 @@
 # Portloom — Complete AI Agent Architecture Handbook (v1.0)
 
 > Declare topology. Write only the delta. One OpenAPI 3.1 contract · 4 core backend primitives · 4 core UI primitives · Zero generated controller/repository boilerplate.
-> An open architecture project by de-braighter (https://de-braighter.cloud)
+> An open architecture project by de-braighter (https://de-braighter.cloud) · Repository: https://github.com/de-braighter/portloom · License: Apache-2.0
 > Canonical site: https://portloom.de-braighter.cloud
 
 ---

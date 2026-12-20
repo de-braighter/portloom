@@ -5,8 +5,10 @@ export const SITE_MESSAGES: Record<string, string> = {
   'nav.primitives': 'Primitives',
   'nav.stacks': 'Stacks',
   'nav.reference': 'Schema Reference',
+  'nav.playground': 'Playground',
 
   'home.pageTitle': 'Portloom — Declare topology. Write only the delta.',
+  'playground.pageTitle': 'Live YAML Playground — Portloom',
 
   'manifesto.pageTitle': 'The Portloom Manifesto',
   'manifesto.hero.title': "Why AI Doesn't Need Faster Shovels — It Needs Compressed Architecture",
@@ -37,7 +39,8 @@ export const SITE_MESSAGES: Record<string, string> = {
   'feedback.field.messagePlaceholder': 'Tell us which runtime adapter, schema detail, or playground preset would help most.',
   'feedback.toastSuccess': 'Feedback recorded locally via Portloom BrowserMockAdapter — zero backend required.',
 
-  'cta.backShowroom': '← Back to Showroom & Live Playground',
+  'cta.backShowroom': '← Back to Showroom',
+  'cta.tryPlayground': 'Open Live YAML Playground →',
   'cta.readManifesto': 'Read the Manifesto',
   'cta.quickstart': '5-Min Quickstart',
   'cta.primitives': '4+4+Witness Primitives',

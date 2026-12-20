@@ -10,6 +10,7 @@ navigation:
   - { labelKey: nav.primitives, icon: layers, to: /docs/primitives }
   - { labelKey: nav.stacks, icon: cpu, to: /docs/stacks }
   - { labelKey: nav.reference, icon: file-code, to: /docs/reference }
+  - { labelKey: nav.playground, icon: code, to: /playground }
 
 # --- Primitive 1: Global Schema Presentation Hints ---
 schemas:
@@ -58,6 +59,23 @@ pages:
           summary: siteMeta
 
       - slot: main
+        kind: content
+        variant: links
+        links:
+          - { labelKey: cta.tryPlayground, to: /playground }
+          - { labelKey: cta.readManifesto, to: /manifesto }
+          - { labelKey: cta.quickstart, to: /docs/quickstart }
+          - { labelKey: cta.primitives, to: /docs/primitives }
+          - { labelKey: cta.stacks, to: /docs/stacks }
+          - { labelKey: cta.reference, to: /docs/reference }
+
+  playground:
+    route: /playground
+    titleKey: playground.pageTitle
+    access: public
+    shell: custom.site-home
+    blocks:
+      - slot: main
         kind: custom
         customHook: live-yaml-playground
 
@@ -65,7 +83,7 @@ pages:
         kind: content
         variant: links
         links:
-          - { labelKey: cta.readManifesto, to: /manifesto }
+          - { labelKey: cta.backShowroom, to: / }
           - { labelKey: cta.quickstart, to: /docs/quickstart }
           - { labelKey: cta.primitives, to: /docs/primitives }
           - { labelKey: cta.stacks, to: /docs/stacks }

@@ -5,6 +5,7 @@ import type { ContentVariant, SemanticTone } from '@portloom/client-core';
 import type { ResolvedLinkItem } from '@portloom/angular';
 import { bsTone, parseFaqMarkdown } from '@portloom/angular-bootstrap';
 import { renderRichMarkdown } from './site-markdown.js';
+import { activeSkinSignal, navigatePreservingSkin } from './site-skin.js';
 
 @Component({
   selector: 'pl-site-content',
@@ -24,15 +25,27 @@ import { renderRichMarkdown } from './site-markdown.js';
   template: `
     @if (variantSig() === 'hero') {
       <section class="pl-site-doc-hero mb-4">
-        <div class="d-flex flex-wrap align-items-center gap-2 mb-3">
-          <span class="pl-jq-chip pl-jq-chip-cyan">portloom v1.0</span>
-          <span class="pl-jq-chip">by de-braighter</span>
-        </div>
-        @if (titleSig()) {
-          <h1 class="display-6 fw-bold mb-3 pl-site-hero-title">{{ titleSig() }}</h1>
-        }
-        @if (subtitleSig()) {
-          <p class="lead mb-0" style="color: #cbd5e1; max-width: 52rem">{{ subtitleSig() }}</p>
+        @if (isBlueprint()) {
+          <div class="pl-bp-doc-kicker mb-2">
+            PORTLOOM v1.0 · OPENAPI 3.1 SPECIFICATION · DE-BRAIGHTER
+          </div>
+          @if (titleSig()) {
+            <h1 class="pl-bp-headline mb-3">{{ titleSig() }}</h1>
+          }
+          @if (subtitleSig()) {
+            <p class="pl-bp-lead mb-0">{{ subtitleSig() }}</p>
+          }
+        } @else {
+          <div class="d-flex flex-wrap align-items-center gap-2 mb-3">
+            <span class="pl-jq-chip pl-jq-chip-cyan">portloom v1.0</span>
+            <span class="pl-jq-chip">by de-braighter</span>
+          </div>
+          @if (titleSig()) {
+            <h1 class="display-6 fw-bold mb-3 pl-site-hero-title">{{ titleSig() }}</h1>
+          }
+          @if (subtitleSig()) {
+            <p class="lead mb-0 pl-ink-secondary">{{ subtitleSig() }}</p>
+          }
         }
       </section>
     } @else if (variantSig() === 'prose') {
@@ -117,6 +130,7 @@ export class SiteContentComponent {
 
   private readonly sanitizer = inject(DomSanitizer);
   private readonly router = inject(Router);
+  protected readonly isBlueprint = computed(() => activeSkinSignal() === 'blueprint');
 
   protected readonly alertClass = computed(() => `alert alert-${bsTone(this.toneSig() ?? 'info')} mb-3`);
 
@@ -158,7 +172,7 @@ export class SiteContentComponent {
         if (this.onNavigateSig()) {
           this.onNavigateSig()!(route);
         } else {
-          void this.router.navigateByUrl(route);
+          void navigatePreservingSkin(this.router, route);
         }
       }
     }

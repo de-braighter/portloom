@@ -402,7 +402,7 @@ function buildLlmsTxt(loadedSchemas) {
 
   return `# Portloom
 
-> Declare topology. Write only the delta. One OpenAPI 3.1 contract, 4 core backend primitives (+ context, upstreams & channels), 4 core UI primitives (+ shells & navigation), and zero generated controller/repository boilerplate. An open architecture project by de-braighter (https://de-braighter.cloud).
+> Declare topology. Write only the delta. One OpenAPI 3.1 contract, 4 core backend primitives (+ context, upstreams & channels), 4 core UI primitives (+ shells & navigation), and zero generated controller/repository boilerplate. An open architecture project by de-braighter (https://de-braighter.cloud) · Repository: https://github.com/de-braighter/portloom · License: Apache-2.0.
 
 Portloom is a language-neutral, driver-neutral, framework-neutral contract-first architecture governed by four strict JSON Schema Draft 2020-12 files. Verified across a 5x7 polyglot cross-matrix (35/35 PASS) and an Olympic Polyglot Relay where all 5 backend processes run concurrently against one shared H2 database speaking the PostgreSQL wire protocol (PgServer) and JDBC: Rust (axum + tokio), Go 1.26, Python 3.13+, Node.js 24 / TypeScript, and Java 21 / Spring Boot 3 backends paired with Angular 19, React 19, Vue 3, a browser-free Windows Native Win32 (HWND) desktop binary, an ANSI/SSH Terminal TUI (orders-tui), and a Headless MCP AI-Agent client — all passing the exact same unchanged black-box E2E contracts.
 
@@ -412,7 +412,8 @@ Portloom is a language-neutral, driver-neutral, framework-neutral contract-first
 
 ## Documentation Pages
 
-- [Showroom & Live YAML Playground](${CANONICAL_ORIGIN}/): Interactive YAML validation, live rendered preview, state-machine topology, and synthesized E2E matrix.
+- [Showroom](${CANONICAL_ORIGIN}/): Architecture overview, 5x7 polyglot proof matrix (35/35 PASS), and contract compression benchmarks.
+- [Live YAML Playground](${CANONICAL_ORIGIN}/playground): Interactive zero-backend YAML validation, live rendered preview, state-machine topology, and synthesized E2E matrix.
 - [Manifesto](${CANONICAL_ORIGIN}/manifesto): Why AI doesn't need faster shovels — it needs compressed architecture.
 - [5-Minute Quickstart](${CANONICAL_ORIGIN}/docs/quickstart): Empty project to OpenAPI + x-portloom, pure hooks, ui.portloom.yaml, and e2e.portloom.yaml.
 - [4+4+Witness Primitives](${CANONICAL_ORIGIN}/docs/primitives): Complete breakdown of Projection, AdapterBinding, Flow, Triggers, FieldHint, PageDefinition, Block, Reaction, supporting container keys, and macro desugaring.
@@ -441,7 +442,7 @@ function buildLlmsFullTxt(loadedSchemas, referenceMd) {
   return `# Portloom — Complete AI Agent Architecture Handbook (v1.0)
 
 > Declare topology. Write only the delta. One OpenAPI 3.1 contract · 4 core backend primitives · 4 core UI primitives · Zero generated controller/repository boilerplate.
-> An open architecture project by de-braighter (https://de-braighter.cloud)
+> An open architecture project by de-braighter (https://de-braighter.cloud) · Repository: https://github.com/de-braighter/portloom · License: Apache-2.0
 > Canonical site: ${CANONICAL_ORIGIN}
 
 ---
