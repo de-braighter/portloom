@@ -776,6 +776,13 @@
         "schema": {
           "$ref": "#/$defs/Identifier"
         },
+        "access": {
+          "enum": [
+            "public",
+            "authenticated"
+          ],
+          "default": "authenticated"
+        },
         "requiredScope": {
           "type": "string"
         },
@@ -791,6 +798,16 @@
         },
         "createOperationId": {
           "type": "string"
+        },
+        "createVariant": {
+          "enum": [
+            "modal",
+            "inline"
+          ],
+          "default": "modal"
+        },
+        "createLabelKey": {
+          "$ref": "#/$defs/I18nKey"
         },
         "columns": {
           "type": "array",
@@ -853,7 +870,28 @@
           }
         }
       },
-      "additionalProperties": false
+      "additionalProperties": false,
+      "allOf": [
+        {
+          "if": {
+            "required": [
+              "access"
+            ],
+            "properties": {
+              "access": {
+                "const": "public"
+              }
+            }
+          },
+          "then": {
+            "not": {
+              "required": [
+                "requiredScope"
+              ]
+            }
+          }
+        }
+      ]
     },
     "NavigationItem": {
       "type": "object",

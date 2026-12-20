@@ -37,6 +37,12 @@ const SCHEMA_SPECS = [
     anchor: 'ui-e2e-portloom-schema',
     summary: 'Browser verification manifest defining UI Actors, Fixtures, Operation/Hook Witnesses, and Journeys.',
   },
+  {
+    file: 'resource-profile.schema.json',
+    label: 'Resource Profile (authoring macro v1.0)',
+    anchor: 'resource-profile-schema',
+    summary: 'Compact authoring profile compiled into the existing OpenAPI backend and UI contracts.',
+  },
 ];
 
 function escapeCell(value) {
@@ -369,7 +375,7 @@ function renderSchemaMarkdown(spec, schema) {
 
 function buildReferenceMarkdown(loadedSchemas) {
   const lines = [];
-  lines.push('> Auto-generated directly from the four canonical JSON Schema Draft 2020-12 files in `schemas/v1/` before every build. Zero hand-maintained drift.');
+  lines.push('> Auto-generated from the four canonical contracts and resource-profile authoring schema in `schemas/v1/` before every build.');
   lines.push('');
   lines.push('## Schema Catalog');
   lines.push('');
@@ -404,7 +410,7 @@ function buildLlmsTxt(loadedSchemas) {
 
 > Declare topology. Write only the delta. One OpenAPI 3.1 contract, 4 core backend primitives (+ context, upstreams & channels), 4 core UI primitives (+ shells & navigation), and zero generated controller/repository boilerplate. An open architecture project by de-braighter (https://de-braighter.cloud) · Repository: https://github.com/de-braighter/portloom · License: Apache-2.0.
 
-Portloom is a language-neutral, driver-neutral, framework-neutral contract-first architecture governed by four strict JSON Schema Draft 2020-12 files. Verified across a 5x7 polyglot cross-matrix (35/35 PASS) and an Olympic Polyglot Relay where all 5 backend processes run concurrently against one shared H2 database speaking the PostgreSQL wire protocol (PgServer) and JDBC: Rust (axum + tokio), Go 1.26, Python 3.13+, Node.js 24 / TypeScript, and Java 21 / Spring Boot 3 backends paired with Angular 19, React 19, Vue 3, a browser-free Windows Native Win32 (HWND) desktop binary, an ANSI/SSH Terminal TUI (orders-tui), and a Headless MCP AI-Agent client — all passing the exact same unchanged black-box E2E contracts.
+Portloom is a language-neutral, driver-neutral, framework-neutral contract-first architecture governed by four strict runtime and verification JSON Schema Draft 2020-12 contracts. The resource profile is an authoring macro compiled into existing backend and UI contracts. Verified across a 5x7 polyglot cross-matrix (35/35 PASS) and an Olympic Polyglot Relay where all 5 backend processes run concurrently against one shared H2 database speaking the PostgreSQL wire protocol (PgServer) and JDBC: Rust (axum + tokio), Go 1.26, Python 3.13+, Node.js 24 / TypeScript, and Java 21 / Spring Boot 3 backends paired with Angular 19, React 19, Vue 3, a browser-free Windows Native Win32 (HWND) desktop binary, an ANSI/SSH Terminal TUI (orders-tui), and a Headless MCP AI-Agent client — all passing the exact same unchanged black-box E2E contracts.
 
 ## Full Single-URL Reference for AI Agents
 
@@ -418,7 +424,7 @@ Portloom is a language-neutral, driver-neutral, framework-neutral contract-first
 - [5-Minute Quickstart](${CANONICAL_ORIGIN}/docs/quickstart): Empty project to OpenAPI + x-portloom, pure hooks, ui.portloom.yaml, and e2e.portloom.yaml.
 - [4+4+Witness Primitives](${CANONICAL_ORIGIN}/docs/primitives): Complete breakdown of Projection, AdapterBinding, Flow, Triggers, FieldHint, PageDefinition, Block, Reaction, supporting container keys, and macro desugaring.
 - [Polyglot Runtimes & Skinning](${CANONICAL_ORIGIN}/docs/stacks): The 5x7 Polyglot Cross-Matrix (35/35 PASS across Rust, Go, Python, Node.js, Java 21 x Angular 19, React 19, Vue 3, Native Win32 HWND, Terminal TUI, Headless MCP AI-Agent), Olympic Relay, WIDGET_KIT, and the semantic data-pl-* DOM contract.
-- [Normative Schema Reference](${CANONICAL_ORIGIN}/docs/reference): Auto-generated reference of all 4 Draft 2020-12 JSON schemas.
+- [Normative Schema Reference](${CANONICAL_ORIGIN}/docs/reference): Auto-generated reference of the canonical contracts and resource-profile authoring schema.
 
 ## Canonical JSON Schemas (Draft 2020-12)
 

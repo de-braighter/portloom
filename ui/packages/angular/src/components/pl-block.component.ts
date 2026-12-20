@@ -567,7 +567,7 @@ export class PlBlockComponent implements OnDestroy {
     });
 
     const quickFilters: QuickFilterView[] = (blk.quickFilters ?? []).map((qf) => {
-      const reqProp = op?.requestSchema?.properties?.[qf];
+      const reqProp = resolveSchema(this.client.openApi, op?.requestSchema?.properties?.[qf]).schema;
       const options: SelectOption[] = (reqProp?.enum ?? []).map((v) => ({
         value: v,
         label: humanizeIdentifier(v),

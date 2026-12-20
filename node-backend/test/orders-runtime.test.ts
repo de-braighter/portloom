@@ -135,6 +135,32 @@ describe("orders runtime + RS256 JWKS + test-control + demo endpoints", () => {
       );
       assert.equal(crossRes.status, 404);
 
+      // An invalid version must not silently disable the optimistic lock.
+      const malformed = await httpServer.fetch(
+        new Request(`http://local/api/orders/${created.id}/submit`, {
+          method: "POST", headers: { authorization: `Bearer ${tokenA}`, "if-match": "garbage" },
+        }),
+      );
+      assert.equal(malformed.status, 400);
+      assert.equal((await malformed.json() as { errorCode: string }).errorCode, "DOMAIN_VALIDATION_FAILED");
+      const afterMalformed = await httpServer.fetch(
+        new Request(`http://local/api/orders/${created.id}`, { headers: { authorization: `Bearer ${tokenA}` } }),
+      );
+      assert.equal(afterMalformed.headers.get("etag"), '"0"');
+      assert.equal((await afterMalformed.json() as { status: string }).status, "DRAFT");
+      for (const query of ["page=-1", "size=0", "size=abc"]) {
+        const invalidSearch = await httpServer.fetch(new Request(`http://local/api/orders/search?${query}`, {
+          method: "POST", body: "{}", headers: { authorization: `Bearer ${tokenA}` },
+        }));
+        assert.equal(invalidSearch.status, 400, query);
+        assert.equal((await invalidSearch.json() as { errorCode: string }).errorCode, "DOMAIN_VALIDATION_FAILED");
+      }
+      const clampedSearch = await httpServer.fetch(new Request("http://local/api/orders/search?size=101", {
+        method: "POST", body: "{}", headers: { authorization: `Bearer ${tokenA}` },
+      }));
+      assert.equal(clampedSearch.status, 200);
+      assert.equal((await clampedSearch.json() as { size: number }).size, 100);
+
       // Submit order and drain outbox (triggers auto-evaluate -> UNDER_REVIEW)
       const submitRes = await httpServer.fetch(
         new Request(`http://local/api/orders/${created.id}/submit`, {

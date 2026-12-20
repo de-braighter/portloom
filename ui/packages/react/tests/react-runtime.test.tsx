@@ -18,6 +18,7 @@ import {
   executeReaction,
   extractProblemFieldErrors,
   matchPortloomRoute,
+  mountPortloomApplication,
   parseFaqMarkdown,
   renderSafeMarkdown,
   type WidgetKit,
@@ -292,5 +293,75 @@ describe('@portloom/react runtime primitives', () => {
     expect(container.querySelector('[data-testid="custom-hero"]')?.textContent).toBe(
       'CUSTOM:Hello Swap',
     );
+  });
+
+  it('renders enum quick filters through component schema references', async () => {
+    const loaded = loadAndValidateManifest(SAMPLE_UI, SAMPLE_OPENAPI);
+    const openApi = loaded.openApi;
+    openApi.components!.schemas!.Status = { type: 'string', enum: ['READY', 'COLLECTED'] };
+    openApi.paths['/api/items']!.post!.requestBody!.content!['application/json']!.schema = {
+      type: 'object',
+      properties: { status: { $ref: '#/components/schemas/Status' } },
+    };
+    const client = new PortloomClient({
+      manifest: {
+        version: '1.0',
+        contract: './sample.openapi.yaml',
+        pages: {
+          items: {
+            route: '/items',
+            access: 'public',
+            blocks: [{ kind: 'view', variant: 'table', operationId: 'searchItems', quickFilters: ['status'] }],
+          },
+        },
+      },
+      openApi,
+      transport: {
+        kind: 'custom',
+        execute: async () => ({ status: 200, data: { items: [], totalElements: 0 } }),
+      },
+    });
+    container = document.createElement('div');
+    document.body.appendChild(container);
+    root = createRoot(container);
+    await act(async () => {
+      root!.render(<PortloomProvider client={client} initialUrl="/items"><PlPage /></PortloomProvider>);
+    });
+    const values = Array.from(container.querySelectorAll<HTMLSelectElement>('select[data-pl-quick-filter="status"] option'))
+      .map((option) => option.value);
+    expect(values).toEqual(['', 'READY', 'COLLECTED']);
+  });
+
+  it('mounts a validated HTTP application without application-specific startup code', async () => {
+    const fetch = vi.fn(async () => new Response(JSON.stringify({ items: [{ id: '1', title: 'A book', count: 0 }], totalElements: 1 }), {
+      status: 200,
+      headers: { 'content-type': 'application/json' },
+    }));
+    const manifest = {
+      version: '1.0' as const,
+      contract: './sample.openapi.yaml',
+      defaultRoute: '/items',
+      pages: {
+        items: {
+          route: '/items',
+          access: 'public' as const,
+          blocks: [{ kind: 'view' as const, variant: 'table', operationId: 'searchItems' }],
+        },
+      },
+    };
+    container = document.createElement('div');
+    document.body.appendChild(container);
+    await act(async () => {
+      root = mountPortloomApplication({
+        element: container!,
+        openapi: SAMPLE_OPENAPI,
+        manifest,
+        baseUrl: 'https://api.example.test',
+        transportOptions: { fetchFn: fetch },
+        initialUrl: '/items',
+      });
+    });
+    expect(fetch).toHaveBeenCalledWith('https://api.example.test/api/items', expect.objectContaining({ method: 'POST' }));
+    expect(container.textContent).toContain('A book');
   });
 });

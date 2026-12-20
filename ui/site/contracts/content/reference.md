@@ -1,4 +1,4 @@
-> Auto-generated directly from the four canonical JSON Schema Draft 2020-12 files in `schemas/v1/` before every build. Zero hand-maintained drift.
+> Auto-generated from the four canonical contracts and resource-profile authoring schema in `schemas/v1/` before every build.
 
 ## Schema Catalog
 
@@ -8,6 +8,7 @@
 | Consumer & UI Manifest (`ui.portloom.yaml` v1.0) | [`ui-portloom.schema.json`](/schemas/v1/ui-portloom.schema.json) | 16 | `version`, `contract` | Framework-neutral UI metamodel defining FieldHints, Pages, 4 Block kinds, Reactions, and Workspaces. |
 | API E2E Witness Manifest (`e2e.portloom.yaml` v1.0) | [`e2e-portloom.schema.json`](/schemas/v1/e2e-portloom.schema.json) | 16 | `version`, `contract` | Black-box API verification manifest defining Actors, Fixtures, Witnesses, and Scenarios. |
 | UI & Full-Stack E2E Manifest (`ui-e2e.portloom.yaml` v1.0) | [`ui-e2e-portloom.schema.json`](/schemas/v1/ui-e2e-portloom.schema.json) | 18 | `version`, `uiContract` | Browser verification manifest defining UI Actors, Fixtures, Operation/Hook Witnesses, and Journeys. |
+| Resource Profile (authoring macro v1.0) | [`resource-profile.schema.json`](/schemas/v1/resource-profile.schema.json) | 7 | `version`, `title`, `resources` | Compact authoring profile compiled into the existing OpenAPI backend and UI contracts. |
 
 ---
 
@@ -608,16 +609,21 @@ Primitive 1: Global schema presentation catalog (labelTemplate + field widgets).
 | :--- | :--- | :--- | :--- | :--- |
 | `basePath` | `RoutePath` | **yes** | — | — |
 | `schema` | `Identifier` | **yes** | — | — |
+| `access` | enum (`public`, `authenticated`) | no | default: `"authenticated"` | — |
 | `requiredScope` | string | no | — | — |
 | `liveRefresh` | boolean | no | default: `true` | — |
 | `searchOperationId` | string | **yes** | — | — |
 | `readOperationId` | string | **yes** | — | — |
 | `createOperationId` | string | no | — | — |
+| `createVariant` | enum (`modal`, `inline`) | no | default: `"modal"` | — |
+| `createLabelKey` | `I18nKey` | no | — | — |
 | `columns` | array<`Identifier`> | no | — | — |
 | `quickFilters` | array<`Identifier`> | no | — | — |
 | `sections` | array<`FieldGroup`> | no | — | — |
 | `related` | array<object> | no | — | — |
 | `flowUx` | map<string, `FlowUxHint`> | no | — | UX decoration (tone, shortcut, confirmation, dialog mode) for allowed/blocked FSM flow operations. |
+
+> **Conditional:** when `access="public"`, requires ``
 
 ### Type Definitions (`$defs`)
 
@@ -921,11 +927,14 @@ Syntactic sugar macro desugaring at load time into two standard 'pages' ('basePa
 | :--- | :--- | :--- | :--- | :--- |
 | `basePath` | `RoutePath` | **yes** | — | — |
 | `schema` | `Identifier` | **yes** | — | — |
+| `access` | enum (`public`, `authenticated`) | no | default: `"authenticated"` | — |
 | `requiredScope` | string | no | — | — |
 | `liveRefresh` | boolean | no | default: `true` | — |
 | `searchOperationId` | string | **yes** | — | — |
 | `readOperationId` | string | **yes** | — | — |
 | `createOperationId` | string | no | — | — |
+| `createVariant` | enum (`modal`, `inline`) | no | default: `"modal"` | — |
+| `createLabelKey` | `I18nKey` | no | — | — |
 | `columns` | array<`Identifier`> | no | — | — |
 | `quickFilters` | array<`Identifier`> | no | — | — |
 | `sections` | array<`FieldGroup`> | no | — | — |
@@ -953,6 +962,8 @@ UX decoration (tone, shortcut, confirmation, dialog mode) for allowed/blocked FS
 | `shortcut` | `ShortcutKey` | no | — | — |
 | `confirmKey` | `I18nKey` | no | — | — |
 | `variant` | enum (`button`, `modal`, `drawer`) | no | default: `"modal"` | — |
+
+> **Conditional:** when `access="public"`, requires ``
 
 ### `NavigationItem`
 
@@ -1647,5 +1658,180 @@ Primitive 4: Opt-in multi-page user journey (e.g. deep-link returnUrl over MFA, 
 | `variantOverrides` | map<string, `Identifier`> | no | — | — |
 | `visualSnapshot` | boolean | no | default: `false` | — |
 | `steps` | array<`JourneyStep`> | **yes** | minItems: 1 | — |
+
+---
+
+## Resource Profile (authoring macro v1.0)
+
+**Canonical URL:** [`https://portloom.de-braighter.cloud/schemas/v1/resource-profile.schema.json`](https://portloom.de-braighter.cloud/schemas/v1/resource-profile.schema.json)  
+**Draft:** `JSON Schema Draft 2020-12` · **Required root keys:** `version`, `title`, `resources` · **Definitions:** 7 `$defs`
+
+> Authoring macro for relational resources with optional state transitions and UI workspaces. The compiler emits canonical Portloom backend and UI manifests.
+
+### Root Properties
+
+| Property | Type | Required | Constraints / Default | Description |
+| :--- | :--- | :--- | :--- | :--- |
+| `version` | const `"1.0"` | **yes** | — | — |
+| `title` | string | **yes** | minLen: 1 | — |
+| `resources` | map<string, `Resource`> | **yes** | minProps: 1 | — |
+
+#### `resources.<key>` (`Resource`)
+
+| Property | Type | Required | Constraints / Default | Description |
+| :--- | :--- | :--- | :--- | :--- |
+| `path` | `Path` | **yes** | — | — |
+| `table` | `Identifier` | no | — | — |
+| `fields` | map<string, `Field`> | **yes** | — | — |
+| `required` | `Identifiers` | no | — | — |
+| `state` | object | no | strict · req: `initial` | — |
+| `create` | object | no | strict | — |
+| `read` | object | no | strict | — |
+| `search` | object | no | strict | — |
+| `flows` | map<string, object (`from`, `to`, `guards`, `publish`)> | no | — | — |
+| `timers` | map<string, object (`flow`, `after`)> | no | — | — |
+| `workspace` | object | no | strict · req: `path`, `access` | — |
+
+### Type Definitions (`$defs`)
+
+| Definition | Base Type | Summary |
+| :--- | :--- | :--- |
+| `Identifier` | string | pattern: `^[a-zA-Z][a-zA-Z0-9_]*$` |
+| `Identifiers` | array<`Identifier`> | uniqueItems |
+| `HookId` | string | pattern: `^[a-z][a-z0-9]*(-[a-z0-9]+)*$` |
+| `Guards` | array<`HookId`> | uniqueItems |
+| `Path` | string | pattern: `^/[a-zA-Z0-9_-]+(?:/[a-zA-Z0-9_-]+)*$` |
+| `Field` | object | strict · req: `type` |
+| `Resource` | object | strict · req: `path`, `fields` |
+
+### `Identifier`
+
+- **Type:** string
+- **Constraints:** pattern: `^[a-zA-Z][a-zA-Z0-9_]*$`
+
+### `Identifiers`
+
+- **Type:** array<`Identifier`>
+- **Constraints:** uniqueItems
+
+### `HookId`
+
+- **Type:** string
+- **Constraints:** pattern: `^[a-z][a-z0-9]*(-[a-z0-9]+)*$`
+
+### `Guards`
+
+- **Type:** array<`HookId`>
+- **Constraints:** uniqueItems
+
+### `Path`
+
+- **Type:** string
+- **Constraints:** pattern: `^/[a-zA-Z0-9_-]+(?:/[a-zA-Z0-9_-]+)*$`
+
+### `Field`
+
+| Property | Type | Required | Constraints / Default | Description |
+| :--- | :--- | :--- | :--- | :--- |
+| `type` | enum (`string`, `number`, `integer`, `boolean`) | **yes** | — | — |
+| `format` | string | no | — | — |
+| `description` | string | no | — | — |
+| `enum` | array<string> | no | minItems: 1 · uniqueItems | — |
+| `minimum` | number | no | — | — |
+| `maximum` | number | no | — | — |
+| `minLength` | integer | no | min: 0 | — |
+| `maxLength` | integer | no | min: 0 | — |
+| `pattern` | string | no | — | — |
+
+### `Resource`
+
+| Property | Type | Required | Constraints / Default | Description |
+| :--- | :--- | :--- | :--- | :--- |
+| `path` | `Path` | **yes** | — | — |
+| `table` | `Identifier` | no | — | — |
+| `fields` | map<string, `Field`> | **yes** | — | — |
+| `required` | `Identifiers` | no | — | — |
+| `state` | object | no | strict · req: `initial` | — |
+| `create` | object | no | strict | — |
+| `read` | object | no | strict | — |
+| `search` | object | no | strict | — |
+| `flows` | map<string, object (`from`, `to`, `guards`, `publish`)> | no | — | — |
+| `timers` | map<string, object (`flow`, `after`)> | no | — | — |
+| `workspace` | object | no | strict · req: `path`, `access` | — |
+
+#### `Resource.fields.<key>` (`Field`)
+
+| Property | Type | Required | Constraints / Default | Description |
+| :--- | :--- | :--- | :--- | :--- |
+| `type` | enum (`string`, `number`, `integer`, `boolean`) | **yes** | — | — |
+| `format` | string | no | — | — |
+| `description` | string | no | — | — |
+| `enum` | array<string> | no | minItems: 1 · uniqueItems | — |
+| `minimum` | number | no | — | — |
+| `maximum` | number | no | — | — |
+| `minLength` | integer | no | min: 0 | — |
+| `maxLength` | integer | no | min: 0 | — |
+| `pattern` | string | no | — | — |
+
+#### `Resource.state`
+
+| Property | Type | Required | Constraints / Default | Description |
+| :--- | :--- | :--- | :--- | :--- |
+| `field` | `Identifier` | no | — | — |
+| `initial` | `Identifier` | **yes** | — | — |
+| `terminal` | `Identifiers` | no | — | — |
+
+#### `Resource.create`
+
+| Property | Type | Required | Constraints / Default | Description |
+| :--- | :--- | :--- | :--- | :--- |
+| `operationId` | `Identifier` | no | — | — |
+| `guards` | `Guards` | no | — | — |
+
+#### `Resource.read`
+
+| Property | Type | Required | Constraints / Default | Description |
+| :--- | :--- | :--- | :--- | :--- |
+| `operationId` | `Identifier` | no | — | — |
+
+#### `Resource.search`
+
+| Property | Type | Required | Constraints / Default | Description |
+| :--- | :--- | :--- | :--- | :--- |
+| `operationId` | `Identifier` | no | — | — |
+| `filters` | `Identifiers` | no | — | — |
+
+#### `Resource.flows.<key>`
+
+| Property | Type | Required | Constraints / Default | Description |
+| :--- | :--- | :--- | :--- | :--- |
+| `from` | any | **yes** | — | — |
+| `to` | `Identifier` | **yes** | — | — |
+| `guards` | `Guards` | no | — | — |
+| `publish` | object | no | strict · req: `path` | — |
+
+#### `Resource.flows.<key>.publish`
+
+| Property | Type | Required | Constraints / Default | Description |
+| :--- | :--- | :--- | :--- | :--- |
+| `path` | string | **yes** | pattern: `^[a-zA-Z0-9_-]+$` | — |
+| `operationId` | `Identifier` | no | — | — |
+
+#### `Resource.timers.<key>`
+
+| Property | Type | Required | Constraints / Default | Description |
+| :--- | :--- | :--- | :--- | :--- |
+| `flow` | `Identifier` | **yes** | — | — |
+| `after` | string | **yes** | pattern: `^P(?!$)(\d+D)?(T(?=\d)(\d+H)?(\d+M)?(\d+(\.\d+)?S)?)?$` | — |
+
+#### `Resource.workspace`
+
+| Property | Type | Required | Constraints / Default | Description |
+| :--- | :--- | :--- | :--- | :--- |
+| `path` | `Path` | **yes** | — | — |
+| `access` | const `"public"` | **yes** | — | Explicitly public workspace for the public resource API. Use canonical contracts for authenticated resources. |
+| `columns` | `Identifiers` | no | — | — |
+| `filters` | `Identifiers` | no | — | — |
+| `actionLabels` | map<string, string> | no | — | Optional translation keys for public detail actions. By default an operation's trailing resource name is omitted from the label. |
 
 ---

@@ -2,12 +2,13 @@
 
 ## 1. Connect IDE JSON Schema Validation
 
-Portloom ships four canonical JSON Schema Draft 2020-12 files at `https://portloom.de-braighter.cloud/schemas/v1/`:
+Portloom ships canonical runtime and verification contracts and a resource-profile authoring schema at `https://portloom.de-braighter.cloud/schemas/v1/`.
 
 - `x-portloom.schema.json` — Backend extension inside OpenAPI 3.1
 - `ui-portloom.schema.json` — Consumer & UI manifest (`ui.portloom.yaml`)
 - `e2e-portloom.schema.json` — API E2E witness manifest (`e2e.portloom.yaml`)
 - `ui-e2e-portloom.schema.json` — Browser & Full-Stack UI E2E manifest (`ui-e2e.portloom.yaml`)
+- `resource-profile.schema.json` — Compact authoring macro that compiles into existing backend and UI contracts.
 
 Add the following to `.vscode/settings.json` (or configure the matching URLs in IntelliJ IDEA under **Languages & Frameworks → Schemas and DTDs → JSON Schema Mappings**):
 
@@ -16,7 +17,8 @@ Add the following to `.vscode/settings.json` (or configure the matching URLs in 
   "yaml.schemas": {
     "https://portloom.de-braighter.cloud/schemas/v1/ui-portloom.schema.json": "*.ui.portloom.yaml",
     "https://portloom.de-braighter.cloud/schemas/v1/e2e-portloom.schema.json": "*.e2e.portloom.yaml",
-    "https://portloom.de-braighter.cloud/schemas/v1/ui-e2e-portloom.schema.json": "*.ui-e2e.portloom.yaml"
+    "https://portloom.de-braighter.cloud/schemas/v1/ui-e2e-portloom.schema.json": "*.ui-e2e.portloom.yaml",
+    "https://portloom.de-braighter.cloud/schemas/v1/resource-profile.schema.json": "*.resource-profile.yaml"
   }
 }
 ```

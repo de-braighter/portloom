@@ -371,8 +371,8 @@ function parseSearchRequest(
   body: unknown,
 ): SearchRequest {
   const q = url.searchParams;
-  let page = parseOptionalInt(q.get("page")) ?? 0;
-  let size = parseOptionalInt(q.get("size")) ?? 20;
+  let page = parsePaginationInt(q.get("page"), "page", 0, 0);
+  let size = parsePaginationInt(q.get("size"), "size", 20, 1);
   let sortField = q.get("sortField") ?? "";
   let sortDir = q.get("sortDirection") ?? "";
 
@@ -380,8 +380,8 @@ function parseSearchRequest(
   if (isRecord(body)) {
     if (isRecord(body.filters)) {
       rawFilters = body.filters;
-      if (typeof body.page === "number" && Number.isFinite(body.page)) page = Math.trunc(body.page);
-      if (typeof body.size === "number" && Number.isFinite(body.size)) size = Math.trunc(body.size);
+      if (Object.hasOwn(body, "page")) page = validatePaginationInt(body.page, "page", 0);
+      if (Object.hasOwn(body, "size")) size = validatePaginationInt(body.size, "size", 1);
       if (typeof body.sortField === "string" && body.sortField) sortField = body.sortField;
       if (typeof body.sortDirection === "string" && body.sortDirection) sortDir = body.sortDirection;
     } else {
@@ -413,8 +413,6 @@ function parseSearchRequest(
     filters.push({ field: targetField, op: filterOp, value: val });
   }
 
-  if (page < 0) page = 0;
-  if (size < 1) size = 1;
   const maxPageSize = op.binding.maxPageSize > 0 ? op.binding.maxPageSize : 100;
   if (size > maxPageSize) size = maxPageSize;
 
@@ -465,15 +463,26 @@ async function readJsonBody(request: Request, operationId: string): Promise<unkn
 }
 
 function parseIfMatch(header: string | null): number | null {
-  if (!header || !header.trim()) return null;
-  const cleaned = header.replaceAll("W/", "").replaceAll('"', "").trim();
-  if (!/^-?\d+$/.test(cleaned)) return null;
-  return Number.parseInt(cleaned, 10);
+  if (header === null) return null;
+  const match = /^(?:(?:W\/)?"(\d+)"|(\d+))$/.exec(header.trim());
+  const version = match ? Number(match[1] ?? match[2]) : NaN;
+  if (!Number.isSafeInteger(version)) {
+    throw createFieldValidationError("request", "If-Match", "must be a valid numeric version ETag");
+  }
+  return version;
 }
 
-function parseOptionalInt(raw: string | null): number | null {
-  if (!raw || !/^-?\d+$/.test(raw.trim())) return null;
-  return Number.parseInt(raw.trim(), 10);
+function parsePaginationInt(raw: string | null, field: string, fallback: number, min: number): number {
+  if (raw === null) return fallback;
+  const value = /^-?\d+$/.test(raw.trim()) ? Number(raw.trim()) : NaN;
+  return validatePaginationInt(value, field, min);
+}
+
+function validatePaginationInt(value: unknown, field: string, min: number): number {
+  if (typeof value !== "number" || !Number.isSafeInteger(value) || value < min) {
+    throw createFieldValidationError("request", field, `must be an integer >= ${min}`);
+  }
+  return value;
 }
 
 function splitPathSegments(pathname: string): string[] {

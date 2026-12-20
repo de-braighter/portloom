@@ -82,6 +82,12 @@ jobs:
           npm ci
           npm run build
           npm test
+      - name: Compile and verify portable resource profiles
+        working-directory: resource-profile
+        run: |
+          npm ci
+          npm test
+          node --test test/host.integration.mjs
       - name: Build & test Headless MCP AI-Agent Client (orders.ui-e2e.portloom.yaml)
         working-directory: mcp-client
         run: |
