@@ -1,9 +1,0 @@
-[Unit]
-Description=Watch /srv/portloom-site/bin/portloom-site-server for atomic GitOps binary updates
-
-[Path]
-PathChanged=/srv/portloom-site/bin/portloom-site-server
-Unit=portloom-site-api-restart.service
-
-[Install]
-WantedBy=multi-user.target

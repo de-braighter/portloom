@@ -34,7 +34,8 @@ python/.venv/
 **/*.pyc
 *.egg-info/
 
-# Logs, Local DBs & Environment Secrets
+# Logs, Local DBs, Private Ops Scripts & Environment Secrets
+.local/
 *.log
 *.db
 *.sqlite

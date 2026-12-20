@@ -10,7 +10,6 @@ on:
       - "ui/package.json"
       - "ui/package-lock.json"
       - "go/**"
-      - "deploy/infomaniak/**"
       - ".github/workflows/publish-site-release.yml"
   workflow_dispatch:
 
