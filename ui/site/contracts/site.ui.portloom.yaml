@@ -4,13 +4,13 @@ defaultRoute: /
 unauthenticatedRoute: /
 
 navigation:
-  - { labelKey: nav.showroom, icon: sparkles, to: / }
   - { labelKey: nav.manifesto, icon: book, to: /manifesto }
   - { labelKey: nav.quickstart, icon: terminal, to: /docs/quickstart }
   - { labelKey: nav.primitives, icon: layers, to: /docs/primitives }
   - { labelKey: nav.stacks, icon: cpu, to: /docs/stacks }
   - { labelKey: nav.reference, icon: file-code, to: /docs/reference }
   - { labelKey: nav.playground, icon: code, to: /playground }
+  - { labelKey: nav.contact, icon: mail, to: /contact }
 
 # --- Primitive 1: Global Schema Presentation Hints ---
 schemas:
@@ -93,21 +93,22 @@ pages:
     route: /manifesto
     titleKey: manifesto.pageTitle
     access: public
-    shell: custom.site-editorial
+    shell: custom.site-home
     blocks:
-      - kind: content
-        variant: hero
-        titleKey: manifesto.hero.title
-        subtitleKey: manifesto.hero.subtitle
-      - kind: content
-        variant: prose
-        markdownRef: ./content/manifesto.md
-      - kind: content
+      - slot: main
+        kind: custom
+        customHook: manifesto-hero
+      - slot: main
+        kind: custom
+        customHook: manifesto-essay
+      - slot: main
+        kind: content
         variant: links
         links:
           - { labelKey: cta.backShowroom, to: / }
           - { labelKey: cta.quickstart, to: /docs/quickstart }
           - { labelKey: cta.primitives, to: /docs/primitives }
+          - { labelKey: cta.tryPlayground, to: /playground }
 
   docsQuickstart:
     route: /docs/quickstart
@@ -115,28 +116,18 @@ pages:
     access: public
     shell: custom.site-docs
     blocks:
-      - kind: content
-        variant: hero
-        titleKey: quickstart.hero.title
-        subtitleKey: quickstart.hero.subtitle
+      - kind: custom
+        customHook: quickstart-hero
       - kind: content
         variant: prose
         markdownRef: ./content/quickstart.md
-      - kind: act
-        variant: inline
-        operationId: submitSiteFeedback
-        titleKey: feedback.title
-        submitLabelKey: feedback.submit
-        tone: primary
-        onSuccess:
-          toastKey: feedback.toastSuccess
-          toastTone: success
       - kind: content
         variant: links
         links:
           - { labelKey: cta.primitives, to: /docs/primitives }
           - { labelKey: cta.stacks, to: /docs/stacks }
           - { labelKey: cta.reference, to: /docs/reference }
+          - { labelKey: cta.contact, to: /contact }
 
   docsPrimitives:
     route: /docs/primitives
@@ -144,10 +135,8 @@ pages:
     access: public
     shell: custom.site-docs
     blocks:
-      - kind: content
-        variant: hero
-        titleKey: primitives.hero.title
-        subtitleKey: primitives.hero.subtitle
+      - kind: custom
+        customHook: primitives-hero
       - kind: content
         variant: prose
         markdownRef: ./content/primitives.md
@@ -164,10 +153,8 @@ pages:
     access: public
     shell: custom.site-docs
     blocks:
-      - kind: content
-        variant: hero
-        titleKey: stacks.hero.title
-        subtitleKey: stacks.hero.subtitle
+      - kind: custom
+        customHook: stacks-hero
       - kind: content
         variant: prose
         markdownRef: ./content/stacks.md
@@ -184,10 +171,8 @@ pages:
     access: public
     shell: custom.site-docs
     blocks:
-      - kind: content
-        variant: hero
-        titleKey: reference.hero.title
-        subtitleKey: reference.hero.subtitle
+      - kind: custom
+        customHook: reference-hero
       - kind: custom
         customHook: schema-downloads
       - kind: content
@@ -199,3 +184,32 @@ pages:
           - { labelKey: cta.backShowroom, to: / }
           - { labelKey: cta.quickstart, to: /docs/quickstart }
           - { labelKey: cta.primitives, to: /docs/primitives }
+          - { labelKey: cta.contact, to: /contact }
+
+  contact:
+    route: /contact
+    titleKey: contact.pageTitle
+    access: public
+    shell: custom.site-home
+    blocks:
+      - slot: main
+        kind: custom
+        customHook: contact-hero
+      - slot: main
+        kind: act
+        variant: inline
+        operationId: submitSiteFeedback
+        titleKey: feedback.title
+        submitLabelKey: feedback.submit
+        tone: primary
+        onSuccess:
+          toastKey: feedback.toastSuccess
+          toastTone: success
+      - slot: main
+        kind: content
+        variant: links
+        links:
+          - { labelKey: cta.backShowroom, to: / }
+          - { labelKey: cta.quickstart, to: /docs/quickstart }
+          - { labelKey: cta.tryPlayground, to: /playground }
+          - { labelKey: cta.reference, to: /docs/reference }

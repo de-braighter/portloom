@@ -87,6 +87,14 @@ html[data-pl-skin='blueprint'] {
   --pl-bp-line-subtle: rgba(238, 244, 250, 0.36);
   --pl-bp-font-display: 'Bahnschrift', 'DIN Alternate', 'Barlow Semi Condensed', 'Franklin Gothic Medium', system-ui, -apple-system, sans-serif;
   --pl-bp-font-mono: 'JetBrains Mono', 'Cascadia Code', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  --pl-bp-font-chalk: 'Segoe Print', 'Bradley Hand', 'Chalkboard SE', 'Ink Free', var(--pl-bp-font-mono);
+
+  /* Prevent Bootstrap dark-studio #080b12 pitch-black bleed inside tables & surfaces */
+  --bs-body-bg: #06284b;
+  --bs-body-bg-rgb: 6, 40, 75;
+  --bs-table-bg: transparent;
+  --bs-table-accent-bg: transparent;
+  --bs-table-hover-bg: rgba(238, 245, 252, 0.055);
 }
 
 html[data-pl-skin='blueprint'],
@@ -179,6 +187,12 @@ html[data-pl-skin='blueprint'] .pl-site-header::after {
   font-weight: 600;
   letter-spacing: 0.22em;
   color: #f2f6fa;
+  transition: opacity 0.15s ease;
+}
+
+.pl-site-brand:hover .pl-bp-brand-wordmark {
+  color: #ffffff;
+  text-shadow: 0 0 8px rgba(242, 246, 250, 0.35);
 }
 
 html[data-pl-skin='blueprint'] .pl-site-navlink {
@@ -272,17 +286,17 @@ html[data-pl-skin='blueprint'] .pl-site-navlink.active {
 }
 
 .pl-bp-underlined-cta {
-  font-family: var(--pl-bp-font-display) !important;
+  font-family: var(--pl-bp-font-chalk) !important;
   font-style: normal !important;
-  text-transform: uppercase;
-  letter-spacing: 0.14em;
+  letter-spacing: 0.05em;
   font-size: 0.88rem !important;
   font-weight: 600 !important;
-  color: #f2f6fa !important;
+  color: #f4f8fc !important;
+  text-shadow: 0 0 1.6px rgba(244, 248, 252, 0.28);
   text-decoration: none !important;
   border: none !important;
   border-radius: 0 !important;
-  padding-bottom: 0.45rem !important;
+  padding-bottom: 0.5rem !important;
   background-image: var(--pl-chalk-line-h) !important;
   background-repeat: repeat-x !important;
   background-position: left bottom !important;
@@ -540,6 +554,62 @@ html[data-pl-skin='blueprint'] .pl-site-navlink.active {
   color: #e6eef6;
 }
 
+/* Stacks & Playground 3-Stage Horizontal Chalk Flow */
+.pl-bp-stacks-diagram {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 42px minmax(0, 0.95fr) 42px minmax(0, 1.05fr);
+  align-items: center;
+  gap: 0.25rem;
+}
+
+@media (max-width: 575.98px) {
+  .pl-bp-stacks-diagram {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 0.75rem;
+  }
+}
+
+html[data-pl-skin='blueprint'] .pl-site-related-links {
+  border-top: none !important;
+  background-image: var(--pl-chalk-line-h);
+  background-repeat: repeat-x;
+  background-position: left top;
+  background-size: 360px 10px;
+}
+
+/* Manifesto Hero Entropy-Compression Chalk Diagram */
+.pl-bp-manifesto-diagram {
+  display: grid;
+  grid-template-columns: minmax(168px, 0.92fr) 74px minmax(0, 1.15fr);
+  align-items: center;
+  gap: 0.25rem;
+}
+
+@media (max-width: 575.98px) {
+  .pl-bp-manifesto-diagram {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 0.75rem;
+  }
+}
+
+.pl-bp-compress-arrows {
+  width: 80px;
+  height: 210px;
+}
+
+.pl-chalk-compress-badge {
+  position: absolute;
+  top: 66px;
+  left: 50%;
+  transform: translateX(-62%) rotate(-4deg);
+  font-family: var(--pl-bp-font-chalk);
+  font-size: 0.95rem;
+  font-weight: 700;
+  color: #ffffff;
+  text-shadow: 0 0 3px rgba(6, 40, 75, 0.95);
+  pointer-events: none;
+}
+
 /* Section 2 Horizontal 1-to-3 Flow Matrix */
 .pl-bp-hflow {
   display: grid;
@@ -609,18 +679,39 @@ html[data-pl-skin='blueprint'] .pl-site-navlink.active {
 }
 
 /* Blueprint Buttons — Hand-Drawn Chalk Double-Hatched Primary & Single-Chalk Secondary */
-html[data-pl-skin='blueprint'] .btn {
+html[data-pl-skin='blueprint'] .btn:not(.pl-site-brand):not(.pl-site-navlink):not(.pl-site-docnav-btn) {
   border-radius: 0 !important;
-  font-family: var(--pl-bp-font-display);
-  text-transform: uppercase;
-  letter-spacing: 0.12em;
-  font-size: 0.82rem;
+  font-family: var(--pl-bp-font-chalk);
+  letter-spacing: 0.04em;
+  font-size: 0.86rem;
   font-weight: 600;
+  line-height: 1.35;
+  text-shadow: 0 0 1.6px rgba(244, 248, 252, 0.28);
+}
+
+html[data-pl-skin='blueprint'] .btn-primary,
+html[data-pl-skin='blueprint'] .btn-outline-primary,
+html[data-pl-skin='blueprint'] .btn-outline-secondary,
+html[data-pl-skin='blueprint'] .btn-outline-light {
+  padding: 0.72rem 1.45rem;
+}
+
+html[data-pl-skin='blueprint'] .btn-sm.btn-primary,
+html[data-pl-skin='blueprint'] .btn-sm.btn-outline-primary,
+html[data-pl-skin='blueprint'] .btn-sm.btn-outline-secondary,
+html[data-pl-skin='blueprint'] .btn-sm.btn-outline-light {
+  padding: 0.48rem 1.05rem;
+  font-size: 0.8rem;
+}
+
+html[data-pl-skin='blueprint'] .pl-site-header .btn-sm.btn-outline-secondary {
+  padding: 0.42rem 0.92rem;
+  font-size: 0.78rem;
 }
 
 .pl-bp-cta-btn {
-  padding: 0.72rem 1.02rem !important;
-  font-size: 0.82rem !important;
+  padding: 0.88rem 1.55rem !important;
+  font-size: 0.88rem !important;
   white-space: nowrap;
 }
 
@@ -631,7 +722,6 @@ html[data-pl-skin='blueprint'] .btn-primary {
   border: 1px solid transparent !important;
   color: #ffffff !important;
   box-shadow: none !important;
-  padding-inline: 1.25rem;
 }
 
 html[data-pl-skin='blueprint'] .btn-primary::before {
@@ -700,6 +790,7 @@ html[data-pl-skin='blueprint'] .pl-jq-glow-card {
 html[data-pl-skin='blueprint'] .card-header {
   background: rgba(238, 244, 250, 0.06) !important;
   border-bottom: none !important;
+  padding-bottom: 0.85rem !important;
   background-image: var(--pl-chalk-line-h) !important;
   background-repeat: repeat-x !important;
   background-position: left bottom !important;
@@ -708,10 +799,18 @@ html[data-pl-skin='blueprint'] .card-header {
 }
 
 html[data-pl-skin='blueprint'] .pl-jq-code-box,
-html[data-pl-skin='blueprint'] .pl-site-codewrap,
+html[data-pl-skin='blueprint'] .pl-site-codewrap {
+  background: rgba(5, 34, 66, 0.56) !important;
+  border: 10px solid transparent !important;
+  border-image: var(--pl-chalk-border-single) 10 / 10px / 2px round !important;
+  border-radius: 0 !important;
+  box-shadow: none !important;
+}
+
 html[data-pl-skin='blueprint'] .pl-site-tablewrap {
-  background: rgba(4, 24, 48, 0.78) !important;
-  border: 1px solid rgba(238, 244, 250, 0.48) !important;
+  background: rgba(5, 36, 68, 0.34) !important;
+  border: 10px solid transparent !important;
+  border-image: var(--pl-chalk-border-single) 10 / 10px / 2px round !important;
   border-radius: 0 !important;
   box-shadow: none !important;
 }
@@ -720,9 +819,19 @@ html[data-pl-skin='blueprint'] .pl-site-codebar {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  padding: 0.42rem 0.9rem;
-  background: rgba(238, 244, 250, 0.07) !important;
-  border-bottom: 1px solid rgba(238, 244, 250, 0.38) !important;
+  padding: 0.58rem 1rem 0.95rem;
+  background: rgba(238, 245, 252, 0.06) !important;
+  border-bottom: none !important;
+  background-image: var(--pl-chalk-line-h) !important;
+  background-repeat: repeat-x !important;
+  background-position: left bottom !important;
+  background-size: 360px 8px !important;
+}
+
+html[data-pl-skin='blueprint'] .pl-site-copy-btn {
+  padding: 0.28rem 0.82rem !important;
+  margin-bottom: 0.2rem;
+  font-size: 0.78rem !important;
 }
 
 html[data-pl-skin='blueprint'] .pl-site-codelang {
@@ -780,22 +889,77 @@ html[data-pl-skin='blueprint'] .form-control,
 html[data-pl-skin='blueprint'] .form-select,
 html[data-pl-skin='blueprint'] textarea.form-control.pl-pg-editor {
   background-color: #041e3a !important;
-  border: 1px solid rgba(238, 244, 250, 0.55) !important;
+  border: 1px solid rgba(238, 244, 250, 0.58) !important;
   border-radius: 0 !important;
   color: #f2f6fa !important;
 }
 
-html[data-pl-skin='blueprint'] .table-light,
-html[data-pl-skin='blueprint'] .table > thead,
-html[data-pl-skin='blueprint'] .table > thead > tr > th {
-  background-color: #052242 !important;
-  color: #f2f6fa !important;
-  border-bottom: 1px solid rgba(238, 244, 250, 0.52) !important;
+html[data-pl-skin='blueprint'] .form-select {
+  background-image: url("data:image/svg+xml,%3csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3e%3cpath fill='none' stroke='%23f2f6fa' stroke-linecap='round' stroke-linejoin='round' stroke-width='2' d='m2 5 6 6 6-6'/%3e%3c/svg%3e") !important;
+  background-repeat: no-repeat !important;
+  background-position: right 0.75rem center !important;
+  background-size: 16px 12px !important;
+  padding-right: 2.25rem !important;
 }
 
+/* Architectural Chalk Blueprint Specification Schedule Tables */
 html[data-pl-skin='blueprint'] .table {
-  --bs-table-color: #f2f6fa;
-  --bs-table-border-color: rgba(238, 244, 250, 0.24);
+  --bs-table-bg: transparent !important;
+  --bs-table-accent-bg: transparent !important;
+  --bs-table-hover-bg: rgba(238, 245, 252, 0.055) !important;
+  --bs-table-color: #e4eff9 !important;
+  --bs-table-border-color: transparent !important;
+  background-color: transparent !important;
+  margin-bottom: 0;
+}
+
+html[data-pl-skin='blueprint'] .table-light,
+html[data-pl-skin='blueprint'] .table > thead {
+  --bs-table-bg: #062b52 !important;
+  background-color: #062b52 !important;
+}
+
+html[data-pl-skin='blueprint'] .table > thead > tr > th {
+  background-color: #062b52 !important;
+  color: #f4f8fc !important;
+  font-family: var(--pl-bp-font-chalk) !important;
+  font-size: 0.84rem !important;
+  font-weight: 700 !important;
+  letter-spacing: 0.06em !important;
+  text-transform: uppercase;
+  padding: 0.92rem 1.15rem !important;
+  border-bottom: none !important;
+  background-image: var(--pl-chalk-line-h) !important;
+  background-repeat: repeat-x !important;
+  background-position: left bottom !important;
+  background-size: 360px 8px !important;
+  text-shadow: 0 0 1.5px rgba(244, 248, 252, 0.25);
+}
+
+html[data-pl-skin='blueprint'] .table > tbody > tr > td {
+  background-color: transparent !important;
+  color: #dce9f5 !important;
+  padding: 0.95rem 1.15rem !important;
+  line-height: 1.62;
+  font-size: 0.94rem;
+  border-bottom: none !important;
+  vertical-align: top;
+}
+
+html[data-pl-skin='blueprint'] .table > tbody > tr:not(:last-child) > td {
+  background-image: var(--pl-chalk-line-h) !important;
+  background-repeat: repeat-x !important;
+  background-position: left bottom !important;
+  background-size: 360px 6px !important;
+}
+
+html[data-pl-skin='blueprint'] .table > thead > tr > th:not(:last-child),
+html[data-pl-skin='blueprint'] .table > tbody > tr > td:not(:last-child) {
+  border-right: 1px dashed rgba(238, 245, 252, 0.22) !important;
+}
+
+html[data-pl-skin='blueprint'] .table > tbody > tr:hover > td {
+  background-color: rgba(238, 245, 252, 0.045) !important;
 }
 
 html[data-pl-skin='blueprint'] .alert-info {
@@ -872,27 +1036,47 @@ html[data-pl-skin='blueprint'] .pl-site-muted-link:hover {
 }
 
 html[data-pl-skin='blueprint'] .pl-site-blockquote {
-  border-left: 3px solid #eef4fa;
-  padding: 0.65rem 1.1rem;
-  background: rgba(4, 25, 50, 0.56);
-  color: #f2f6fa;
+  border-left: 3px dashed rgba(238, 245, 252, 0.72);
+  padding: 0.75rem 1.2rem;
+  background: rgba(5, 36, 68, 0.42);
+  color: #e8f1fa;
 }
 
 html[data-pl-skin='blueprint'] .pl-site-callout-important {
-  background-color: #052242 !important;
-  border: 1px solid #eef4fa !important;
+  background-color: #062b52 !important;
+  border: 10px solid transparent !important;
+  border-image: var(--pl-chalk-border-single) 10 / 10px / 2px round !important;
   border-radius: 0 !important;
   color: #f2f6fa !important;
 }
 
 html[data-pl-skin='blueprint'] .pl-site-inline-code {
-  padding: 0.1rem 0.38rem;
-  border-radius: 0;
-  background: rgba(4, 24, 48, 0.82);
-  border: 1px solid rgba(238, 244, 250, 0.42);
-  color: #f2f6fa;
-  font-size: 0.86em;
+  padding: 0.08rem 0.34rem;
+  border-radius: 2px;
+  background: rgba(186, 230, 253, 0.11);
+  border: none;
+  color: #e0f2fe;
+  font-size: 0.87em;
   font-family: var(--pl-bp-font-mono);
+}
+
+html[data-pl-skin='blueprint'] h1 .pl-site-inline-code,
+html[data-pl-skin='blueprint'] h2 .pl-site-inline-code,
+html[data-pl-skin='blueprint'] h3 .pl-site-inline-code,
+html[data-pl-skin='blueprint'] h4 .pl-site-inline-code {
+  background: transparent;
+  border: none;
+  padding: 0;
+  color: #bae6fd;
+  font-size: 0.92em;
+}
+
+html[data-pl-skin='blueprint'] .table td strong > .pl-site-inline-code {
+  background: rgba(238, 245, 252, 0.13);
+  color: #ffffff;
+  font-weight: 700;
+  padding: 0.16rem 0.48rem;
+  border-bottom: 1.5px dashed rgba(238, 245, 252, 0.55);
 }
 
 html[data-pl-skin='blueprint'] .pl-site-pre {
@@ -951,9 +1135,10 @@ html[data-pl-skin='blueprint'] .pl-site-yaml-dialog {
 }
 
 html[data-pl-skin='blueprint'] .pl-act-inline {
-  margin-top: 2rem;
+  margin-top: 0.5rem;
   padding: 1.5rem;
-  border: 1px solid rgba(238, 244, 250, 0.55);
+  border: 10px solid transparent;
+  border-image: var(--pl-chalk-border-single) 10 / 10px / 2px round;
   background: rgba(4, 26, 52, 0.55);
 }
 

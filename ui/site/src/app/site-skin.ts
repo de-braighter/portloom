@@ -71,7 +71,7 @@ function buildChalkHorizontalLineUri(): string {
   const p1 = 'M 0 5 C 60 3.7, 120 6.2, 180 4.6 C 240 3.6, 300 6.1, 360 5';
   const p2 = 'M 0 5.3 C 70 6.1, 135 3.9, 195 5.4 C 255 6.0, 310 4.1, 360 5.3';
   const svg =
-    `<svg xmlns="http://www.w3.org/2000/svg" width="360" height="10" viewBox="0 0 360 10" fill="none">` +
+    `<svg xmlns="http://www.w3.org/2000/svg" width="360" height="10" viewBox="0 0 360 10" preserveAspectRatio="none" fill="none">` +
     `<g stroke-linecap="round">` +
     `<path d="${p1}" stroke="rgba(238,245,252,0.16)" stroke-width="4.0"/>` +
     `<path d="${p1}" stroke="rgba(240,246,252,0.50)" stroke-width="1.5"/>` +
@@ -88,7 +88,7 @@ function buildChalkVerticalLineUri(): string {
   const p1 = 'M 5 0 C 3.8 45, 6.2 90, 4.5 135 C 3.9 158, 5.8 170, 5 180';
   const p2 = 'M 5.3 0 C 6.1 50, 4.0 95, 5.5 140 C 5.9 162, 4.3 172, 5.3 180';
   const svg =
-    `<svg xmlns="http://www.w3.org/2000/svg" width="10" height="180" viewBox="0 0 10 180" fill="none">` +
+    `<svg xmlns="http://www.w3.org/2000/svg" width="10" height="180" viewBox="0 0 10 180" preserveAspectRatio="none" fill="none">` +
     `<g stroke-linecap="round">` +
     `<path d="${p1}" stroke="rgba(238,245,252,0.16)" stroke-width="4.0"/>` +
     `<path d="${p1}" stroke="rgba(240,246,252,0.48)" stroke-width="1.45"/>` +
