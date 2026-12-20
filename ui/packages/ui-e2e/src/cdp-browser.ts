@@ -81,6 +81,9 @@ export class CdpBrowserSession {
     this.userDataDir = mkdtempSync(join(tmpdir(), 'portloom-ui-e2e-'));
     const args = [
       ...(headless ? ['--headless=new'] : []),
+      ...(process.platform === 'linux' && process.env.CI
+        ? ['--no-sandbox', '--disable-setuid-sandbox', '--disable-dev-shm-usage']
+        : []),
       '--disable-gpu',
       '--no-first-run',
       '--no-default-browser-check',

@@ -74,6 +74,9 @@ export class RelayCdpBrowser {
     this.userDataDir = mkdtempSync(join(tmpdir(), 'portloom-relay-cdp-'));
     const args = [
       ...(headless ? ['--headless=new'] : []),
+      ...(process.platform === 'linux' && process.env.CI
+        ? ['--no-sandbox', '--disable-setuid-sandbox', '--disable-dev-shm-usage']
+        : []),
       '--disable-gpu',
       '--no-first-run',
       '--no-default-browser-check',
