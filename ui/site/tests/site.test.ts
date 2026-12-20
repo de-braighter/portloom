@@ -238,6 +238,7 @@ describe('@portloom/site contracts, artifacts, playground logic & headless Chrom
       'docsPrimitives',
       'docsStacks',
       'docsReference',
+      'contact',
     ]);
 
     const ajv = createAjv();
@@ -319,7 +320,7 @@ describe('@portloom/site contracts, artifacts, playground logic & headless Chrom
       const { server, baseUrl } = await startStaticSpaServer(DIST_DIR);
       const browser = await CdpBrowserSession.launch(true);
       const declaredKeys = Object.keys(SITE_MESSAGES);
-      const routes = ['/', '/playground', '/manifesto', '/docs/quickstart', '/docs/primitives', '/docs/stacks', '/docs/reference'];
+      const routes = ['/', '/playground', '/manifesto', '/docs/quickstart', '/docs/primitives', '/docs/stacks', '/docs/reference', '/contact'];
       const viewports = [
         { name: 'desktop', width: 1280, height: 800 },
         { name: 'mobile', width: 390, height: 844 },
@@ -341,6 +342,23 @@ describe('@portloom/site contracts, artifacts, playground logic & headless Chrom
         await browser.setViewport(1280, 800);
         await browser.goto(`${baseUrl}/`);
 
+        // Feedback form belongs exclusively on /contact (not on /docs/quickstart)
+        await browser.goto(`${baseUrl}/docs/quickstart`);
+        expect(
+          await browser.evaluate<boolean>(`Boolean(document.querySelector('#field-topic'))`),
+        ).toBe(false);
+        await browser.goto(`${baseUrl}/contact`);
+        expect(
+          await browser.evaluate<boolean>(`Boolean(document.querySelector('#field-email') && document.querySelector('#field-topic') && document.querySelector('#field-message'))`),
+        ).toBe(true);
+        await browser.goto(`${baseUrl}/`);
+
+        // Showroom / must not have its own menu entry in primary nav (navigable via Brand)
+        const homeMenuEntryExists = await browser.evaluate<boolean>(
+          `Boolean(document.querySelector('header nav[aria-label="Primary navigation"] button[data-pl-nav="/"]'))`,
+        );
+        expect(homeMenuEntryExists).toBe(false);
+
         // Showroom / must not inline the playground anymore
         const playgroundOnHome = await browser.evaluate<boolean>(
           `Boolean(document.querySelector('[data-pl-custom="live-yaml-playground"]'))`,
@@ -354,6 +372,14 @@ describe('@portloom/site contracts, artifacts, playground logic & headless Chrom
         await new Promise((r) => setTimeout(r, 250));
         const playgroundPath = await browser.evaluate<string>(`window.location.pathname`);
         expect(playgroundPath).toBe('/playground');
+
+        // Verify clicking the Brand button navigates back to / and then return to /playground
+        await browser.evaluate(`(() => {
+          document.querySelector('header button.pl-site-brand[data-pl-nav="/"]')?.click();
+        })()`);
+        await new Promise((r) => setTimeout(r, 200));
+        expect(await browser.evaluate<string>(`window.location.pathname`)).toBe('/');
+        await browser.goto(`${baseUrl}/playground`);
 
         const initialBadge = await browser.evaluate<string>(
           `document.querySelector('[data-pl-validation-badge]')?.textContent?.trim() || ''`,

@@ -8,12 +8,19 @@ import {
 import { PLAYGROUND_PRESETS, type PlaygroundPreset } from './playground-presets.js';
 import { PlaygroundPreviewComponent } from './playground-preview.component.js';
 import { activeSkinSignal } from '../site-skin.js';
+import { PlChalkBoxComponent, PlChalkFrameComponent } from './chalk-box.component.js';
+import { chalkArrowheadPath, chalkLinePath } from './chalk-svg.js';
 import {
   extractPortloomTopology,
   synthesizeE2eMatrix,
   type ExtractedTopology,
   type SynthesizedE2eCheck,
 } from './topology-analyzer.js';
+
+const PLAYGROUND_FLOW_ARROW = [
+  chalkLinePath(2, 22, 34, 22, 2609, 1.2, 1.1),
+  chalkArrowheadPath(36, 22, 1, 0, 2621, 8.2),
+].join(' ');
 
 interface ValidationSnapshot {
   valid: boolean;
@@ -52,43 +59,119 @@ function runValidation(uiYaml: string, openApiYaml: string): ValidationSnapshot 
 @Component({
   selector: 'pl-live-yaml-playground',
   standalone: true,
-  imports: [PlaygroundPreviewComponent],
+  imports: [PlaygroundPreviewComponent, PlChalkBoxComponent, PlChalkFrameComponent],
   template: `
     <section
       id="live-playground"
-      class="d-flex flex-column gap-3"
+      class="d-flex flex-column gap-4"
       data-pl-custom="live-yaml-playground"
       aria-label="Interactive Live YAML Playground"
     >
-      <div class="pt-1">
-        <div class="d-flex flex-wrap align-items-end justify-content-between gap-3">
-          <div>
-            @if (isBlueprint()) {
-              <div class="pl-bp-doc-kicker mb-2">Interactive Zero-Backend Sandbox</div>
-            } @else {
-              <span class="pl-jq-chip pl-jq-chip-cyan mb-2">Interactive Zero-Backend Sandbox</span>
-            }
-            <h1 class="pl-bp-h2 mb-1">Live YAML Playground.</h1>
-            <p class="mb-0 pl-ink-secondary">
-              Edit <code class="pl-site-inline-code">ui.portloom.yaml</code> or <code class="pl-site-inline-code">openapi.yaml</code> on the left — watch live validation, the rendered Portloom app, FSM topology, and synthesized E2E matrix update on the right.
-            </p>
+      @if (isBlueprint()) {
+        <div class="d-flex flex-column gap-5 mb-2">
+          <div class="row g-4 g-xl-5 align-items-center pt-lg-2">
+            <div class="col-12 col-lg-5">
+              <div class="pl-bp-doc-kicker mb-2">05 · INTERACTIVE ZERO-BACKEND SANDBOX</div>
+              <h1 class="pl-bp-headline mb-3">Live YAML Playground.</h1>
+              <p class="pl-bp-lead mb-4">
+                Edit <code class="pl-site-inline-code">ui.portloom.yaml</code> or <code class="pl-site-inline-code">openapi.yaml</code> live in the browser — watch Draft 2020-12 diagnostics, the rendered Portloom app, FSM topology, and synthesized E2E matrix update in real time.
+              </p>
+              <div class="d-flex flex-wrap gap-2" role="group" aria-label="Playground presets">
+                @for (p of presets; track p.id) {
+                  <button
+                    type="button"
+                    class="btn btn-sm"
+                    [class.btn-primary]="activePresetId() === p.id"
+                    [class.btn-outline-secondary]="activePresetId() !== p.id"
+                    [attr.data-pl-preset]="p.id"
+                    (click)="selectPreset(p.id)"
+                  >
+                    {{ p.label }}
+                  </button>
+                }
+              </div>
+            </div>
+
+            <div class="col-12 col-lg-7">
+              <pl-chalk-frame [seed]="2633">
+                <div class="p-4 pl-chalk-canvas">
+                  <div class="pl-bp-stacks-diagram">
+                    <pl-chalk-box variant="single" [seed]="2647" class="h-100">
+                      <div class="p-2 px-3 text-center">
+                        <div class="pb-1 mb-1 pl-chalk-head" data-pl-chalk-divider>1. Edit YAML</div>
+                        <div class="pl-chalk-sub">ui.portloom.yaml + openapi.yaml</div>
+                      </div>
+                    </pl-chalk-box>
+
+                    <svg viewBox="0 0 40 44" class="d-none d-sm-block mx-auto" width="40" height="44" fill="none" aria-hidden="true">
+                      <path [attr.d]="pgArrowPath" stroke="rgba(250,253,255,0.9)" stroke-width="1.5" stroke-linecap="round" stroke-dasharray="5 1.5 8 1.8" />
+                    </svg>
+
+                    <pl-chalk-box variant="hatched" [seed]="2663" class="h-100">
+                      <div class="p-2 px-3 text-center">
+                        <div class="pb-1 mb-1 pl-chalk-head" data-pl-chalk-divider>2. Validate</div>
+                        <div class="pl-chalk-sub">Draft 2020-12 + Desugar AST</div>
+                      </div>
+                    </pl-chalk-box>
+
+                    <svg viewBox="0 0 40 44" class="d-none d-sm-block mx-auto" width="40" height="44" fill="none" aria-hidden="true">
+                      <path [attr.d]="pgArrowPath" stroke="rgba(250,253,255,0.9)" stroke-width="1.5" stroke-linecap="round" stroke-dasharray="5 1.5 8 1.8" />
+                    </svg>
+
+                    <pl-chalk-box variant="hatched" [seed]="2683" class="h-100">
+                      <div class="p-2 px-3 text-center">
+                        <div class="pb-1 mb-1 pl-chalk-head" data-pl-chalk-divider>3. Live Twin</div>
+                        <div class="pl-chalk-sub">Browser App + FSM + E2E Matrix</div>
+                      </div>
+                    </pl-chalk-box>
+                  </div>
+                </div>
+              </pl-chalk-frame>
+            </div>
           </div>
-          <div class="d-flex flex-wrap gap-2" role="group" aria-label="Playground presets">
-            @for (p of presets; track p.id) {
-              <button
-                type="button"
-                class="btn btn-sm"
-                [class.btn-primary]="activePresetId() === p.id"
-                [class.btn-outline-secondary]="activePresetId() !== p.id"
-                [attr.data-pl-preset]="p.id"
-                (click)="selectPreset(p.id)"
-              >
-                {{ p.label }}
-              </button>
-            }
+
+          <div class="pl-bp-metric-band" role="region" aria-label="Playground metrics">
+            <div class="pl-bp-metric-cell">
+              <span class="pl-bp-metric-num">3</span>
+              <span class="pl-bp-metric-label">LIVE CONTRACT PRESETS</span>
+            </div>
+            <div class="pl-bp-metric-cell">
+              <span class="pl-bp-metric-num">0</span>
+              <span class="pl-bp-metric-label">BACKEND REQUIRED</span>
+            </div>
+            <div class="pl-bp-metric-cell">
+              <span class="pl-bp-metric-num">LIVE</span>
+              <span class="pl-bp-metric-label">APP + FSM + E2E MATRIX</span>
+            </div>
           </div>
         </div>
-      </div>
+      } @else {
+        <div class="pt-1">
+          <div class="d-flex flex-wrap align-items-end justify-content-between gap-3">
+            <div>
+              <span class="pl-jq-chip pl-jq-chip-cyan mb-2">Interactive Zero-Backend Sandbox</span>
+              <h1 class="pl-bp-h2 mb-1">Live YAML Playground.</h1>
+              <p class="mb-0 pl-ink-secondary">
+                Edit <code class="pl-site-inline-code">ui.portloom.yaml</code> or <code class="pl-site-inline-code">openapi.yaml</code> on the left — watch live validation, the rendered Portloom app, FSM topology, and synthesized E2E matrix update on the right.
+              </p>
+            </div>
+            <div class="d-flex flex-wrap gap-2" role="group" aria-label="Playground presets">
+              @for (p of presets; track p.id) {
+                <button
+                  type="button"
+                  class="btn btn-sm"
+                  [class.btn-primary]="activePresetId() === p.id"
+                  [class.btn-outline-secondary]="activePresetId() !== p.id"
+                  [attr.data-pl-preset]="p.id"
+                  (click)="selectPreset(p.id)"
+                >
+                  {{ p.label }}
+                </button>
+              }
+            </div>
+          </div>
+        </div>
+      }
 
       @if (activePreset().hint; as hint) {
         <div class="alert alert-info py-2 px-3 mb-0 small d-flex flex-wrap align-items-center justify-content-between gap-2" role="note">
@@ -427,7 +510,7 @@ function runValidation(uiYaml: string, openApiYaml: string): ValidationSnapshot 
                             </span>
                           </td>
                           <td class="font-monospace pl-jq-node-id text-nowrap">{{ chk.target }}</td>
-                          <td style="color: #cbd5e1">{{ chk.assertion }}</td>
+                          <td class="pl-ink-secondary">{{ chk.assertion }}</td>
                         </tr>
                       }
                     </tbody>
@@ -444,6 +527,7 @@ function runValidation(uiYaml: string, openApiYaml: string): ValidationSnapshot 
 export class LiveYamlPlaygroundComponent implements OnDestroy {
   protected readonly presets = PLAYGROUND_PRESETS;
   protected readonly isBlueprint = computed(() => activeSkinSignal() === 'blueprint');
+  protected readonly pgArrowPath = PLAYGROUND_FLOW_ARROW;
   protected readonly activePresetId = signal<PlaygroundPreset['id']>('composer-studio');
   protected readonly editorTab = signal<'ui' | 'openapi'>('ui');
   protected readonly outputTab = signal<'preview' | 'topology' | 'e2e'>('preview');

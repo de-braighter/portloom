@@ -28,42 +28,31 @@ function slugifyHeading(text: string): string {
 }
 
 function formatInline(raw: string): string {
-  const parts: string[] = [];
-  let cursor = 0;
-  const codePattern = /`([^`]+)`/g;
-  let match: RegExpExecArray | null;
+  const codeTokens: string[] = [];
+  const withPlaceholders = raw.replace(/`([^`]+)`/g, (_m, code: string) => {
+    const idx = codeTokens.length;
+    codeTokens.push(`<code class="pl-site-inline-code">${escapeHtml(code)}</code>`);
+    return `\u0000CODE${idx}\u0000`;
+  });
 
-  const formatPlain = (segment: string): string => {
-    let out = escapeHtml(segment);
-    out = out.replace(/\[([^\]]+)\]\(([^)]+)\)/g, (_m, label: string, url: string) => {
-      const decodedUrl = url.replace(/&amp;/g, '&');
-      if (!isSafeHref(decodedUrl)) {
-        return label;
-      }
-      const external = decodedUrl.startsWith('http');
-      const attrs = external
-        ? ' target="_blank" rel="noopener noreferrer"'
-        : decodedUrl.startsWith('/')
-          ? ` data-pl-doc-link="${escapeHtml(decodedUrl)}"`
-          : '';
-      return `<a href="${escapeHtml(decodedUrl)}"${attrs}>${label}</a>`;
-    });
-    out = out.replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>');
-    out = out.replace(/(^|[^*])\*([^*]+)\*/g, '$1<em>$2</em>');
-    return out;
-  };
-
-  while ((match = codePattern.exec(raw)) !== null) {
-    if (match.index > cursor) {
-      parts.push(formatPlain(raw.slice(cursor, match.index)));
+  let out = escapeHtml(withPlaceholders);
+  out = out.replace(/\[([^\]]+)\]\(([^)]+)\)/g, (_m, label: string, url: string) => {
+    const decodedUrl = url.replace(/&amp;/g, '&');
+    if (!isSafeHref(decodedUrl)) {
+      return label;
     }
-    parts.push(`<code class="pl-site-inline-code">${escapeHtml(match[1] ?? '')}</code>`);
-    cursor = match.index + match[0].length;
-  }
-  if (cursor < raw.length) {
-    parts.push(formatPlain(raw.slice(cursor)));
-  }
-  return parts.join('');
+    const external = decodedUrl.startsWith('http');
+    const attrs = external
+      ? ' target="_blank" rel="noopener noreferrer"'
+      : decodedUrl.startsWith('/')
+        ? ` data-pl-doc-link="${escapeHtml(decodedUrl)}"`
+        : '';
+    return `<a href="${escapeHtml(decodedUrl)}"${attrs}>${label}</a>`;
+  });
+  out = out.replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>');
+  out = out.replace(/(^|[^*])\*([^*]+)\*/g, '$1<em>$2</em>');
+  out = out.replace(/\u0000CODE(\d+)\u0000/g, (_m, idxStr: string) => codeTokens[Number(idxStr)] ?? '');
+  return out;
 }
 
 function splitTableRow(line: string): string[] {
@@ -149,7 +138,7 @@ export function renderRichMarkdown(markdown: string | undefined): string {
         `<div class="pl-site-codewrap my-3">` +
           `<div class="pl-site-codebar">` +
             `<span class="pl-site-codelang">${escapeHtml(lang)}</span>` +
-            `<button type="button" class="btn btn-sm btn-outline-secondary py-0 px-2 pl-site-copy-btn" data-copy-target="${blockId}" aria-label="Copy ${escapeHtml(lang)} code snippet">Copy</button>` +
+            `<button type="button" class="btn btn-sm btn-outline-secondary pl-site-copy-btn" data-copy-target="${blockId}" aria-label="Copy ${escapeHtml(lang)} code snippet">Copy</button>` +
           `</div>` +
           `<pre class="pl-site-pre mb-0"><code id="${blockId}" class="language-${escapeHtml(lang)}">${escapedCode}</code></pre>` +
         `</div>`,

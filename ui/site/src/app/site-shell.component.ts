@@ -22,13 +22,13 @@ interface NavEntry {
 }
 
 const SITE_NAV: NavEntry[] = [
-  { label: 'Showroom', to: '/' },
   { label: 'Manifesto', to: '/manifesto' },
   { label: 'Quickstart', to: '/docs/quickstart' },
   { label: 'Primitives', to: '/docs/primitives' },
   { label: 'Stacks', to: '/docs/stacks' },
   { label: 'Reference', to: '/docs/reference' },
   { label: 'Playground', to: '/playground' },
+  { label: 'Contact', to: '/contact' },
 ];
 
 const DOC_NAV: NavEntry[] = [
@@ -68,6 +68,7 @@ const DOC_NAV: NavEntry[] = [
             type="button"
             class="btn btn-link text-decoration-none p-0 d-flex align-items-center gap-3 pl-site-brand"
             data-pl-nav="/"
+            [attr.aria-current]="isActive('/') ? 'page' : null"
             (click)="go('/')"
             aria-label="Portloom home"
           >
@@ -172,63 +173,77 @@ const DOC_NAV: NavEntry[] = [
           </div>
         </main>
       } @else if (shellSig() === 'custom.site-docs') {
-        <div class="pl-site-container py-4 py-lg-5 flex-grow-1">
-          <div class="pl-site-docs-layout">
-            <aside aria-label="Documentation sections">
-              <div class="card p-3 pl-site-docs-aside">
-                <div class="small text-uppercase fw-semibold mb-2 px-2 pl-ink-muted" style="letter-spacing: 0.1em">
-                  Documentation
+        @if (isBlueprint()) {
+          <main
+            class="flex-grow-1"
+            [attr.data-pl-page]="pageKeySig() || null"
+            [attr.data-pl-state]="pageStateSig() || null"
+          >
+            <div class="pl-site-container py-4 py-lg-5 d-flex flex-column gap-4">
+              @if (mainTemplateSig(); as mt) {
+                <ng-container [ngTemplateOutlet]="mt" />
+              }
+            </div>
+          </main>
+        } @else {
+          <div class="pl-site-container py-4 py-lg-5 flex-grow-1">
+            <div class="pl-site-docs-layout">
+              <aside aria-label="Documentation sections">
+                <div class="card p-3 pl-site-docs-aside">
+                  <div class="small text-uppercase fw-semibold mb-2 px-2 pl-ink-muted" style="letter-spacing: 0.1em">
+                    Documentation
+                  </div>
+                  <nav class="d-flex flex-column gap-1" aria-label="Docs navigation">
+                    @for (doc of docItems; track doc.to) {
+                      <button
+                        type="button"
+                        class="btn btn-sm text-start pl-site-docnav-btn"
+                        [class.active]="isActive(doc.to)"
+                        [attr.data-pl-nav]="doc.to"
+                        [attr.aria-current]="isActive(doc.to) ? 'page' : null"
+                        (click)="go(doc.to)"
+                      >
+                        {{ doc.label }}
+                      </button>
+                    }
+                  </nav>
+                  <hr class="pl-site-hr my-3" />
+                  <div class="px-2 d-flex flex-column gap-2">
+                    <a href="https://github.com/de-braighter/portloom" target="_blank" rel="noopener noreferrer" class="small pl-site-cyan-link">
+                      github.com/de-braighter/portloom ↗
+                    </a>
+                    <a href="/schemas/v1/x-portloom.schema.json" target="_blank" rel="noopener noreferrer" class="small pl-site-muted-link">
+                      x-portloom.schema.json ↗
+                    </a>
+                    <a href="/schemas/v1/ui-portloom.schema.json" target="_blank" rel="noopener noreferrer" class="small pl-site-muted-link">
+                      ui-portloom.schema.json ↗
+                    </a>
+                    <a href="/schemas/v1/e2e-portloom.schema.json" target="_blank" rel="noopener noreferrer" class="small pl-site-muted-link">
+                      e2e-portloom.schema.json ↗
+                    </a>
+                    <a href="/schemas/v1/ui-e2e-portloom.schema.json" target="_blank" rel="noopener noreferrer" class="small pl-site-muted-link">
+                      ui-e2e-portloom.schema.json ↗
+                    </a>
+                    <a href="/llms-full.txt" target="_blank" rel="noopener noreferrer" class="small pl-site-cyan-link">
+                      llms-full.txt (AI Handbook) ↗
+                    </a>
+                  </div>
                 </div>
-                <nav class="d-flex flex-column gap-1" aria-label="Docs navigation">
-                  @for (doc of docItems; track doc.to) {
-                    <button
-                      type="button"
-                      class="btn btn-sm text-start pl-site-docnav-btn"
-                      [class.active]="isActive(doc.to)"
-                      [attr.data-pl-nav]="doc.to"
-                      [attr.aria-current]="isActive(doc.to) ? 'page' : null"
-                      (click)="go(doc.to)"
-                    >
-                      {{ doc.label }}
-                    </button>
+              </aside>
+              <main
+                style="min-width: 0"
+                [attr.data-pl-page]="pageKeySig() || null"
+                [attr.data-pl-state]="pageStateSig() || null"
+              >
+                <div class="card p-4 p-lg-5 shadow-sm">
+                  @if (mainTemplateSig(); as mt) {
+                    <ng-container [ngTemplateOutlet]="mt" />
                   }
-                </nav>
-                <hr class="pl-site-hr my-3" />
-                <div class="px-2 d-flex flex-column gap-2">
-                  <a href="https://github.com/de-braighter/portloom" target="_blank" rel="noopener noreferrer" class="small pl-site-cyan-link">
-                    github.com/de-braighter/portloom ↗
-                  </a>
-                  <a href="/schemas/v1/x-portloom.schema.json" target="_blank" rel="noopener noreferrer" class="small pl-site-muted-link">
-                    x-portloom.schema.json ↗
-                  </a>
-                  <a href="/schemas/v1/ui-portloom.schema.json" target="_blank" rel="noopener noreferrer" class="small pl-site-muted-link">
-                    ui-portloom.schema.json ↗
-                  </a>
-                  <a href="/schemas/v1/e2e-portloom.schema.json" target="_blank" rel="noopener noreferrer" class="small pl-site-muted-link">
-                    e2e-portloom.schema.json ↗
-                  </a>
-                  <a href="/schemas/v1/ui-e2e-portloom.schema.json" target="_blank" rel="noopener noreferrer" class="small pl-site-muted-link">
-                    ui-e2e-portloom.schema.json ↗
-                  </a>
-                  <a href="/llms-full.txt" target="_blank" rel="noopener noreferrer" class="small pl-site-cyan-link">
-                    llms-full.txt (AI Handbook) ↗
-                  </a>
                 </div>
-              </div>
-            </aside>
-            <main
-              style="min-width: 0"
-              [attr.data-pl-page]="pageKeySig() || null"
-              [attr.data-pl-state]="pageStateSig() || null"
-            >
-              <div class="card p-4 p-lg-5 shadow-sm">
-                @if (mainTemplateSig(); as mt) {
-                  <ng-container [ngTemplateOutlet]="mt" />
-                }
-              </div>
-            </main>
+              </main>
+            </div>
           </div>
-        </div>
+        }
       } @else {
         <main
           class="flex-grow-1"
@@ -287,6 +302,14 @@ const DOC_NAV: NavEntry[] = [
           </div>
 
           <div class="d-flex flex-wrap align-items-center gap-3 small">
+            <button
+              type="button"
+              class="btn btn-link btn-sm p-0 pl-site-cyan-link"
+              data-pl-nav="/contact"
+              (click)="go('/contact')"
+            >
+              Contact Us
+            </button>
             <a href="https://github.com/de-braighter/portloom" target="_blank" rel="noopener noreferrer" class="pl-site-cyan-link">
               GitHub ↗
             </a>

@@ -419,6 +419,7 @@ Portloom is a language-neutral, driver-neutral, framework-neutral contract-first
 - [4+4+Witness Primitives](${CANONICAL_ORIGIN}/docs/primitives): Complete breakdown of Projection, AdapterBinding, Flow, Triggers, FieldHint, PageDefinition, Block, Reaction, supporting container keys, and macro desugaring.
 - [Polyglot Runtimes & Skinning](${CANONICAL_ORIGIN}/docs/stacks): The 5x7 Polyglot Cross-Matrix (35/35 PASS across Rust, Go, Python, Node.js, Java 21 x Angular 19, React 19, Vue 3, Native Win32 HWND, Terminal TUI, Headless MCP AI-Agent), Olympic Relay, WIDGET_KIT, and the semantic data-pl-* DOM contract.
 - [Normative Schema Reference](${CANONICAL_ORIGIN}/docs/reference): Auto-generated reference of all 4 Draft 2020-12 JSON schemas.
+- [Contact Us](${CANONICAL_ORIGIN}/contact): Open architecture community channels, GitHub issues, and dogfooded Portloom feedback form.
 
 ## Canonical JSON Schemas (Draft 2020-12)
 
