@@ -14,7 +14,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-java@v4
+      - uses: actions/setup-java@v5
         with:
           distribution: temurin
           java-version: "21"
@@ -123,7 +123,7 @@ jobs:
     needs: [java-backend, go-and-tui, rust-backend, python-backend, node-and-mcp]
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-java@v4
+      - uses: actions/setup-java@v5
         with:
           distribution: temurin
           java-version: "21"
@@ -171,7 +171,7 @@ jobs:
     needs: [java-backend, go-and-tui, rust-backend, python-backend, node-and-mcp, web-ui-and-showroom, win32-native]
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-java@v4
+      - uses: actions/setup-java@v5
         with:
           distribution: temurin
           java-version: "21"
@@ -196,7 +196,7 @@ jobs:
       - id: chrome
         uses: browser-actions/setup-chrome@v1
       - name: Build Java backend classes & populate local Maven dependencies
-        run: mvn -B -s .mvn/settings.xml test-compile dependency:go-offline
+        run: mvn -B -s .mvn/settings.xml package -DskipTests dependency:resolve
       - name: Build Go backend, TUI & Win32 binaries
         shell: bash
         run: |
@@ -214,8 +214,8 @@ jobs:
         shell: bash
         run: |
           python -m venv python/.venv
-          python/.venv/Scripts/pip install --upgrade pip
-          python/.venv/Scripts/pip install -e "./python[dev]"
+          python/.venv/Scripts/python.exe -m pip install --upgrade pip
+          python/.venv/Scripts/python.exe -m pip install -e "./python[dev]"
       - name: Build Node.js backend, MCP client & Web UI bundles
         shell: bash
         run: |
