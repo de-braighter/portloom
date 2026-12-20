@@ -12,6 +12,8 @@ test('local web host serves generated UI and rejects foreign origins and hosts',
       const page=await fetch(server.url);
       assert.equal(page.status,200);
       assert.match(await page.text(),/<div id="root"><\/div>/);
+      const malformed=await fetch(`${origin}/%zz`);
+      assert.equal(malformed.status,400,'malformed asset URL must be rejected');
       const contract=await fetch(`${origin}/openapi.json`);
       assert.equal(contract.status,200);
       assert.equal((await contract.json()).paths['/api/inspections'].post.operationId,'createInspection');

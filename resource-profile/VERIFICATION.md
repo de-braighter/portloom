@@ -20,3 +20,9 @@ The first product CI run at `c159ec8` passed all nine jobs, including the 35-com
 The new resource profile includes public relational scalar resources with UUID identities, optional state machines, timers and a generic React workspace. The reference host supports Node and Python. Native inline workspace actions remain unsupported. More specialised requirements use canonical contracts.
 
 The library reservation replication keeps the original independent API and browser criteria and conventional control. Its final measurements and evidence reside in the Bazaar's resource-profile spike. Product implementation and review effort are counted separately from maintained application source.
+
+## Second independent review
+
+Claude confirmed no blocking defect in the compiler or web host, subject to checking two additional sources. `test/serve.integration.mjs` launches the actual HTTP host and verifies foreign Host and Origin rejection. The CI job sets `PORTLOOM_TEST_PYTHON=1`, so the Python host test runs. The resource-profile schema requires `access` and restricts its value to `public`.
+
+The reviewer also found malformed percent encoding in static asset paths returned 500. A failing test reproduced that response, then passed with HTTP 400 after correction. The host remains local-only and has no request body limit. Deployment hardening lies outside the reference-host scope.

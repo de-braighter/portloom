@@ -73,7 +73,10 @@ async function forwardRequest(app, req, res, url) {
 }
 
 async function sendAsset(built, pathname, res) {
-  const asset = resolve(built,`.${decodeURIComponent(pathname)}`);
+  let decodedPath;
+  try { decodedPath = decodeURIComponent(pathname); }
+  catch { res.writeHead(400); res.end('Malformed path'); return; }
+  const asset = resolve(built,`.${decodedPath}`);
   const file = extname(asset) && asset.startsWith(built+sep) ? asset : join(built,'index.html');
   try {
     const data = await readFile(file);
