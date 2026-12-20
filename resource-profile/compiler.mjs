@@ -15,6 +15,7 @@ const operationBindingSchema = ajv.getSchema('https://portloom.de-braighter.clou
 const PAGE_SIZE = 20;
 const MAX_PAGE_SIZE = 100;
 const RESERVED_FIELDS = new Set(['id', 'version']);
+const SQL_KEYWORDS = new Set('select from where table order group key index create alter drop insert update delete values set join left right inner outer primary foreign references unique check constraint default null not and or as union distinct limit offset having by into schema user grant revoke view transaction commit rollback database returning case when then else end current_date current_timestamp'.split(' '));
 const RESERVED_FLOWS = new Set(['create', 'read', 'search', 'update', 'delete', 'upsert']);
 const uuid = {type: 'string', format: 'uuid'};
 const integer = {type: 'integer'};
@@ -44,6 +45,38 @@ function add(map, name, value, kind) {
 
 function pascal(name) {
   return name.replace(/(?:^|[-_])([a-zA-Z0-9])/g, (_, character) => character.toUpperCase());
+}
+
+function sqlColumn(name) {
+  return Array.from(name, (character, index) => /[A-Z]/.test(character)
+    ? `${index > 0 && name[index - 1] !== '_' ? '_' : ''}${character.toLowerCase()}` : character).join('');
+}
+
+function validateField(resourceName, name, field) {
+  const location = `${resourceName}.${name}`;
+  const stringField = field.type === 'string';
+  const numericField = field.type === 'number' || field.type === 'integer';
+  ensure(stringField || !['enum','minLength','maxLength'].some(key => Object.hasOwn(field,key)), `${location}: string constraints require a string field`);
+  ensure(numericField || !['minimum','maximum'].some(key => Object.hasOwn(field,key)), `${location}: numeric constraints require a numeric field`);
+  ensure(field.minimum === undefined || field.maximum === undefined || field.minimum <= field.maximum, `${location}: minimum exceeds maximum`);
+  ensure(field.minLength === undefined || field.maxLength === undefined || field.minLength <= field.maxLength, `${location}: minLength exceeds maxLength`);
+  if (field.type === 'integer') ensure([field.minimum,field.maximum].every(value => value === undefined || Number.isSafeInteger(value)), `${location}: integer bounds must be safe integers`);
+}
+
+function rejectColumnCollisions(resourceName, names) {
+  const columns = new Set(RESERVED_FIELDS);
+  for (const name of names) {
+    const column = sqlColumn(name);
+    ensure(!columns.has(column) && !RESERVED_FIELDS.has(name.toLowerCase()), `${resourceName}: reserved or duplicate SQL column ${name} (${column})`);
+    ensure(!SQL_KEYWORDS.has(column), `${resourceName}: SQL keyword cannot be a column: ${name}`);
+    columns.add(column);
+  }
+}
+
+function pathsOverlap(left, right) {
+  const a = left.split('/');
+  const b = right.split('/');
+  return a.length === b.length && a.every((part, index) => part === b[index] || /^\{[^}]+\}$/.test(part) || /^\{[^}]+\}$/.test(b[index]));
 }
 
 function ref(schema) {
@@ -134,9 +167,11 @@ function lifecycle(resourceName, resource) {
 
 function resourceFields(resourceName, resource, state) {
   const inputFields = structuredClone(resource.fields);
-  for (const name of Object.keys(inputFields)) {
+  for (const [name, field] of Object.entries(inputFields)) {
     ensure(!RESERVED_FIELDS.has(name) && name !== state?.field, `${resourceName}: reserved field ${name}`);
+    validateField(resourceName, name, field);
   }
+  rejectColumnCollisions(resourceName,[...Object.keys(inputFields),...(state ? [state.field] : [])]);
   const required = resource.required ?? Object.keys(inputFields);
   for (const name of required) ensure(Object.hasOwn(inputFields, name), `${resourceName}: unknown required field ${name}`);
   const records = {id: uuid, ...inputFields};
@@ -198,7 +233,7 @@ function addOperation(output, path, method, operation) {
   ensure(!output.operationIds.has(operation.operationId), `Duplicate operationId: ${operation.operationId}`);
   output.operationIds.add(operation.operationId);
   if (!Object.hasOwn(output.paths, path)) add(output.paths, path, {}, 'path');
-  add(output.paths[path], method, operation, `HTTP operation (${path})`);
+  add(output.paths[path], method, {...operation, security: []}, `HTTP operation (${path})`);
   validate(operationBindingSchema, operation['x-portloom'], `Generated ${method} ${path} extension`);
 }
 
@@ -280,7 +315,7 @@ function defineWorkspace(output, resourceName, resource, names, operations, fiel
   ensure(!output.workspacePaths.has(workspace.path), `Duplicate workspace path: ${workspace.path}`);
   output.workspacePaths.add(workspace.path);
   const macro = {
-    access: workspace.access, basePath: workspace.path, schema: names.record, liveRefresh: false,
+    access: resource.access, basePath: workspace.path, schema: names.record, liveRefresh: false,
     readOperationId: operations.read, searchOperationId: operations.search,
     ...(resource.create ? {createOperationId: operations.create, createVariant: 'inline', createLabelKey: `${resourceName}.action.${operations.create}`} : {}),
     columns, quickFilters,
@@ -302,6 +337,7 @@ function compileResource(output, resourceName, resource) {
   const fields = resourceFields(resourceName, resource, state);
   const table = resource.table ?? resource.path.split('/').at(-1).replaceAll('-', '_');
   ensure(/^[a-zA-Z][a-zA-Z0-9_]*$/.test(table), `${resourceName}: table requires an explicit portable SQL identifier`);
+  ensure(!SQL_KEYWORDS.has(table.toLowerCase()), `${resourceName}: SQL keyword cannot be a table: ${table}`);
   ensure(!output.tables.has(table.toLowerCase()), `Duplicate relational table: ${table}`);
   output.tables.add(table.toLowerCase());
   defineDtoSchemas(output, names, fields, resource);
@@ -319,6 +355,12 @@ export function compileResourceProfile(profile) {
     workspaces: {}, hints: {}, navigation: [], workspacePaths: new Set(),
   };
   for (const [name, resource] of Object.entries(profile.resources)) compileResource(output, name, resource);
+  for (const workspace of output.workspacePaths) {
+    ensure(workspace !== '/api' && !workspace.startsWith('/api/'), `Workspace ${workspace} overlaps the API namespace`);
+    for (const path of Object.keys(output.paths)) {
+      ensure(!pathsOverlap(workspace,path) && !pathsOverlap(`${workspace}/{id}`,path), `Workspace ${workspace} overlaps API path ${path}`);
+    }
+  }
   const extension = {version: '1.0', slices: output.slices, ...(output.timers.length ? {triggers: {timers: output.timers}} : {})};
   const openapi = {
     openapi: '3.1.0', info: {title: profile.title, version: '1.0.0'}, 'x-portloom': extension, paths: output.paths,

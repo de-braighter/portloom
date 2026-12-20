@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"regexp"
 	"strconv"
 	"strings"
 
@@ -159,11 +160,16 @@ func (s *Server) handleOperation(w http.ResponseWriter, r *http.Request, op spec
 		}
 	}
 
+	ifMatch, err := parseIfMatch(r.Header.Values("If-Match"))
+	if err != nil {
+		perrors.WriteProblem(w, err)
+		return
+	}
 	execCtx := core.ExecutionContext{
 		Actor:           actor,
 		CorrelationID:   r.Header.Get("X-Correlation-Id"),
 		Traceparent:     r.Header.Get("traceparent"),
-		IfMatch:         parseIfMatch(r.Header.Get("If-Match")),
+		IfMatch:         ifMatch,
 		SecurityEnabled: s.auth.Enabled(),
 	}
 
@@ -238,17 +244,13 @@ func (s *Server) writeFlowResponse(w http.ResponseWriter, op spec.PathOperation,
 
 func parseSearchRequest(doc *spec.Document, op spec.PathOperation, r *http.Request, body any) (core.SearchRequest, error) {
 	q := r.URL.Query()
-	page := 0
-	if raw := q.Get("page"); raw != "" {
-		if n, err := strconv.Atoi(raw); err == nil {
-			page = n
-		}
+	page, err := parsePagination(q["page"], "page", 0, 0)
+	if err != nil {
+		return core.SearchRequest{}, err
 	}
-	size := 20
-	if raw := q.Get("size"); raw != "" {
-		if n, err := strconv.Atoi(raw); err == nil {
-			size = n
-		}
+	size, err := parsePagination(q["size"], "size", 20, 1)
+	if err != nil {
+		return core.SearchRequest{}, err
 	}
 	sortField := q.Get("sortField")
 	sortDir := q.Get("sortDirection")
@@ -316,10 +318,10 @@ func parseSearchRequest(doc *spec.Document, op spec.PathOperation, r *http.Reque
 	}
 
 	if page < 0 {
-		page = 0
+		return core.SearchRequest{}, perrors.FieldValidationError("request", "page", "must be an integer >= 0")
 	}
 	if size < 1 {
-		size = 1
+		return core.SearchRequest{}, perrors.FieldValidationError("request", "size", "must be an integer >= 1")
 	}
 	maxPageSize := op.Binding.MaxPageSize
 	if maxPageSize <= 0 {
@@ -413,16 +415,41 @@ func normalizeScalar(v any) any {
 	}
 }
 
-func parseIfMatch(header string) *int64 {
-	if strings.TrimSpace(header) == "" {
-		return nil
+var versionPattern = regexp.MustCompile(`^((W/)?"([0-9]+)"|([0-9]+))$`)
+var integerPattern = regexp.MustCompile(`^-?[0-9]+$`)
+
+const maxSafeInteger int64 = 9007199254740991
+
+func parseIfMatch(headers []string) (*int64, error) {
+	if len(headers) == 0 {
+		return nil, nil
 	}
-	cleaned := strings.TrimSpace(strings.ReplaceAll(strings.ReplaceAll(header, "W/", ""), `"`, ""))
-	n, err := strconv.ParseInt(cleaned, 10, 64)
-	if err != nil {
-		return nil
+	if len(headers) == 1 {
+		match := versionPattern.FindStringSubmatch(strings.TrimSpace(headers[0]))
+		if match != nil {
+			value := match[3]
+			if value == "" {
+				value = match[4]
+			}
+			n, err := strconv.ParseInt(value, 10, 64)
+			if err == nil && n <= maxSafeInteger {
+				return &n, nil
+			}
+		}
 	}
-	return &n
+	return nil, perrors.FieldValidationError("request", "If-Match", "must be a valid numeric version ETag")
+}
+
+func parsePagination(values []string, field string, fallback, min int) (int, error) {
+	if len(values) == 0 {
+		return fallback, nil
+	}
+	raw := strings.TrimSpace(values[0])
+	n, err := strconv.ParseInt(raw, 10, 64)
+	if err != nil || !integerPattern.MatchString(raw) || n < int64(min) || n > maxSafeInteger {
+		return 0, perrors.FieldValidationError("request", field, fmt.Sprintf("must be an integer >= %d", min))
+	}
+	return int(n), nil
 }
 
 func writeJSON(w http.ResponseWriter, status int, payload any) {

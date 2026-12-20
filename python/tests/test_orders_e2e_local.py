@@ -203,6 +203,9 @@ def test_cli_handshake_rs256_tenant_isolation_timers_and_demo_routes() -> None:
         assert "DRAFT" == draft["status"]
         oid = draft["id"]
 
+        st, _, invalid_id = _req(f"{http_url}/api/orders/{oid.replace('-', '')}", "GET", headers={"Authorization": f"Bearer {tok_a}"})
+        assert st == 400 and invalid_id["errorCode"] == "DOMAIN_VALIDATION_FAILED"
+
         # Tenant isolation -> 404 for buyerB
         st, _, _ = _req(f"{http_url}/api/orders/{oid}", "GET", headers={"Authorization": f"Bearer {tok_b}"})
         assert st == 404

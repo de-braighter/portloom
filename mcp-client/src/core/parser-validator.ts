@@ -386,6 +386,34 @@ export function validateUiManifest(
     }
   }
 
+  for (const [wsName, ws] of Object.entries(manifest.workspaces ?? {})) {
+    const wsPath = `workspaces.${wsName}`;
+    if (ws.access !== undefined && ws.access !== 'public' && ws.access !== 'authenticated') {
+      diagnostics.push({
+        severity: 'error',
+        code: 'INVALID_WORKSPACE_ACCESS',
+        path: `${wsPath}.access`,
+        message: 'Workspace access must be public or authenticated.',
+      });
+    }
+    if (ws.access === 'public' && ws.requiredScope !== undefined) {
+      diagnostics.push({
+        severity: 'error',
+        code: 'PUBLIC_WORKSPACE_SCOPE',
+        path: `${wsPath}.requiredScope`,
+        message: 'A public workspace cannot require an authenticated scope.',
+      });
+    }
+    if (ws.createVariant !== undefined && ws.createVariant !== 'modal' && ws.createVariant !== 'inline') {
+      diagnostics.push({
+        severity: 'error',
+        code: 'INVALID_WORKSPACE_CREATE_VARIANT',
+        path: `${wsPath}.createVariant`,
+        message: 'Workspace create variant must be modal or inline.',
+      });
+    }
+  }
+
   const compiled = desugarManifest(manifest);
   const routesSeen = new Map<string, string>();
   for (const [pageKey, page] of Object.entries(compiled.pages)) {

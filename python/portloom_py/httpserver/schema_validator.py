@@ -5,7 +5,6 @@ from __future__ import annotations
 import json
 import math
 import re
-import uuid
 from datetime import datetime
 from decimal import Decimal
 from typing import Any
@@ -13,6 +12,7 @@ from typing import Any
 from .. import core, errors, spec
 
 _EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
+_UUID_RE = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}", re.IGNORECASE)
 
 
 def validate_path_params(op: spec.PathOperation, path_values: dict[str, str]) -> None:
@@ -21,10 +21,8 @@ def validate_path_params(op: spec.PathOperation, path_values: dict[str, str]) ->
         if not val:
             continue
         if schema.format == "uuid":
-            try:
-                uuid.UUID(val)
-            except ValueError as exc:
-                raise errors.field_validation_error(op.operation_id, name, "must be a valid UUID") from exc
+            if not _UUID_RE.fullmatch(val):
+                raise errors.field_validation_error(op.operation_id, name, "must be a valid UUID")
         elif schema.effective_type() == "integer":
             try:
                 int(val)
@@ -167,10 +165,8 @@ def _validate_string(scope: str, path: str, text: str, schema: spec.PortableSche
 
     fmt = schema.format
     if fmt == "uuid":
-        try:
-            uuid.UUID(text)
-        except ValueError as exc:
-            raise errors.field_validation_error(scope, path, "must be a valid UUID") from exc
+        if not _UUID_RE.fullmatch(text):
+            raise errors.field_validation_error(scope, path, "must be a valid UUID")
     elif fmt == "decimal":
         try:
             core.parse_decimal(text)

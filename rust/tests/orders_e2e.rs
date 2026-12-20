@@ -291,6 +291,30 @@ async fn orders_end_to_end_rust_stack() {
         .unwrap();
     assert_eq!(resp.status().as_u16(), 404);
 
+    // Reject malformed versions before changing state and reject invalid pagination.
+    let resp = client.post(format!("{api_url}/api/orders/{order_id}/submit"))
+        .bearer_auth(&token_a).header("If-Match", "garbage").send().await.unwrap();
+    assert_eq!(resp.status().as_u16(), 400);
+    let prob: Value = resp.json().await.unwrap();
+    assert_eq!(prob["errorCode"], "DOMAIN_VALIDATION_FAILED");
+    let resp = client.get(format!("{api_url}/api/orders/{order_id}"))
+        .bearer_auth(&token_a).send().await.unwrap();
+    assert_eq!(resp.headers().get("etag").unwrap(), "\"0\"");
+    let unchanged: Value = resp.json().await.unwrap();
+    assert_eq!(unchanged["status"], "DRAFT");
+    for query in ["page=-1", "size=0", "size=abc"] {
+        let resp = client.post(format!("{api_url}/api/orders/search?{query}"))
+            .bearer_auth(&token_a).json(&json!({})).send().await.unwrap();
+        assert_eq!(resp.status().as_u16(), 400, "{query}");
+        let prob: Value = resp.json().await.unwrap();
+        assert_eq!(prob["errorCode"], "DOMAIN_VALIDATION_FAILED");
+    }
+    let resp = client.post(format!("{api_url}/api/orders/search?size=101"))
+        .bearer_auth(&token_a).json(&json!({})).send().await.unwrap();
+    assert_eq!(resp.status().as_u16(), 200);
+    let clamped: Value = resp.json().await.unwrap();
+    assert_eq!(clamped["size"], 100);
+
     // 5. Submit with stale If-Match -> 409 OPTIMISTIC_LOCK_CONFLICT.
     let resp = client
         .post(format!("{api_url}/api/orders/{order_id}/submit"))

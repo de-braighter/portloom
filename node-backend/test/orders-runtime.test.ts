@@ -135,6 +135,12 @@ describe("orders runtime + RS256 JWKS + test-control + demo endpoints", () => {
       );
       assert.equal(crossRes.status, 404);
 
+      const badPath = await httpServer.fetch(new Request("http://local/api/orders/%ZZ", {
+        headers: { authorization: `Bearer ${tokenA}` },
+      }));
+      assert.equal(badPath.status, 400);
+      assert.equal((await badPath.json() as { errorCode: string }).errorCode, "DOMAIN_VALIDATION_FAILED");
+
       // An invalid version must not silently disable the optimistic lock.
       const malformed = await httpServer.fetch(
         new Request(`http://local/api/orders/${created.id}/submit`, {

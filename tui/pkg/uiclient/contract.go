@@ -274,6 +274,9 @@ type RelatedWorkspace struct {
 
 // WorkspaceMacro desugars into <name>List and <name>Detail standard pages.
 type WorkspaceMacro struct {
+	Access            string                `yaml:"access"`
+	CreateVariant     string                `yaml:"createVariant"`
+	CreateLabelKey    string                `yaml:"createLabelKey"`
 	BasePath          string                `yaml:"basePath"`
 	Schema            string                `yaml:"schema"`
 	RequiredScope     string                `yaml:"requiredScope"`
@@ -387,6 +390,17 @@ func LoadContracts(contractsDir string) (*ContractBundle, error) {
 	var ui UISpec
 	if err := yaml.Unmarshal(uiBytes, &ui); err != nil {
 		return nil, fmt.Errorf("parse ui contract %s: %w", uiPath, err)
+	}
+	for name, ws := range ui.Workspaces {
+		if ws.Access != "" && ws.Access != "public" && ws.Access != "authenticated" {
+			return nil, fmt.Errorf("workspace %s: invalid access", name)
+		}
+		if ws.Access == "public" && ws.RequiredScope != "" {
+			return nil, fmt.Errorf("workspace %s: public access cannot require scope", name)
+		}
+		if ws.CreateVariant != "" && ws.CreateVariant != "modal" {
+			return nil, fmt.Errorf("workspace %s: native renderer does not support create variant %s", name, ws.CreateVariant)
+		}
 	}
 	if ui.DefaultRoute == "" {
 		ui.DefaultRoute = "/"
@@ -618,6 +632,22 @@ func (b *ContractBundle) desugarPages() {
 		if ws.LiveRefresh != nil {
 			liveRefresh = *ws.LiveRefresh
 		}
+		access := ws.Access
+		if access == "" {
+			access = "authenticated"
+		}
+		createVariant := ws.CreateVariant
+		if createVariant == "" {
+			createVariant = "modal"
+		}
+		createTitle, createSubmit := name+".create.title", name+".create.submit"
+		if ws.CreateLabelKey != "" {
+			createTitle, createSubmit = ws.CreateLabelKey, ws.CreateLabelKey
+		}
+		createSlot := "header"
+		if createVariant == "inline" {
+			createSlot = "main"
+		}
 		var reqScopes []string
 		if ws.RequiredScope != "" {
 			reqScopes = []string{ws.RequiredScope}
@@ -644,12 +674,12 @@ func (b *ContractBundle) desugarPages() {
 		listDialogs := map[string]DialogDefinition{}
 		if ws.CreateOperationID != "" {
 			listBlocks = append(listBlocks, Block{
-				Slot:           "header",
+				Slot:           createSlot,
 				Kind:           "act",
-				Variant:        "modal",
+				Variant:        createVariant,
 				OperationID:    ws.CreateOperationID,
-				TitleKey:       name + ".create.title",
-				SubmitLabelKey: name + ".create.submit",
+				TitleKey:       createTitle,
+				SubmitLabelKey: createSubmit,
 				Schema:         ws.Schema,
 				OnSuccess: &Reaction{
 					Effect:    "refresh-data",
@@ -657,30 +687,32 @@ func (b *ContractBundle) desugarPages() {
 					ToastTone: "success",
 				},
 			})
-			listDialogs["create"] = DialogDefinition{
-				TitleKey:     name + ".create.title",
-				Presentation: "modal",
-				Blocks: []Block{
-					{
-						Slot:           "main",
-						Kind:           "act",
-						Variant:        "inline",
-						OperationID:    ws.CreateOperationID,
-						SubmitLabelKey: name + ".create.submit",
-						OnSuccess: &Reaction{
-							Effect:    "close-dialog",
-							ToastKey:  name + ".create.success",
-							ToastTone: "success",
+			if createVariant == "modal" {
+				listDialogs["create"] = DialogDefinition{
+					TitleKey:     createTitle,
+					Presentation: "modal",
+					Blocks: []Block{
+						{
+							Slot:           "main",
+							Kind:           "act",
+							Variant:        "inline",
+							OperationID:    ws.CreateOperationID,
+							SubmitLabelKey: createSubmit,
+							OnSuccess: &Reaction{
+								Effect:    "close-dialog",
+								ToastKey:  name + ".create.success",
+								ToastTone: "success",
+							},
 						},
 					},
-				},
+				}
 			}
 		}
 		listPage := PageDefinition{
 			Key:            listKey,
 			Route:          ws.BasePath,
 			TitleKey:       name + ".list.pageTitle",
-			Access:         "authenticated",
+			Access:         access,
 			RequiredScopes: reqScopes,
 			Shell:          "app-workspace",
 			Load: map[string]PageLoadSpec{
@@ -728,7 +760,7 @@ func (b *ContractBundle) desugarPages() {
 			Key:            detailKey,
 			Route:          ws.BasePath + "/:id",
 			TitleKey:       name + ".detail.pageTitle",
-			Access:         "authenticated",
+			Access:         access,
 			RequiredScopes: reqScopes,
 			Shell:          "app-workspace",
 			Load: map[string]PageLoadSpec{

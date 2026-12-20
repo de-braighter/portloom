@@ -189,6 +189,26 @@ class OrdersEndToEndSpringJdbcTest {
                 .query(Integer.class).single();
         assertEquals(1, lineCount);
 
+        // Reject malformed versions before changing state and reject invalid pagination.
+        mockMvc.perform(post("/api/orders/{id}/submit", orderId)
+                        .header(HttpHeaders.IF_MATCH, "garbage"))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.errorCode").value("DOMAIN_VALIDATION_FAILED"));
+        mockMvc.perform(get("/api/orders/{id}", orderId))
+                .andExpect(status().isOk())
+                .andExpect(header().string(HttpHeaders.ETAG, "\"0\""))
+                .andExpect(jsonPath("$.status").value("DRAFT"));
+        for (String[] parameter : new String[][] {{"page", "-1"}, {"size", "0"}, {"size", "abc"}}) {
+            mockMvc.perform(post("/api/orders/search").param(parameter[0], parameter[1])
+                            .contentType(MediaType.APPLICATION_JSON).content("{}"))
+                    .andExpect(status().isBadRequest())
+                    .andExpect(jsonPath("$.errorCode").value("DOMAIN_VALIDATION_FAILED"));
+        }
+        mockMvc.perform(post("/api/orders/search").param("size", "101")
+                        .contentType(MediaType.APPLICATION_JSON).content("{}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.size").value(100));
+
         // 4. Stale If-Match -> RFC 9457 409 OPTIMISTIC_LOCK_CONFLICT
         mockMvc.perform(post("/api/orders/{id}/submit", orderId)
                         .header(HttpHeaders.IF_MATCH, "\"99\""))

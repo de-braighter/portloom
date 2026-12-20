@@ -70,9 +70,6 @@
             "boolean"
           ]
         },
-        "format": {
-          "type": "string"
-        },
         "description": {
           "type": "string"
         },
@@ -97,9 +94,6 @@
         "maxLength": {
           "type": "integer",
           "minimum": 0
-        },
-        "pattern": {
-          "type": "string"
         }
       },
       "additionalProperties": false
@@ -108,11 +102,16 @@
       "type": "object",
       "required": [
         "path",
+        "access",
         "fields"
       ],
       "properties": {
         "path": {
           "$ref": "#/$defs/Path"
+        },
+        "access": {
+          "const": "public",
+          "description": "Explicit public API exposure for the local resource profile."
         },
         "table": {
           "$ref": "#/$defs/Identifier"
@@ -254,8 +253,7 @@
         "workspace": {
           "type": "object",
           "required": [
-            "path",
-            "access"
+            "path"
           ],
           "properties": {
             "path": {
@@ -263,7 +261,7 @@
             },
             "access": {
               "const": "public",
-              "description": "Explicitly public workspace for the public resource API. Use canonical contracts for authenticated resources."
+              "description": "Optional repetition of public resource access. By default the workspace inherits the resource access."
             },
             "columns": {
               "$ref": "#/$defs/Identifiers"

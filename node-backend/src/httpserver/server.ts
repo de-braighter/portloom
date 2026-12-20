@@ -115,17 +115,17 @@ export class PortloomHttpServer {
       return new Response(null, { status: 204, headers: corsHeaders });
     }
 
-    const match = this.matchRoute(request.method.toUpperCase(), url.pathname);
     let response: Response;
-    if (!match) {
-      response = createProblemResponse(createNotFoundError("Route", `${request.method} ${url.pathname}`));
-    } else {
-      try {
+    try {
+      const match = this.matchRoute(request.method.toUpperCase(), url.pathname);
+      if (!match) {
+        response = createProblemResponse(createNotFoundError("Route", `${request.method} ${url.pathname}`));
+      } else {
         enforceContentLengthHeader(request.headers.get("content-length"));
         response = await match.route.handler(request, match.params);
-      } catch (err) {
-        response = createProblemResponse(err);
       }
+    } catch (err) {
+      response = createProblemResponse(err);
     }
 
     const merged = new Headers(response.headers);
@@ -154,7 +154,13 @@ export class PortloomHttpServer {
         const expected = route.segments[i] ?? "";
         const actual = pathSegments[i] ?? "";
         if (expected.startsWith("{") && expected.endsWith("}")) {
-          params[expected.slice(1, -1)] = decodeURIComponent(actual);
+          const name = expected.slice(1, -1);
+          try {
+            params[name] = decodeURIComponent(actual);
+          } catch (error) {
+            if (!(error instanceof URIError)) throw error;
+            throw createFieldValidationError("Request", name, "must contain valid URL encoding");
+          }
         } else if (expected !== actual) {
           matched = false;
           break;

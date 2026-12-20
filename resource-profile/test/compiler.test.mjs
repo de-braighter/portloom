@@ -6,7 +6,7 @@ function appointment() {
   return {
     version: '1.0', title: 'Consultations', resources: {
       appointment: {
-        path: '/api/appointments', fields: { subject: {type: 'string', minLength: 1}, priority: {type: 'string', enum: ['LOW', 'HIGH']} },
+        path: '/api/appointments', access: 'public', fields: { subject: {type: 'string', minLength: 1}, priority: {type: 'string', enum: ['LOW', 'HIGH']} },
         state: {initial: 'BOOKED', terminal: ['FINISHED', 'CANCELLED']},
         create: { guards: ['eligible-customer'] }, read: {}, search: { filters: ['status', 'priority'] },
         flows: {
@@ -27,6 +27,7 @@ test('derives deterministic contracts without exposing internal flows', () => {
   assert.deepEqual(compileResourceProfile(profile), {openapi, ui});
   assert.equal(openapi.openapi, '3.1.0');
   assert.equal(openapi.paths['/api/appointments'].post.operationId, 'createAppointment');
+  assert.deepEqual(openapi.paths['/api/appointments'].post.security, []);
   assert.equal(openapi.paths['/api/appointments/{id}'].get.operationId, 'getAppointment');
   assert.equal(openapi.paths['/api/appointments/search'].post.operationId, 'searchAppointments');
   assert.equal(openapi.paths['/api/appointments/{id}/finish'].post.operationId, 'finishAppointment');
@@ -68,7 +69,7 @@ test('rejects unsupported fields, reference mistakes and unsafe lifecycle transi
 test('supports independent resources and explicitly named operations', () => {
   const profile = appointment();
   profile.resources.room = {
-    path: '/api/meeting-rooms', fields: {name: {type: 'string'}, floor: {type: 'integer'}},
+    path: '/api/meeting-rooms', access: 'public', fields: {name: {type: 'string'}, floor: {type: 'integer'}},
     required: ['name'], create: {}, read: {operationId: 'lookupRoom'}, search: {filters: ['floor']},
   };
   const {openapi} = compileResourceProfile(profile);
@@ -91,4 +92,29 @@ test('resource detail action labels remove only the exact resource suffix, with 
   assert.equal(result.ui.workspaces.appointment.flowUx.finishAppointment.labelKey, 'appointment.action.endConsultation');
   resource.workspace.actionLabels = {expire: 'appointment.action.expire'};
   assert.throws(() => compileResourceProfile(profile), /unknown published operation expire/);
+});
+
+test('rejects implicit access, nonportable fields and SQL or route collisions', () => {
+  const implicit = appointment();
+  delete implicit.resources.appointment.workspace;
+  delete implicit.resources.appointment.access;
+  assert.throws(() => compileResourceProfile(implicit), /access/);
+  const invalidCases = [
+    p => { p.resources.appointment.fields.subject = {type:'string',pattern:'['}; },
+    p => { p.resources.appointment.fields.subject = {type:'string',format:'date-time'}; },
+    p => { p.resources.appointment.fields.subject = {type:'integer',minLength:1}; },
+    p => { p.resources.appointment.fields.subject = {type:'boolean',enum:['A']}; },
+    p => { p.resources.appointment.fields.subject = {type:'integer',minimum:2,maximum:1}; },
+    p => { p.resources.appointment.fields.subject = {type:'string',minLength:2,maxLength:1}; },
+    p => { p.resources.appointment.fields.dueDate = {type:'string'}; p.resources.appointment.fields.due_date = {type:'string'}; },
+    p => { p.resources.appointment.fields.Version = {type:'string'}; },
+    p => { p.resources.appointment.table = 'order'; },
+    p => { p.resources.appointment.workspace.path = '/api/appointments'; },
+    p => { p.resources.appointment.path = '/appointments'; },
+  ];
+  for (const mutate of invalidCases) {
+    const profile = appointment();
+    mutate(profile);
+    assert.throws(() => compileResourceProfile(profile));
+  }
 });

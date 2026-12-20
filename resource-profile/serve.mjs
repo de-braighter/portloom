@@ -51,6 +51,15 @@ function routePattern(path) {
   return new RegExp(`^${parts.join('/')}$`);
 }
 
+function acceptsLocalRequest(req, port) {
+  const suffix = port === 80 ? '' : `:${port}`;
+  const host = req.headers.host?.toLowerCase();
+  const local = new Set([`127.0.0.1${suffix}`, `localhost${suffix}`]);
+  if (!local.has(host)) return false;
+  const origin = req.headers.origin;
+  return origin === undefined || origin === `http://${host}`;
+}
+
 async function forwardRequest(app, req, res, url) {
   const chunks = [];
   for await (const chunk of req) chunks.push(chunk);
@@ -81,10 +90,16 @@ export async function serveResourceApplication(options) {
   const app = await createResourceApplication({...options,realtime:true});
   let server;
   try {
+    if (!Object.keys(app.ui.workspaces ?? {}).length) throw new Error('Web host requires at least one workspace');
     const built = await buildFrontend(app);
     const apiPatterns = Object.keys(app.openapi.paths).map(routePattern);
     server = createServer(async (req,res) => {
       try {
+        if (!acceptsLocalRequest(req, server.address().port)) {
+          res.writeHead(403, {'content-type':'application/problem+json'});
+          res.end(JSON.stringify({title:'Local origin required',status:403,errorCode:'LOCAL_ORIGIN_REQUIRED'}));
+          return;
+        }
         const url = new URL(req.url,'http://127.0.0.1');
         if (url.pathname === '/openapi.json' || apiPatterns.some(pattern=>pattern.test(url.pathname)) || url.pathname.startsWith('/api/') || !['GET','HEAD'].includes(req.method)) {
           await forwardRequest(app,req,res,url);

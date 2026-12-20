@@ -199,6 +199,9 @@ export interface RelatedWorkspaceTable {
 }
 
 export interface WorkspaceMacro {
+  access?: 'public' | 'authenticated';
+  createVariant?: 'modal' | 'inline';
+  createLabelKey?: string;
   basePath: string;
   schema: string;
   requiredScope?: string;

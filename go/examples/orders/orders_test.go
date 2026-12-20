@@ -231,6 +231,26 @@ func TestOrdersEndToEndGoStack(t *testing.T) {
 		t.Fatalf("expected 404 for cross-tenant read, got %d", resp.StatusCode)
 	}
 
+	// Malformed versions must be rejected instead of bypassing optimistic locking.
+	resp, prob = doReq("POST", api.URL+"/api/orders/"+orderID+"/submit", tokenA, "garbage", nil)
+	if resp.StatusCode != 400 || prob["errorCode"] != "DOMAIN_VALIDATION_FAILED" {
+		t.Fatalf("expected invalid If-Match 400, got %d %+v", resp.StatusCode, prob)
+	}
+	resp, unchanged := doReq("GET", api.URL+"/api/orders/"+orderID, tokenA, "", nil)
+	if resp.Header.Get("ETag") != `"0"` || unchanged["status"] != "DRAFT" {
+		t.Fatalf("invalid If-Match mutated draft: %+v", unchanged)
+	}
+	for _, query := range []string{"page=-1", "size=0", "size=abc"} {
+		resp, prob = doReq("POST", api.URL+"/api/orders/search?"+query, tokenA, "", map[string]any{})
+		if resp.StatusCode != 400 || prob["errorCode"] != "DOMAIN_VALIDATION_FAILED" {
+			t.Fatalf("expected invalid paging 400 for %s, got %d %+v", query, resp.StatusCode, prob)
+		}
+	}
+	resp, clamped := doReq("POST", api.URL+"/api/orders/search?size=101", tokenA, "", map[string]any{})
+	if resp.StatusCode != 200 || clamped["size"] != float64(100) {
+		t.Fatalf("expected page size clamped to 100, got %d %+v", resp.StatusCode, clamped)
+	}
+
 	// 5. Submit with stale If-Match -> 409 OPTIMISTIC_LOCK_CONFLICT
 	resp, prob = doReq("POST", api.URL+"/api/orders/"+orderID+"/submit", tokenA, `"999"`, nil)
 	if resp.StatusCode != 409 || prob["errorCode"] != "OPTIMISTIC_LOCK_CONFLICT" {

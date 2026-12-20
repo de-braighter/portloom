@@ -5,6 +5,7 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
+import dev.portloom.core.exception.DomainValidationException;
 import dev.portloom.core.model.Versioned;
 import dev.portloom.core.search.SearchRequest;
 import dev.portloom.core.search.SearchResponse;
@@ -155,8 +156,8 @@ public final class PortloomRouterFactory {
             ServerRequest request,
             JsonNode body) {
         Map<String, Object> filters = new LinkedHashMap<>();
-        int page = request.param("page").map(Integer::parseInt).orElse(0);
-        int size = request.param("size").map(Integer::parseInt).orElse(20);
+        int page = parsePagination(request.param("page").orElse(null), "page", 0, 0);
+        int size = parsePagination(request.param("size").orElse(null), "size", 20, 1);
         String sortField = request.param("sortField").orElse(null);
         String sortDirection = request.param("sortDirection").orElse(null);
 
@@ -175,6 +176,8 @@ public final class PortloomRouterFactory {
                 body.fields().forEachRemaining(e -> filters.put(e.getKey(), jsonToValue(e.getValue())));
             }
         }
+        if (page < 0) throw DomainValidationException.of("request", "page", "must be an integer >= 0");
+        if (size < 1) throw DomainValidationException.of("request", "size", "must be an integer >= 1");
         return FilterRequestBuilder.build(route, filters, page, size, sortField, sortDirection);
     }
 
@@ -233,17 +236,29 @@ public final class PortloomRouterFactory {
                 .body(bodyObject);
     }
 
+    private static int parsePagination(String raw, String field, int fallback, int minimum) {
+        if (raw == null) return fallback;
+        try {
+            String text = raw.trim();
+            if (text.matches("-?[0-9]+")) {
+                int value = Integer.parseInt(text);
+                if (value >= minimum) return value;
+            }
+        } catch (NumberFormatException ignored) { }
+        throw DomainValidationException.of("request", field, "must be an integer >= " + minimum);
+    }
+
     private static OptionalLong parseIfMatch(ServerRequest request) {
         String header = request.headers().firstHeader(HttpHeaders.IF_MATCH);
-        if (header == null || header.isBlank()) {
-            return OptionalLong.empty();
+        if (header == null) return OptionalLong.empty();
+        String text = header.trim();
+        if (text.matches("(?:W/)?\"[0-9]+\"|[0-9]+")) {
+            try {
+                long value = Long.parseLong(text.replace("W/", "").replace("\"", ""));
+                if (value <= 9_007_199_254_740_991L) return OptionalLong.of(value);
+            } catch (NumberFormatException ignored) { }
         }
-        String cleaned = header.replace("W/", "").replace("\"", "").trim();
-        try {
-            return OptionalLong.of(Long.parseLong(cleaned));
-        } catch (NumberFormatException ignored) {
-            return OptionalLong.empty();
-        }
+        throw DomainValidationException.of("request", "If-Match", "must be a valid numeric version ETag");
     }
 
     static Object jsonToValue(JsonNode node) {

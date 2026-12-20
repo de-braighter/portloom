@@ -9,6 +9,7 @@ import { compileProfileFile } from './compiler.mjs';
 const projectRoot = dirname(dirname(fileURLToPath(import.meta.url)));
 const START_TIMEOUT_MS = 15000;
 const CLOSE_TIMEOUT_MS = 5000;
+const MAX_DIAGNOSTIC_CHARS = 8192;
 
 async function startNode({specPath, hooksPath, databasePath, realtime}) {
   const {createApplication} = await import('../node-backend/dist/runtime/application.js');
@@ -17,23 +18,27 @@ async function startNode({specPath, hooksPath, databasePath, realtime}) {
   return createApplication({specPath, databasePath, realtime, hooks});
 }
 
-function awaitPythonEndpoints(process) {
+function awaitPythonEndpoints(child) {
   let stdout = '';
   let stderr = '';
-  process.stderr.on('data', chunk => { stderr += chunk; });
+  let ready = false;
+  child.stderr.on('data', chunk => { stderr = (stderr + chunk).slice(-MAX_DIAGNOSTIC_CHARS); });
   return new Promise((resolveReady, reject) => {
     const timeout = setTimeout(() => {
-      process.kill();
+      child.kill();
       reject(new Error(`Python host startup timed out: ${stderr}`));
     }, START_TIMEOUT_MS);
     function fail(error) { clearTimeout(timeout); reject(error); }
-    process.once('error', fail);
-    process.once('exit', code => fail(new Error(`Python host exited ${code}: ${stderr}`)));
-    process.stdout.on('data', chunk => {
-      stdout += chunk;
+    child.once('error', fail);
+    child.once('exit', code => fail(new Error(`Python host exited ${code}: ${stderr}`)));
+    child.stdout.on('data', chunk => {
+      if (ready) return;
+      stdout = (stdout + chunk).slice(-MAX_DIAGNOSTIC_CHARS);
       const http = stdout.match(/^HTTP_URL=(\S+)/m);
       const control = stdout.match(/^CONTROL_URL=(\S+)/m);
       if (http && control) {
+        ready = true;
+        stdout = '';
         clearTimeout(timeout);
         resolveReady({httpUrl: http[1], controlUrl: control[1]});
       }
@@ -41,11 +46,12 @@ function awaitPythonEndpoints(process) {
   });
 }
 
-async function closePython(process) {
-  if (process.pid === undefined || process.exitCode !== null || process.signalCode !== null) return;
-  const exit = once(process, 'exit');
-  process.stdin.end('\n');
-  const timeout = setTimeout(() => process.kill(), CLOSE_TIMEOUT_MS);
+async function closePython(child) {
+  if (child.pid === undefined || child.exitCode !== null || child.signalCode !== null) return;
+  const exit = once(child, 'exit');
+  child.stdin.once('error', () => child.kill());
+  child.stdin.end('\n');
+  const timeout = setTimeout(() => child.kill(), CLOSE_TIMEOUT_MS);
   try { await exit; } finally { clearTimeout(timeout); }
 }
 

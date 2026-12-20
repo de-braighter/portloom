@@ -1681,6 +1681,7 @@ Primitive 4: Opt-in multi-page user journey (e.g. deep-link returnUrl over MFA, 
 | Property | Type | Required | Constraints / Default | Description |
 | :--- | :--- | :--- | :--- | :--- |
 | `path` | `Path` | **yes** | — | — |
+| `access` | const `"public"` | **yes** | — | Explicit public API exposure for the local resource profile. |
 | `table` | `Identifier` | no | — | — |
 | `fields` | map<string, `Field`> | **yes** | — | — |
 | `required` | `Identifiers` | no | — | — |
@@ -1690,7 +1691,7 @@ Primitive 4: Opt-in multi-page user journey (e.g. deep-link returnUrl over MFA, 
 | `search` | object | no | strict | — |
 | `flows` | map<string, object (`from`, `to`, `guards`, `publish`)> | no | — | — |
 | `timers` | map<string, object (`flow`, `after`)> | no | — | — |
-| `workspace` | object | no | strict · req: `path`, `access` | — |
+| `workspace` | object | no | strict · req: `path` | — |
 
 ### Type Definitions (`$defs`)
 
@@ -1702,7 +1703,7 @@ Primitive 4: Opt-in multi-page user journey (e.g. deep-link returnUrl over MFA, 
 | `Guards` | array<`HookId`> | uniqueItems |
 | `Path` | string | pattern: `^/[a-zA-Z0-9_-]+(?:/[a-zA-Z0-9_-]+)*$` |
 | `Field` | object | strict · req: `type` |
-| `Resource` | object | strict · req: `path`, `fields` |
+| `Resource` | object | strict · req: `path`, `access`, `fields` |
 
 ### `Identifier`
 
@@ -1734,20 +1735,19 @@ Primitive 4: Opt-in multi-page user journey (e.g. deep-link returnUrl over MFA, 
 | Property | Type | Required | Constraints / Default | Description |
 | :--- | :--- | :--- | :--- | :--- |
 | `type` | enum (`string`, `number`, `integer`, `boolean`) | **yes** | — | — |
-| `format` | string | no | — | — |
 | `description` | string | no | — | — |
 | `enum` | array<string> | no | minItems: 1 · uniqueItems | — |
 | `minimum` | number | no | — | — |
 | `maximum` | number | no | — | — |
 | `minLength` | integer | no | min: 0 | — |
 | `maxLength` | integer | no | min: 0 | — |
-| `pattern` | string | no | — | — |
 
 ### `Resource`
 
 | Property | Type | Required | Constraints / Default | Description |
 | :--- | :--- | :--- | :--- | :--- |
 | `path` | `Path` | **yes** | — | — |
+| `access` | const `"public"` | **yes** | — | Explicit public API exposure for the local resource profile. |
 | `table` | `Identifier` | no | — | — |
 | `fields` | map<string, `Field`> | **yes** | — | — |
 | `required` | `Identifiers` | no | — | — |
@@ -1757,21 +1757,19 @@ Primitive 4: Opt-in multi-page user journey (e.g. deep-link returnUrl over MFA, 
 | `search` | object | no | strict | — |
 | `flows` | map<string, object (`from`, `to`, `guards`, `publish`)> | no | — | — |
 | `timers` | map<string, object (`flow`, `after`)> | no | — | — |
-| `workspace` | object | no | strict · req: `path`, `access` | — |
+| `workspace` | object | no | strict · req: `path` | — |
 
 #### `Resource.fields.<key>` (`Field`)
 
 | Property | Type | Required | Constraints / Default | Description |
 | :--- | :--- | :--- | :--- | :--- |
 | `type` | enum (`string`, `number`, `integer`, `boolean`) | **yes** | — | — |
-| `format` | string | no | — | — |
 | `description` | string | no | — | — |
 | `enum` | array<string> | no | minItems: 1 · uniqueItems | — |
 | `minimum` | number | no | — | — |
 | `maximum` | number | no | — | — |
 | `minLength` | integer | no | min: 0 | — |
 | `maxLength` | integer | no | min: 0 | — |
-| `pattern` | string | no | — | — |
 
 #### `Resource.state`
 
@@ -1829,7 +1827,7 @@ Primitive 4: Opt-in multi-page user journey (e.g. deep-link returnUrl over MFA, 
 | Property | Type | Required | Constraints / Default | Description |
 | :--- | :--- | :--- | :--- | :--- |
 | `path` | `Path` | **yes** | — | — |
-| `access` | const `"public"` | **yes** | — | Explicitly public workspace for the public resource API. Use canonical contracts for authenticated resources. |
+| `access` | const `"public"` | no | — | Optional repetition of public resource access. By default the workspace inherits the resource access. |
 | `columns` | `Identifiers` | no | — | — |
 | `filters` | `Identifiers` | no | — | — |
 | `actionLabels` | map<string, string> | no | — | Optional translation keys for public detail actions. By default an operation's trailing resource name is omitted from the label. |
