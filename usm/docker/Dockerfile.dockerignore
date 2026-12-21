@@ -1,0 +1,13 @@
+*
+!docs/
+!docs/usm-architecture/**
+!usm/
+!usm/package.json
+!usm/node_modules/
+!usm/node_modules/yaml/**
+!usm/dist/
+!usm/dist/src/**
+!usm/docker/
+!usm/docker/package.json
+!usm/docker/node_modules/**
+!usm/docker/mission-launchpad.mjs

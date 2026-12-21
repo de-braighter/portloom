@@ -233,6 +233,7 @@ export class S3CompatibleBlobClaimCheckAdapter implements BlobClaimCheckPort {
     if (ref.wormLocked && this.options.objectLockMode) {
       binHeaders["x-amz-object-lock-mode"] = this.options.objectLockMode;
       binHeaders["x-amz-object-lock-retain-until-date"] = this.computeRetainUntilIso();
+      binHeaders["content-md5"] = md5Base64(input.bytes);
     }
 
     await this.sendSignedS3Request("PUT", this.binObjectKey(blobId), {
@@ -449,6 +450,7 @@ export class S3CompatibleBlobClaimCheckAdapter implements BlobClaimCheckPort {
     if (ref.wormLocked && this.options.objectLockMode) {
       headers["x-amz-object-lock-mode"] = this.options.objectLockMode;
       headers["x-amz-object-lock-retain-until-date"] = this.computeRetainUntilIso();
+      headers["content-md5"] = md5Base64(metaBytes);
     }
     await this.sendSignedS3Request("PUT", this.metaObjectKey(ref.blobId), {
       body: metaBytes,

@@ -206,6 +206,11 @@ async function startStrictSigV4MockS3Server(cfg: {
 
     if (method === "PUT") {
       const lockHdr = req.headers["x-amz-object-lock-mode"];
+      if (lockHdr && !req.headers["content-md5"]) {
+        res.writeHead(400, { "content-type": "application/xml" });
+        res.end("<Error><Code>MissingUploadObjectWithObjectLockHeaders</Code></Error>");
+        return;
+      }
       objects.set(key, {
         bytes: rawBody,
         locked: lockHdr === "COMPLIANCE" || lockHdr === "GOVERNANCE",

@@ -1,0 +1,11 @@
+{
+  "name": "@portloom/usm-docker-launchpad",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Full-stack Docker Compose Launchpad wiring @portloom/usm-runtime to real PostgreSQL 17, Redpanda/Kafka, and MinIO S3 Object Lock.",
+  "dependencies": {
+    "kafkajs": "^2.2.4",
+    "pg": "^8.14.1"
+  }
+}

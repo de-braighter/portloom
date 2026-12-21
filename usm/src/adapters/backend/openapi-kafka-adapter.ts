@@ -57,6 +57,10 @@ export interface KafkaConsumerTransportPort {
   getEndOffsets?(
     topics: readonly string[]
   ): Promise<Readonly<Record<string, Readonly<Record<number, number>>>>>;
+  getCommittedOffsets?(
+    consumerGroup: string,
+    topics: readonly string[]
+  ): Promise<Readonly<Record<string, Readonly<Record<number, number>>>>>;
   committedOffset?(consumerGroup: string, topic: string, partition: number): number;
 }
 
@@ -631,13 +635,34 @@ export class GenericOpenApiKafkaConsumerAdapter {
     this.pendingBootstrapWatermarks.clear();
     if (this.requiredBootstrapTopics.size > 0 && consumerTransport.getEndOffsets) {
       const endOffsets = await consumerTransport.getEndOffsets([...this.requiredBootstrapTopics]);
+      const committedByGroup = new Map<
+        string,
+        Readonly<Record<string, Readonly<Record<number, number>>>>
+      >();
+      if (consumerTransport.getCommittedOffsets) {
+        const distinctGroups = new Set<string>();
+        for (const topic of this.requiredBootstrapTopics) {
+          distinctGroups.add(groupByRequiredTopic.get(topic) ?? this.defaultConsumerGroup);
+        }
+        for (const grp of distinctGroups) {
+          committedByGroup.set(
+            grp,
+            await consumerTransport.getCommittedOffsets(grp, [...this.requiredBootstrapTopics])
+          );
+        }
+      }
+
       for (const topic of this.requiredBootstrapTopics) {
         const partMap = endOffsets[topic] ?? {};
         const group = groupByRequiredTopic.get(topic) ?? this.defaultConsumerGroup;
+        const asyncCommittedForTopic = committedByGroup.get(group)?.[topic];
         for (const [partStr, targetEnd] of Object.entries(partMap)) {
           const partition = Number(partStr);
           const endNum = Number(targetEnd);
-          const committed = consumerTransport.committedOffset?.(group, topic, partition) ?? 0;
+          const committed =
+            asyncCommittedForTopic?.[partition] ??
+            consumerTransport.committedOffset?.(group, topic, partition) ??
+            0;
           if (endNum > committed) {
             this.pendingBootstrapWatermarks.set(`${topic}:${partition}`, {
               topic,

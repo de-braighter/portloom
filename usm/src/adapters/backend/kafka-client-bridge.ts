@@ -93,6 +93,18 @@ export interface KafkaJsAdminLike {
       readonly low?: string;
     }[]
   >;
+  fetchOffsets?(options: {
+    readonly groupId: string;
+    readonly topics?: readonly string[];
+  }): Promise<
+    readonly {
+      readonly topic: string;
+      readonly partitions: readonly {
+        readonly partition: number;
+        readonly offset: string;
+      }[];
+    }[]
+  >;
 }
 
 export interface KafkaJsClientLike {
@@ -315,6 +327,40 @@ export class KafkaJsTransportBridgeAdapter
           byPart[p.partition] = Math.max(0, Number(hw));
         }
         out[topic] = byPart;
+      }
+      return out;
+    } finally {
+      await admin.disconnect();
+    }
+  }
+
+  async getCommittedOffsets(
+    consumerGroup: string,
+    topics: readonly string[]
+  ): Promise<Readonly<Record<string, Readonly<Record<number, number>>>>> {
+    if (!this.kafkaClient.admin) return {};
+    const admin = this.kafkaClient.admin();
+    if (!admin.fetchOffsets) return {};
+    await admin.connect();
+    try {
+      const uniqueTopics = [...new Set(topics)];
+      const fetched = await admin.fetchOffsets({
+        groupId: consumerGroup,
+        topics: uniqueTopics
+      });
+      const out: Record<string, Record<number, number>> = {};
+      for (const item of fetched) {
+        const byPart: Record<number, number> = {};
+        for (const p of item.partitions) {
+          const parsed = Number(p.offset);
+          const committed = Number.isFinite(parsed) && parsed > 0 ? parsed : 0;
+          byPart[p.partition] = committed;
+          this.committedByGroupTopicPart.set(
+            `${consumerGroup}::${item.topic}::${p.partition}`,
+            committed
+          );
+        }
+        out[item.topic] = byPart;
       }
       return out;
     } finally {
