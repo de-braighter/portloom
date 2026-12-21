@@ -832,8 +832,14 @@ export class GenericPostgresJsonbStoreAdapter implements StateStorePort {
       updateAssignments.push(`"updated_at" = EXCLUDED."updated_at"`);
     }
 
-    const sql = `INSERT INTO ${this.qSchema}.${quotePgIdent(plan.table)} (${colNames.join(", ")}) VALUES (${placeholders.join(", ")}) ON CONFLICT (${quotePgIdent(plan.idColumn)}) DO UPDATE SET ${updateAssignments.join(", ")} RETURNING ${quotePgIdent(plan.optimisticLockColumn)} AS ver`;
+    const monotonicGuardSql = plan.monotonicVersionColumn
+      ? ` WHERE ${quotePgIdent(plan.table)}.${quotePgIdent(plan.monotonicVersionColumn)} IS NULL OR (EXCLUDED.${quotePgIdent(plan.monotonicVersionColumn)} IS NOT NULL AND EXCLUDED.${quotePgIdent(plan.monotonicVersionColumn)} >= ${quotePgIdent(plan.table)}.${quotePgIdent(plan.monotonicVersionColumn)})`
+      : "";
+    const sql = `INSERT INTO ${this.qSchema}.${quotePgIdent(plan.table)} (${colNames.join(", ")}) VALUES (${placeholders.join(", ")}) ON CONFLICT (${quotePgIdent(plan.idColumn)}) DO UPDATE SET ${updateAssignments.join(", ")}${monotonicGuardSql} RETURNING ${quotePgIdent(plan.optimisticLockColumn)} AS ver`;
     const res = await this.runQuery<{ ver?: number }>(sql, values);
+    if (res.rows.length === 0 && plan.monotonicVersionColumn) {
+      return 0;
+    }
     for (const ct of plan.childTables) {
       await this.replacePgChildRows(ct, id, nextData[ct.domainField]);
     }

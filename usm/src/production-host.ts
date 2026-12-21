@@ -1,5 +1,5 @@
 import type { UsmEventAndTimerOrchestrator } from "./adapters/backend/event-and-timer-worker.js";
-import type { UsmObservabilityHub } from "./adapters/backend/observability.js";
+import type { ReadinessProbe, UsmObservabilityHub } from "./adapters/backend/observability.js";
 import type { OidcJwksVerifier } from "./adapters/backend/oidc-jwks-security.js";
 import {
   GenericOpenApiHttpAdapter,
@@ -30,6 +30,7 @@ export interface UsmProductionHostOptions {
   readonly securityMode?: ProductionSecurityMode;
   readonly oidcVerifier?: OidcJwksVerifier;
   readonly observability?: UsmObservabilityHub;
+  readonly readinessProbes?: readonly ReadinessProbe[];
   readonly idempotencyStore?: IdempotencyStorePort;
   readonly sseHub?: UsmSseLivePushHub;
   readonly cors?: CorsPolicyOptions;
@@ -77,12 +78,18 @@ export class UsmProductionHost {
       );
     }
 
+    const combinedReadinessProbes: ReadinessProbe[] = [
+      ...(options.readinessProbes ?? []),
+      ...(options.kafkaConsumer ? [options.kafkaConsumer.adapter.createReadinessProbe()] : [])
+    ];
+
     this.httpAdapter = new GenericOpenApiHttpAdapter(
       options.machine,
       options.contextAdapter,
       {
         oidcVerifier: mode === "oidc" ? options.oidcVerifier : undefined,
         observability: options.observability,
+        readinessProbes: combinedReadinessProbes,
         idempotencyStore: options.idempotencyStore,
         sseHub: options.sseHub,
         cors: options.cors,

@@ -16,6 +16,10 @@ export interface CompiledFieldSemantics {
   readonly searchPort?: string;
   readonly displayField?: string;
   readonly valueField?: string;
+  readonly searchParam?: string;
+  readonly minChars?: number;
+  readonly limit?: number;
+  readonly dependsOn?: Readonly<Record<string, string>>;
 }
 
 export interface CompiledFieldDescriptor {
@@ -238,6 +242,7 @@ export interface CompiledKafkaInboundPlan {
   readonly consumerGroup?: string;
   readonly bindingId: string;
   readonly tombstoneBindingId?: string;
+  readonly isReplicaBootstrapRequired?: boolean;
   readonly messageModelId?: string;
   readonly targetIdPath?: string;
   readonly deadLetterTopic: string;
@@ -349,6 +354,8 @@ export interface StorageTablePlan {
   readonly auditColumns: boolean;
   readonly auditTrail: boolean;
   readonly isReadOnlyReplica?: boolean;
+  readonly monotonicVersionField?: string;
+  readonly monotonicVersionColumn?: string;
   readonly indexes?: readonly string[];
   readonly hierarchy?: StorageHierarchyPlan;
   readonly temporal?: StorageTemporalPlan;

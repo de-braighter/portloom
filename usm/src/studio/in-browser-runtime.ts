@@ -43,6 +43,7 @@ export interface ServerlessStudioRuntime {
   readonly backendEffects: RecordingEffectAdapter;
   readonly frontendMachine: SkeletonMachine;
   readonly frontendStore: ReactiveSnapshotStore;
+  readonly frontendEffects: GenericOpenApiFetchAdapter;
   readonly router: UrlRouterSyncAdapter;
   readonly projector: SurfaceProjector;
   readonly mcpAgent: UsmMcpAgentAdapter;
@@ -228,6 +229,7 @@ export function createServerlessStudioRuntime(
     backendEffects: beEffects,
     frontendMachine,
     frontendStore: feStore,
+    frontendEffects: fetchAdapter,
     router,
     projector,
     mcpAgent,
@@ -263,15 +265,44 @@ function normalizeHeaders(hdrs: RequestInit["headers"]): Record<string, string> 
   return out;
 }
 
+const STUDIO_QUERY_OP_SUFFIXES = new Set([
+  "eq",
+  "neq",
+  "in",
+  "like",
+  "gt",
+  "gte",
+  "lt",
+  "lte",
+  "subtreeOf"
+]);
+
 function parseSearchParams(params: URLSearchParams): SearchCriteria {
-  const reserved = new Set(["pageNumber", "pageSize", "sortBy", "sortDirection"]);
+  const reserved = new Set(["pageNumber", "pageSize", "sortBy", "sortDirection", "asOf"]);
   const filters: SearchFilterPredicate[] = [];
-  for (const [k, v] of params.entries()) {
-    if (!reserved.has(k) && v !== "") filters.push({ field: k, op: "eq", value: v });
+  for (const [rawKey, v] of params.entries()) {
+    if (reserved.has(rawKey) || v === "") continue;
+    let field = rawKey;
+    let op: SearchFilterPredicate["op"] = "eq";
+    const colonIdx = rawKey.lastIndexOf(":");
+    const dunderIdx = rawKey.lastIndexOf("__");
+    if (colonIdx > 0 && STUDIO_QUERY_OP_SUFFIXES.has(rawKey.slice(colonIdx + 1))) {
+      field = rawKey.slice(0, colonIdx);
+      op = rawKey.slice(colonIdx + 1) as SearchFilterPredicate["op"];
+    } else if (dunderIdx > 0 && STUDIO_QUERY_OP_SUFFIXES.has(rawKey.slice(dunderIdx + 2))) {
+      field = rawKey.slice(0, dunderIdx);
+      op = rawKey.slice(dunderIdx + 2) as SearchFilterPredicate["op"];
+    }
+    const parsedVal: unknown =
+      op === "in" ? v.split(",").map((s) => s.trim()).filter(Boolean) : v;
+    filters.push({ field, op, value: parsedVal });
   }
   return {
     pageNumber: params.has("pageNumber") ? Number(params.get("pageNumber")) : 0,
     pageSize: params.has("pageSize") ? Number(params.get("pageSize")) : 20,
+    sortBy: params.get("sortBy") ?? undefined,
+    sortDirection: params.get("sortDirection") === "DESC" ? "DESC" : "ASC",
+    ...(params.get("asOf") ? { asOf: params.get("asOf")! } : {}),
     filters
   };
 }

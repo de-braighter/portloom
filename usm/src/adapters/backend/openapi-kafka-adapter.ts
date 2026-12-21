@@ -14,6 +14,8 @@ import {
   InstrumentedMachineDecorator,
   formatTraceparent,
   parseOrCreateTraceContext,
+  type ReadinessCheckResult,
+  type ReadinessProbe,
   type UsmObservabilityHub
 } from "./observability.js";
 import {
@@ -52,6 +54,10 @@ export interface KafkaConsumerTransportPort {
     consumerGroup: string,
     onRecord: (record: KafkaDeliveredRecord) => Promise<void>
   ): Promise<KafkaSubscriptionHandle>;
+  getEndOffsets?(
+    topics: readonly string[]
+  ): Promise<Readonly<Record<string, Readonly<Record<number, number>>>>>;
+  committedOffset?(consumerGroup: string, topic: string, partition: number): number;
 }
 
 /**
@@ -155,6 +161,21 @@ export class InMemoryKafkaBroker implements KafkaProducerTransportPort, KafkaCon
 
   committedOffset(consumerGroup: string, topic: string, partition: number): number {
     return this.offsetsByGroup.get(`${consumerGroup}::${topic}::${partition}`) ?? 0;
+  }
+
+  async getEndOffsets(
+    topics: readonly string[]
+  ): Promise<Readonly<Record<string, Readonly<Record<number, number>>>>> {
+    const out: Record<string, Record<number, number>> = {};
+    for (const topic of topics) {
+      const partitions = this.ensureTopic(topic);
+      const partOffsets: Record<number, number> = {};
+      for (let p = 0; p < partitions.length; p++) {
+        partOffsets[p] = partitions[p]!.length;
+      }
+      out[topic] = partOffsets;
+    }
+    return out;
   }
 
   private ensureTopic(topic: string): KafkaDeliveredRecord[][] {
@@ -478,8 +499,18 @@ export type KafkaConsumeOutcome =
  * dispatches `1:1 + Delta` commands into `SkeletonMachine`, broadcasts SSE live-push updates,
  * and routes poison messages to `<topic>.DLT` + `usm_dead_letters` without stalling partitions.
  */
+export interface ReplicaPartitionWatermarkProgress {
+  readonly topic: string;
+  readonly partition: number;
+  readonly targetEndOffset: number;
+  currentNextOffset: number;
+}
+
 export class GenericOpenApiKafkaConsumerAdapter {
   private readonly consumerPlansByTopic = new Map<string, CompiledKafkaInboundPlan[]>();
+  private readonly requiredBootstrapTopics = new Set<string>();
+  private readonly pendingBootstrapWatermarks = new Map<string, ReplicaPartitionWatermarkProgress>();
+  private consumerStarted = false;
   private readonly ledger: OperationalLedgerPort;
   private readonly portTarget: SkeletonMachine | InstrumentedMachineDecorator;
   private readonly defaultConsumerGroup: string;
@@ -523,18 +554,101 @@ export class GenericOpenApiKafkaConsumerAdapter {
       const list = this.consumerPlansByTopic.get(plan.topic) ?? [];
       list.push(plan);
       this.consumerPlansByTopic.set(plan.topic, list);
+      if (plan.isReplicaBootstrapRequired) {
+        this.requiredBootstrapTopics.add(plan.topic);
+      }
     }
+  }
+
+  getReplicaReadinessStatus(): {
+    readonly ready: boolean;
+    readonly requiredTopics: readonly string[];
+    readonly laggingPartitions: readonly Readonly<ReplicaPartitionWatermarkProgress>[];
+    readonly detail: string;
+  } {
+    if (this.requiredBootstrapTopics.size === 0) {
+      return {
+        ready: true,
+        requiredTopics: [],
+        laggingPartitions: [],
+        detail: "No master-data replica bootstrap topics required"
+      };
+    }
+    if (!this.consumerStarted) {
+      return {
+        ready: false,
+        requiredTopics: [...this.requiredBootstrapTopics],
+        laggingPartitions: [],
+        detail: `Waiting for Kafka master-data consumer start (${[...this.requiredBootstrapTopics].join(", ")})`
+      };
+    }
+    const lagging = [...this.pendingBootstrapWatermarks.values()].map((w) => ({ ...w }));
+    if (lagging.length > 0) {
+      const summary = lagging
+        .map((w) => `${w.topic}[p${w.partition} ${w.currentNextOffset}/${w.targetEndOffset}]`)
+        .join(", ");
+      return {
+        ready: false,
+        requiredTopics: [...this.requiredBootstrapTopics],
+        laggingPartitions: lagging,
+        detail: `Catching up master-data high-watermarks: ${summary}`
+      };
+    }
+    return {
+      ready: true,
+      requiredTopics: [...this.requiredBootstrapTopics],
+      laggingPartitions: [],
+      detail: "All master-data replicas caught up to boot high-watermark"
+    };
+  }
+
+  createReadinessProbe(probeName = "kafka-masterdata-replicas"): ReadinessProbe {
+    return (): ReadinessCheckResult => {
+      const st = this.getReplicaReadinessStatus();
+      return {
+        name: probeName,
+        ready: st.ready,
+        detail: st.detail
+      };
+    };
   }
 
   async start(consumerTransport: KafkaConsumerTransportPort): Promise<void> {
     const topicsByGroup = new Map<string, string[]>();
+    const groupByRequiredTopic = new Map<string, string>();
     for (const [topic, plans] of this.consumerPlansByTopic.entries()) {
       for (const p of plans) {
         const group = p.consumerGroup ?? this.defaultConsumerGroup;
         const arr = topicsByGroup.get(group) ?? [];
         if (!arr.includes(topic)) arr.push(topic);
         topicsByGroup.set(group, arr);
+        if (p.isReplicaBootstrapRequired && !groupByRequiredTopic.has(topic)) {
+          groupByRequiredTopic.set(topic, group);
+        }
       }
+    }
+
+    this.pendingBootstrapWatermarks.clear();
+    if (this.requiredBootstrapTopics.size > 0 && consumerTransport.getEndOffsets) {
+      const endOffsets = await consumerTransport.getEndOffsets([...this.requiredBootstrapTopics]);
+      for (const topic of this.requiredBootstrapTopics) {
+        const partMap = endOffsets[topic] ?? {};
+        const group = groupByRequiredTopic.get(topic) ?? this.defaultConsumerGroup;
+        for (const [partStr, targetEnd] of Object.entries(partMap)) {
+          const partition = Number(partStr);
+          const endNum = Number(targetEnd);
+          const committed = consumerTransport.committedOffset?.(group, topic, partition) ?? 0;
+          if (endNum > committed) {
+            this.pendingBootstrapWatermarks.set(`${topic}:${partition}`, {
+              topic,
+              partition,
+              targetEndOffset: endNum,
+              currentNextOffset: committed
+            });
+          }
+        }
+      }
+      this.consumerStarted = true;
     }
 
     for (const [group, topics] of topicsByGroup.entries()) {
@@ -543,6 +657,8 @@ export class GenericOpenApiKafkaConsumerAdapter {
       });
       this.activeHandles.push(handle);
     }
+
+    this.consumerStarted = true;
   }
 
   async stop(): Promise<void> {
@@ -554,8 +670,22 @@ export class GenericOpenApiKafkaConsumerAdapter {
   async processRecord(record: KafkaDeliveredRecord): Promise<readonly KafkaConsumeOutcome[]> {
     const plans = this.consumerPlansByTopic.get(record.topic) ?? [];
     const outcomes: KafkaConsumeOutcome[] = [];
-    for (const plan of plans) {
-      outcomes.push(await this.processRecordForPlan(record, plan));
+    try {
+      for (const plan of plans) {
+        outcomes.push(await this.processRecordForPlan(record, plan));
+      }
+    } finally {
+      const wmKey = `${record.topic}:${record.partition}`;
+      const wm = this.pendingBootstrapWatermarks.get(wmKey);
+      if (wm) {
+        const nextOff = Number(record.offset) + 1;
+        if (Number.isFinite(nextOff) && nextOff > wm.currentNextOffset) {
+          wm.currentNextOffset = nextOff;
+        }
+        if (wm.currentNextOffset >= wm.targetEndOffset) {
+          this.pendingBootstrapWatermarks.delete(wmKey);
+        }
+      }
     }
     return outcomes;
   }

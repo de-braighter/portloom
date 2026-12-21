@@ -753,10 +753,7 @@ ${USM_WEB_DESIGN_SYSTEM_CSS}
           machine: rt.frontendMachine,
           store: rt.frontendStore,
           projector: rt.projector,
-          effects: {
-            emit: (portId, payload) =>
-              rt.loopbackFetch("http://usm.studio.local/api/customers").then((r) => r.json())
-          }
+          effects: rt.frontendEffects
         });
         unmountDom = domAdapter.mount(mountEl);
         await rt.router.navigate("/orders");

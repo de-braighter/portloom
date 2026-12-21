@@ -108,6 +108,26 @@ export function compileFrontendModule(
       mRaw["delta"] as JsonObj | undefined,
       contracts
     );
+
+    const registerSemanticSearchPorts = (
+      fieldMap: Readonly<Record<string, CompiledFieldDescriptor>>
+    ): void => {
+      for (const desc of Object.values(fieldMap)) {
+        if (desc.semantics?.searchPort) {
+          const sp = desc.semantics.searchPort;
+          const { contract, operation } = resolveContractOperation(
+            contracts,
+            sp,
+            `models.${modelName}.semantics`
+          );
+          openapiCalls[sp] = toHttpCallPlan(contract, operation);
+          requiredEffectPorts.add(sp);
+        }
+        if (desc.properties) registerSemanticSearchPorts(desc.properties);
+        if (desc.items?.properties) registerSemanticSearchPorts(desc.items.properties);
+      }
+    };
+    registerSemanticSearchPorts(modelFieldsMap[modelName]!);
   }
 
   const scopeModels: ScopeModelsMap = modelFieldsMap;

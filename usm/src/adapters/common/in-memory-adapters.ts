@@ -356,6 +356,23 @@ export class InMemoryStateStoreAdapter implements StateStorePort {
       this.tables.set(model, table);
     }
     const existing = table.get(id);
+    const plan = this.persistencePlans.get(model);
+    if (existing && plan?.monotonicVersionField) {
+      const existingVer = existing.data[plan.monotonicVersionField];
+      const incomingVer = nextData[plan.monotonicVersionField];
+      if (existingVer !== undefined && existingVer !== null) {
+        if (incomingVer === undefined || incomingVer === null) {
+          return 0;
+        }
+        const isStale =
+          typeof incomingVer === "number" && typeof existingVer === "number"
+            ? incomingVer < existingVer
+            : String(incomingVer) < String(existingVer);
+        if (isStale) {
+          return 0;
+        }
+      }
+    }
     const nextVersion = (existing?.version ?? 0) + 1;
     table.set(id, {
       id,

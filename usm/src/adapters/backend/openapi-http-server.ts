@@ -14,6 +14,8 @@ import {
   InstrumentedMachineDecorator,
   formatTraceparent,
   parseOrCreateTraceContext,
+  type ReadinessCheckResult,
+  type ReadinessProbe,
   type UsmObservabilityHub
 } from "./observability.js";
 import { OidcSecurityError, type OidcJwksVerifier } from "./oidc-jwks-security.js";
@@ -240,6 +242,7 @@ export class GenericOpenApiHttpAdapter {
   private readonly matchers: readonly CompiledRouteMatcher[];
   private readonly oidcVerifier?: OidcJwksVerifier;
   private readonly observability?: UsmObservabilityHub;
+  private readonly readinessProbes: readonly ReadinessProbe[];
   private readonly maxBodyBytes: number;
   private readonly idempotencyStore: IdempotencyStorePort;
   private readonly cors?: CorsPolicyOptions;
@@ -263,6 +266,7 @@ export class GenericOpenApiHttpAdapter {
     options?: {
       readonly oidcVerifier?: OidcJwksVerifier;
       readonly observability?: UsmObservabilityHub;
+      readonly readinessProbes?: readonly ReadinessProbe[];
       readonly maxBodyBytes?: number;
       readonly idempotencyStore?: IdempotencyStorePort;
       readonly sseHub?: UsmSseLivePushHub;
@@ -273,6 +277,7 @@ export class GenericOpenApiHttpAdapter {
     this.matchers = routes.map((plan) => compilePathMatcher(plan));
     this.oidcVerifier = options?.oidcVerifier;
     this.observability = options?.observability;
+    this.readinessProbes = options?.readinessProbes ?? [];
     this.maxBodyBytes = options?.maxBodyBytes ?? DEFAULT_MAX_BODY_BYTES;
     this.idempotencyStore = options?.idempotencyStore ?? new InMemoryIdempotencyStore();
     this.sseHub = options?.sseHub ?? new UsmSseLivePushHub();
@@ -401,12 +406,26 @@ export class GenericOpenApiHttpAdapter {
         this.sendJson(res, 503, { status: "DRAINING", checks: [] });
         return;
       }
-      const readiness = this.observability
-        ? await this.observability.evaluateReadiness()
-        : { ready: true, checks: [] };
-      this.sendJson(res, readiness.ready ? 200 : 503, {
-        status: readiness.ready ? "READY" : "NOT_READY",
-        checks: readiness.checks
+      const obsChecks = this.observability
+        ? (await this.observability.evaluateReadiness()).checks
+        : [];
+      const extraChecks: ReadinessCheckResult[] = [];
+      for (const probe of this.readinessProbes) {
+        try {
+          extraChecks.push(await probe());
+        } catch (err) {
+          extraChecks.push({
+            name: "readiness-probe",
+            ready: false,
+            detail: err instanceof Error ? err.message : "Probe threw exception"
+          });
+        }
+      }
+      const allChecks = [...obsChecks, ...extraChecks];
+      const ready = allChecks.every((c) => c.ready);
+      this.sendJson(res, ready ? 200 : 503, {
+        status: ready ? "READY" : "NOT_READY",
+        checks: allChecks
       });
       return;
     }

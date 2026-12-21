@@ -589,9 +589,15 @@ export class GenericSqliteJsonStoreAdapter implements StateStorePort {
     }
 
     const placeholders = colNames.map(() => "?").join(", ");
-    const sql = `INSERT INTO ${quoteIdent(plan.table)} (${colNames.join(", ")}) VALUES (${placeholders}) ON CONFLICT (${quoteIdent(plan.idColumn)}) DO UPDATE SET ${updateAssignments.join(", ")} RETURNING ${quoteIdent(plan.optimisticLockColumn)} AS ver`;
+    const monotonicGuardSql = plan.monotonicVersionColumn
+      ? ` WHERE ${quoteIdent(plan.table)}.${quoteIdent(plan.monotonicVersionColumn)} IS NULL OR (excluded.${quoteIdent(plan.monotonicVersionColumn)} IS NOT NULL AND excluded.${quoteIdent(plan.monotonicVersionColumn)} >= ${quoteIdent(plan.table)}.${quoteIdent(plan.monotonicVersionColumn)})`
+      : "";
+    const sql = `INSERT INTO ${quoteIdent(plan.table)} (${colNames.join(", ")}) VALUES (${placeholders}) ON CONFLICT (${quoteIdent(plan.idColumn)}) DO UPDATE SET ${updateAssignments.join(", ")}${monotonicGuardSql} RETURNING ${quoteIdent(plan.optimisticLockColumn)} AS ver`;
     this.executedSqlLog.push(sql);
     const row = this.db.prepare(sql).get(...values) as { readonly ver?: number } | undefined;
+    if (!row && plan.monotonicVersionColumn) {
+      return 0;
+    }
     for (const ct of plan.childTables) {
       this.replaceChildRows(ct, id, nextData[ct.domainField]);
     }

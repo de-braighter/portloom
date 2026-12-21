@@ -472,18 +472,42 @@ export class UsmMcpAgentAdapter {
         const query = typeof args["query"] === "string" ? args["query"] : undefined;
         const sem: CompiledFieldSemantics | undefined =
           this.opts.skeleton.models[modelId]?.fields[fieldName]?.semantics;
-        if (!sem || sem.kind !== "lookup" || !sem.searchPort) {
+        if (!sem || (sem.kind !== "lookup" && sem.kind !== "autocomplete") || !sem.searchPort) {
           return {
             ok: false,
             body: {
               errorCode: "NOT_A_LOOKUP_FIELD",
-              message: `Field '${modelId}.${fieldName}' has no lookup searchPort`
+              message: `Field '${modelId}.${fieldName}' has no lookup or autocomplete searchPort`
             }
           };
         }
+        const snap = this.opts.store.getSnapshot();
+        const modelData = (snap.bundle[modelId] as JsonObj | undefined) ?? {};
+        const lookupPayload: JsonObj = {};
+        if (sem.dependsOn) {
+          for (const [qParam, localParentField] of Object.entries(sem.dependsOn)) {
+            const parentVal = modelData[localParentField];
+            if (parentVal === undefined || parentVal === null || parentVal === "") {
+              return {
+                ok: false,
+                body: {
+                  errorCode: "MISSING_PARENT_SELECTION",
+                  message: `Field '${modelId}.${fieldName}' depends on '${localParentField}', which is not selected yet`
+                }
+              };
+            }
+            lookupPayload[qParam] = String(parentVal);
+          }
+        }
+        if (query && query.trim() !== "") {
+          lookupPayload[sem.searchParam ?? "q"] = query.trim();
+        }
+        if (sem.limit) {
+          lookupPayload["pageSize"] = sem.limit;
+        }
         const rawResp = (await this.opts.effects.emit(
           sem.searchPort,
-          query ? { q: query } : {},
+          lookupPayload,
           {
             moduleId: this.opts.skeleton.moduleId,
             modelId,

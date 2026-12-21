@@ -20,6 +20,7 @@ export interface WebDomDesignSystemOptions {
   readonly projector: SurfaceProjector;
   readonly effects?: EffectOutPort;
   readonly messages?: Readonly<Record<string, string>>;
+  readonly autocompleteDebounceMs?: number;
 }
 
 export interface LookupOption {
@@ -318,6 +319,9 @@ export class WebDomDesignSystemAdapter {
   private readonly doc: Document;
   private readonly lookupCache = new Map<string, readonly LookupOption[]>();
   private readonly lookupInFlight = new Set<string>();
+  private readonly resolvedLabels = new Map<string, string>();
+  private readonly autocompleteQueries = new Map<string, string>();
+  private readonly autocompleteTimers = new Map<string, ReturnType<typeof setTimeout>>();
   private unsubscribe?: () => void;
 
   constructor(private readonly opts: WebDomDesignSystemOptions) {
@@ -621,20 +625,134 @@ export class WebDomDesignSystemAdapter {
           wrap.appendChild(cb);
           wrap.appendChild(label);
           control = cb;
-        } else if (field.semantics?.kind === "lookup" && field.semantics.searchPort) {
-          this.ensureLookupLoaded(field.semantics);
+        } else if (
+          (field.semantics?.kind === "autocomplete" ||
+            (field.semantics?.kind === "lookup" && Boolean(field.semantics.searchParam))) &&
+          field.semantics?.searchPort
+        ) {
+          const sem = field.semantics;
+          const fieldKey = `${modelId}.${field.name}`;
+          const currentQuery = this.autocompleteQueries.get(fieldKey) ?? "";
+          const minChars = sem.minChars ?? 0;
+          const isBlocked = Boolean(field.lookupBlockedByMissingParent);
+
+          const searchInp = d.createElement("input");
+          searchInp.type = "search";
+          searchInp.className = "usm-input";
+          searchInp.placeholder = isBlocked
+            ? t("common.selectParentFirst")
+            : t("common.typeToSearch");
+          searchInp.value = currentQuery;
+          searchInp.disabled = !field.editable || isBlocked;
+          searchInp.setAttribute("data-usm-autocomplete-input", fieldKey);
+          searchInp.setAttribute("data-usm-focus-key", `${focusKey}__query`);
+
+          const buildAutoPayload = (qText: string): JsonObj => {
+            const p: JsonObj = { ...(field.lookupFilterParams ?? {}) };
+            const sParam = sem.searchParam ?? "q";
+            if (qText.trim() !== "") {
+              p[sParam] = qText.trim();
+            }
+            p["pageSize"] = sem.limit ?? 20;
+            return p;
+          };
+
+          searchInp.addEventListener("input", () => {
+            const nextQ = searchInp.value;
+            this.autocompleteQueries.set(fieldKey, nextQ);
+            const prevTimer = this.autocompleteTimers.get(fieldKey);
+            if (prevTimer) clearTimeout(prevTimer);
+
+            const fire = () => {
+              this.autocompleteTimers.delete(fieldKey);
+              if (nextQ.trim().length >= minChars && !isBlocked) {
+                this.ensureLookupLoaded(sem, buildAutoPayload(nextQ), true);
+              } else {
+                this.opts.store.setPortPending(`__autocomplete_q_${fieldKey}`, false);
+              }
+            };
+
+            const debounceMs = this.opts.autocompleteDebounceMs ?? 0;
+            if (debounceMs > 0) {
+              this.autocompleteTimers.set(fieldKey, setTimeout(fire, debounceMs));
+            } else {
+              fire();
+            }
+          });
+
           const sel = d.createElement("select");
           sel.className = "usm-select";
           sel.id = inputId;
-          sel.disabled = !field.editable;
+          sel.disabled = !field.editable || isBlocked;
+          sel.setAttribute("data-usm-autocomplete-select", fieldKey);
           sel.setAttribute("data-usm-focus-key", focusKey);
 
           const placeholder = d.createElement("option");
           placeholder.value = "";
-          placeholder.textContent = `— ${t("common.pleaseSelect")} —`;
+          placeholder.textContent = isBlocked
+            ? `— ${t("common.selectParentFirst")} —`
+            : currentQuery.trim().length < minChars
+              ? `— ${t("common.typeToSearch")} —`
+              : `— ${t("common.pleaseSelect")} —`;
           sel.appendChild(placeholder);
 
-          const options = this.lookupCache.get(field.semantics.searchPort) ?? [];
+          let options: readonly LookupOption[] = [];
+          if (!isBlocked && currentQuery.trim().length >= minChars) {
+            const autoPayload = buildAutoPayload(currentQuery);
+            const cacheKey = this.buildLookupCacheKey(sem.searchPort!, autoPayload);
+            this.ensureLookupLoaded(sem, autoPayload);
+            options = this.lookupCache.get(cacheKey) ?? [];
+          }
+
+          const selectedValStr =
+            field.value === undefined || field.value === null ? "" : String(field.value);
+          if (selectedValStr && !options.some((o) => o.value === selectedValStr)) {
+            const remembered =
+              this.resolvedLabels.get(`${sem.searchPort}::${selectedValStr}`) ?? selectedValStr;
+            const currentOpt = d.createElement("option");
+            currentOpt.value = selectedValStr;
+            currentOpt.textContent = remembered;
+            currentOpt.selected = true;
+            sel.appendChild(currentOpt);
+          }
+
+          for (const optItem of options) {
+            const opt = d.createElement("option");
+            opt.value = optItem.value;
+            opt.textContent = optItem.label;
+            if (selectedValStr === optItem.value) opt.selected = true;
+            sel.appendChild(opt);
+          }
+          sel.addEventListener("change", () => dispatchPatch(sel.value));
+
+          wrap.appendChild(label);
+          wrap.appendChild(searchInp);
+          wrap.appendChild(sel);
+          control = sel;
+        } else if (field.semantics?.kind === "lookup" && field.semantics.searchPort) {
+          const isBlocked = Boolean(field.lookupBlockedByMissingParent);
+          const lookupPayload: JsonObj = {
+            ...(field.lookupFilterParams ?? {}),
+            ...(field.semantics.limit ? { pageSize: field.semantics.limit } : {})
+          };
+          const cacheKey = this.buildLookupCacheKey(field.semantics.searchPort, lookupPayload);
+          if (!isBlocked) {
+            this.ensureLookupLoaded(field.semantics, lookupPayload);
+          }
+          const sel = d.createElement("select");
+          sel.className = "usm-select";
+          sel.id = inputId;
+          sel.disabled = !field.editable || isBlocked;
+          sel.setAttribute("data-usm-focus-key", focusKey);
+
+          const placeholder = d.createElement("option");
+          placeholder.value = "";
+          placeholder.textContent = isBlocked
+            ? `— ${t("common.selectParentFirst")} —`
+            : `— ${t("common.pleaseSelect")} —`;
+          sel.appendChild(placeholder);
+
+          const options = isBlocked ? [] : (this.lookupCache.get(cacheKey) ?? []);
           for (const optItem of options) {
             const opt = d.createElement("option");
             opt.value = optItem.value;
@@ -896,14 +1014,28 @@ export class WebDomDesignSystemAdapter {
     };
   }
 
-  private ensureLookupLoaded(sem: CompiledFieldSemantics): void {
+  private buildLookupCacheKey(port: string, payload: JsonObj): string {
+    const keys = Object.keys(payload).sort();
+    if (keys.length === 0) return port;
+    const normalized: Record<string, unknown> = {};
+    for (const k of keys) normalized[k] = payload[k];
+    return `${port}::${JSON.stringify(normalized)}`;
+  }
+
+  private ensureLookupLoaded(
+    sem: CompiledFieldSemantics,
+    payload: JsonObj = {},
+    forceReload = false
+  ): void {
     const port = sem.searchPort;
-    if (!port || this.lookupCache.has(port) || this.lookupInFlight.has(port) || !this.opts.effects) {
+    if (!port || !this.opts.effects) return;
+    const cacheKey = this.buildLookupCacheKey(port, payload);
+    if ((!forceReload && this.lookupCache.has(cacheKey)) || this.lookupInFlight.has(cacheKey)) {
       return;
     }
-    this.lookupInFlight.add(port);
+    this.lookupInFlight.add(cacheKey);
     void this.opts.effects
-      .emit(port, {}, {
+      .emit(port, payload, {
         moduleId: "lookup",
         modelId: "lookup",
         aggregateId: "lookup",
@@ -916,17 +1048,21 @@ export class WebDomDesignSystemAdapter {
         const items = Array.isArray(obj["data"]) ? (obj["data"] as readonly JsonObj[]) : [];
         const valField = sem.valueField ?? "id";
         const dispField = sem.displayField ?? "name";
-        const mapped: LookupOption[] = items.map((it) => ({
-          value: String(it[valField] ?? ""),
-          label: String(it[dispField] ?? it[valField] ?? "")
-        }));
-        this.lookupCache.set(port, mapped);
-        this.lookupInFlight.delete(port);
+        const mapped: LookupOption[] = items.map((it) => {
+          const v = String(it[valField] ?? "");
+          const l = String(it[dispField] ?? it[valField] ?? "");
+          if (v) {
+            this.resolvedLabels.set(`${port}::${v}`, l);
+          }
+          return { value: v, label: l };
+        });
+        this.lookupCache.set(cacheKey, mapped);
+        this.lookupInFlight.delete(cacheKey);
         // Trigger re-render with loaded lookup labels
-        this.opts.store.setPortPending(`__lookup_done_${port}`, false);
+        this.opts.store.setPortPending(`__lookup_done_${cacheKey}`, false);
       })
       .catch(() => {
-        this.lookupInFlight.delete(port);
+        this.lookupInFlight.delete(cacheKey);
       });
   }
 
@@ -940,8 +1076,14 @@ export class WebDomDesignSystemAdapter {
     if (val === undefined || val === null || val === "") {
       return d.createTextNode("—");
     }
-    if (sem?.kind === "lookup" && sem.searchPort) {
-      this.ensureLookupLoaded(sem);
+    if ((sem?.kind === "lookup" || sem?.kind === "autocomplete") && sem.searchPort) {
+      const remembered = this.resolvedLabels.get(`${sem.searchPort}::${String(val)}`);
+      if (remembered) {
+        return d.createTextNode(remembered);
+      }
+      if (sem.kind === "lookup" && !sem.dependsOn && !sem.searchParam) {
+        this.ensureLookupLoaded(sem, sem.limit ? { pageSize: sem.limit } : {});
+      }
       const hit = this.lookupCache
         .get(sem.searchPort)
         ?.find((o) => o.value === String(val));

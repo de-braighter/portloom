@@ -27,6 +27,8 @@ export interface ProjectedFieldNode {
   readonly minimum?: number;
   readonly maximum?: number;
   readonly semantics?: CompiledFieldSemantics;
+  readonly lookupFilterParams?: Readonly<Record<string, string>>;
+  readonly lookupBlockedByMissingParent?: boolean;
   readonly itemFields?: Readonly<Record<string, CompiledFieldDescriptor>>;
   readonly customWidget?: string;
 }
@@ -367,6 +369,19 @@ export class SurfaceProjector {
       errors.push(...serverErrs);
 
       const kind = desc.semantics?.kind ?? desc.type;
+      let lookupFilterParams: Record<string, string> | undefined;
+      let lookupBlockedByMissingParent = false;
+      if (desc.semantics?.dependsOn) {
+        lookupFilterParams = {};
+        for (const [queryParam, localParentField] of Object.entries(desc.semantics.dependsOn)) {
+          const parentVal = getPathValue(modelData, localParentField);
+          if (parentVal === undefined || parentVal === null || parentVal === "") {
+            lookupBlockedByMissingParent = true;
+          } else {
+            lookupFilterParams[queryParam] = String(parentVal);
+          }
+        }
+      }
 
       return {
         name: fieldName,
@@ -384,6 +399,10 @@ export class SurfaceProjector {
         minimum: desc.minimum,
         maximum: desc.maximum,
         semantics: desc.semantics,
+        ...(lookupFilterParams && Object.keys(lookupFilterParams).length > 0
+          ? { lookupFilterParams }
+          : {}),
+        ...(lookupBlockedByMissingParent ? { lookupBlockedByMissingParent: true } : {}),
         itemFields: desc.items?.properties,
         customWidget: uiDelta?.widgets?.[fieldName]
       };

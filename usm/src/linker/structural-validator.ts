@@ -122,6 +122,8 @@ const KAFKA_REPLICA_KEYS = new Set([
   "deadLetterTopic",
   "table",
   "keyFrom",
+  "versionField",
+  "readinessGate",
   "tenantField",
   "camelToSnake",
   "optimisticLockColumn",
@@ -245,6 +247,7 @@ const ROW_POLICY_PREDICATE_KEYS = new Set(["field", "op", "principalFrom", "valu
 const BACKEND_INBOUND_KEYS = new Set(["openapiBindings", "eventBindings", "messageBindings"]);
 const OPENAPI_BINDING_KEYS = new Set([
   "aggregate",
+  "referenceModel",
   "kind",
   "transitionIntent",
   "requestDelta",

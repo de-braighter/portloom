@@ -640,9 +640,27 @@ export function compileBackendModule(
       addIndexCol(vfCol.columnName);
     }
 
+    let monotonicVersionField: string | undefined;
+    let monotonicVersionColumn: string | undefined;
+    if (typeof kr["versionField"] === "string") {
+      monotonicVersionField = kr["versionField"].trim();
+      const mvCol = baseReplicaPlan.columnByDomainField[monotonicVersionField];
+      if (!mvCol) {
+        throw new SkeletonCompileError(
+          "UNKNOWN_VAR_PATH",
+          `${krLoc}.versionField '${monotonicVersionField}' does not exist as a persisted column on '${refName}'`,
+          `${krLoc}.versionField`
+        );
+      }
+      monotonicVersionColumn = mvCol.columnName;
+    }
+
     persistencePlans[refName] = {
       ...baseReplicaPlan,
       isReadOnlyReplica: true,
+      ...(monotonicVersionField && monotonicVersionColumn
+        ? { monotonicVersionField, monotonicVersionColumn }
+        : {}),
       ...(hierarchyPlan ? { hierarchy: hierarchyPlan } : {}),
       ...(temporalPlan ? { temporal: temporalPlan } : {}),
       ...(indexCols.length > 0 ? { indexes: indexCols } : {})
@@ -701,6 +719,7 @@ export function compileBackendModule(
       ...(typeof kr["consumerGroup"] === "string" ? { consumerGroup: kr["consumerGroup"] } : {}),
       bindingId: upsertBindingId,
       tombstoneBindingId: deleteBindingId,
+      isReplicaBootstrapRequired: kr["readinessGate"] !== false,
       ...(wireMessageModelId ? { messageModelId: wireMessageModelId } : {}),
       targetIdPath: keyFrom,
       deadLetterTopic:
@@ -2255,7 +2274,7 @@ export function compileBackendModule(
     };
   }
 
-  // Pass 5b: Compile Inbound OpenAPI Bindings & HTTP Route Table
+  // Pass 5b: Compile Inbound OpenAPI Bindings & HTTP Route Table (supports both domain aggregates and read-only referenceModels!)
   for (const [portRef, bindRawVal] of Object.entries(rawInbound)) {
     const b = bindRawVal as JsonObj;
     const { contract, operation } = resolveContractOperation(
@@ -2263,18 +2282,30 @@ export function compileBackendModule(
       portRef,
       `inbound.openapiBindings.${portRef}`
     );
-    const aggName = String(b["aggregate"] ?? "");
+    const explicitRefName =
+      typeof b["referenceModel"] === "string" ? b["referenceModel"] : undefined;
+    const aggName = explicitRefName ?? String(b["aggregate"] ?? "");
     const aggModel = models[aggName];
     const machine = machines[aggName];
-    if (!aggModel || !machine) {
+    const isRefModel =
+      Boolean(explicitRefName) || (Boolean(aggModel) && !machine && Object.hasOwn(rawReferenceModels, aggName));
+
+    if (!aggModel || (!machine && !isRefModel)) {
       throw new SkeletonCompileError(
         "PORT_CONTRACT_MISMATCH",
-        `Inbound binding '${portRef}' references unknown aggregate '${aggName}'`,
+        `Inbound binding '${portRef}' references unknown aggregate or referenceModel '${aggName}'`,
         `inbound.openapiBindings.${portRef}`
       );
     }
 
     const kind = b["kind"] as CompiledBindingPlan["kind"];
+    if (isRefModel && kind !== "read" && kind !== "search") {
+      throw new SkeletonCompileError(
+        "PORT_CONTRACT_MISMATCH",
+        `Inbound binding '${portRef}' cannot expose '${kind}' on read-only referenceModel '${aggName}' (only 'read' and 'search' are permitted)`,
+        `inbound.openapiBindings.${portRef}`
+      );
+    }
     const transitionIntent = typeof b["transitionIntent"] === "string" ? b["transitionIntent"] : undefined;
 
     const reqTargetFields = operation.requestSchema

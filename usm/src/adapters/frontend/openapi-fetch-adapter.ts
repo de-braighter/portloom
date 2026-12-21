@@ -103,12 +103,21 @@ function buildRequestUrl(
     path = path.replace(`{${pName}}`, encodeURIComponent(String(val ?? "")));
   }
 
+  const pathParamSet = new Set(plan.pathParams);
   const fullUrl = new URL(path, baseUrl.endsWith("/") ? baseUrl : `${baseUrl}/`);
   if (plan.method === "GET") {
     for (const qName of plan.queryParams) {
       const val = payload[qName] ?? params[qName];
       if (val !== undefined && val !== null && val !== "") {
-        fullUrl.searchParams.set(qName, String(val));
+        fullUrl.searchParams.set(qName, Array.isArray(val) ? val.join(",") : String(val));
+      }
+    }
+    for (const [k, val] of Object.entries(payload)) {
+      if (pathParamSet.has(k) || fullUrl.searchParams.has(k)) continue;
+      if (val !== undefined && val !== null && val !== "" && typeof val !== "object") {
+        fullUrl.searchParams.set(k, String(val));
+      } else if (Array.isArray(val) && val.length > 0) {
+        fullUrl.searchParams.set(k, val.map(String).join(","));
       }
     }
   }

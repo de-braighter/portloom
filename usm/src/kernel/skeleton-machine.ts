@@ -133,9 +133,9 @@ export class SkeletonMachine implements DispatchPort, QueryPort {
           status: "OK",
           id,
           version: savedVersion,
-          state: "REPLICA_SYNCED",
+          state: savedVersion === 0 ? "STALE_IGNORED" : "REPLICA_SYNCED",
           data: nextReplicaData,
-          diff: nextReplicaData,
+          diff: savedVersion === 0 ? {} : nextReplicaData,
           emittedEffects: []
         };
       });
@@ -1007,15 +1007,18 @@ export class SkeletonMachine implements DispatchPort, QueryPort {
       return { ok: false, code: "NOT_FOUND", message: `Unknown binding '${envelope.bindingId}'` };
     }
     const machine = this.skeleton.machines[binding.machineId];
+    const effectiveTenantField =
+      machine?.tenantField ??
+      this.skeleton.adapterPlans.persistence?.[binding.modelId]?.tenantField;
     const principal = this.caps.context.principal();
     const now = this.caps.context.now();
-    if (machine?.tenantField && !principal.tenantId) {
+    if (effectiveTenantField && !principal.tenantId) {
       return { ok: false, code: "FORBIDDEN", message: "Tenant claim required" };
     }
     const loaded = await this.caps.store.load(binding.modelId, envelope.targetId, { asOf: now });
     if (
       !loaded ||
-      (machine?.tenantField && loaded.data[machine.tenantField] !== principal.tenantId)
+      (effectiveTenantField && loaded.data[effectiveTenantField] !== principal.tenantId)
     ) {
       return {
         ok: false,
@@ -1062,9 +1065,12 @@ export class SkeletonMachine implements DispatchPort, QueryPort {
       return { ok: false, code: "NOT_FOUND", message: `Unknown binding '${envelope.bindingId}'` };
     }
     const machine = this.skeleton.machines[binding.machineId];
+    const effectiveTenantField =
+      machine?.tenantField ??
+      this.skeleton.adapterPlans.persistence?.[binding.modelId]?.tenantField;
     const principal = this.caps.context.principal();
     const now = this.caps.context.now();
-    if (machine?.tenantField && !principal.tenantId) {
+    if (effectiveTenantField && !principal.tenantId) {
       return { ok: false, code: "FORBIDDEN", message: "Tenant claim required" };
     }
     const baseCriteria: SearchCriteria = envelope.criteria ?? { pageNumber: 0, pageSize: 20 };
@@ -1076,11 +1082,11 @@ export class SkeletonMachine implements DispatchPort, QueryPort {
     const criteria: SearchCriteria = {
       ...baseCriteria,
       asOf: baseCriteria.asOf ?? now,
-      ...(machine?.tenantField
+      ...(effectiveTenantField
         ? {
             filters: [
               ...(baseCriteria.filters ?? []),
-              { field: machine.tenantField, op: "eq", value: principal.tenantId }
+              { field: effectiveTenantField, op: "eq", value: principal.tenantId }
             ]
           }
         : {}),
@@ -1347,9 +1353,35 @@ export class SkeletonMachine implements DispatchPort, QueryPort {
         let nextBundle: JsonObj = structuredClone(loaded.data);
         const currentModel = (nextBundle[modelName] as JsonObj | undefined) ?? {};
         const updatedModel: JsonObj = { ...currentModel };
+        const changedFields = new Set<string>();
         for (const [field, val] of Object.entries(patchObj)) {
           if (Object.hasOwn(modelPlan.fields, field) && !modelPlan.fields[field]!.readOnly) {
+            if (!deepEqual(currentModel[field], val)) {
+              changedFields.add(field);
+            }
             updatedModel[field] = structuredClone(val);
+          }
+        }
+        // Cascading lookup/autocomplete reset: when a parent field changes, transitively clear dependent child selections
+        if (changedFields.size > 0) {
+          const resetQueue = [...changedFields];
+          const visitedResets = new Set<string>(changedFields);
+          while (resetQueue.length > 0) {
+            const parentField = resetQueue.shift()!;
+            for (const [candName, candDesc] of Object.entries(modelPlan.fields)) {
+              if (candDesc.readOnly || Object.hasOwn(patchObj, candName)) continue;
+              const deps = candDesc.semantics?.dependsOn;
+              if (!deps) continue;
+              if (Object.values(deps).includes(parentField)) {
+                if (updatedModel[candName] !== "" && updatedModel[candName] !== undefined) {
+                  updatedModel[candName] = "";
+                }
+                if (!visitedResets.has(candName)) {
+                  visitedResets.add(candName);
+                  resetQueue.push(candName);
+                }
+              }
+            }
           }
         }
         nextBundle[modelName] = updatedModel;
@@ -1961,18 +1993,22 @@ export class SkeletonMachine implements DispatchPort, QueryPort {
       readonly now: string;
     }
   ): JsonObj {
-    const machine = this.skeleton.machines[machineId]!;
+    const machine = this.skeleton.machines[machineId];
     const projectedRaw = projectDelta(entityData, responseDelta, this.caps.extensions);
     const projected = this.applyReadPolicies(modelId, entityData, projectedRaw, ctx);
-    const currentState = String(entityData[machine.stateField] ?? "");
-    if (affordanceField) {
-      projected[affordanceField] = computeAllowedActions(
-        machine,
-        currentState,
-        entityData,
-        ctx,
-        this.caps.extensions
-      );
+    if (machine) {
+      const currentState = String(entityData[machine.stateField] ?? "");
+      if (affordanceField) {
+        projected[affordanceField] = computeAllowedActions(
+          machine,
+          currentState,
+          entityData,
+          ctx,
+          this.caps.extensions
+        );
+      }
+    } else if (affordanceField) {
+      projected[affordanceField] = [];
     }
     if (versionField) {
       projected[versionField] = version;

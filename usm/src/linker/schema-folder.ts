@@ -304,12 +304,31 @@ export function foldModelFields(
   if (rawDelta["semantics"] && typeof rawDelta["semantics"] === "object") {
     for (const [fieldPath, semRaw] of Object.entries(rawDelta["semantics"] as JsonObj)) {
       const semObj = semRaw as JsonObj;
+      let dependsOn: Record<string, string> | undefined;
+      if (semObj["dependsOn"] && typeof semObj["dependsOn"] === "object" && !Array.isArray(semObj["dependsOn"])) {
+        dependsOn = {};
+        for (const [qParam, localSrcVal] of Object.entries(semObj["dependsOn"] as JsonObj)) {
+          const localSrc = String(localSrcVal);
+          if (!Object.hasOwn(fields, localSrc)) {
+            throw new SkeletonCompileError(
+              "UNKNOWN_VAR_PATH",
+              `semantics.${fieldPath}.dependsOn.${qParam} references unknown sibling field '${localSrc}'`,
+              `${modelLocation}.semantics.${fieldPath}.dependsOn`
+            );
+          }
+          dependsOn[qParam] = localSrc;
+        }
+      }
       const sem: CompiledFieldSemantics = {
         kind: String(semObj["kind"] ?? "text"),
         currencyField: typeof semObj["currencyField"] === "string" ? semObj["currencyField"] : undefined,
         searchPort: typeof semObj["searchPort"] === "string" ? semObj["searchPort"] : undefined,
         displayField: typeof semObj["displayField"] === "string" ? semObj["displayField"] : undefined,
-        valueField: typeof semObj["valueField"] === "string" ? semObj["valueField"] : undefined
+        valueField: typeof semObj["valueField"] === "string" ? semObj["valueField"] : undefined,
+        ...(typeof semObj["searchParam"] === "string" ? { searchParam: semObj["searchParam"] } : {}),
+        ...(typeof semObj["minChars"] === "number" ? { minChars: semObj["minChars"] } : {}),
+        ...(typeof semObj["limit"] === "number" ? { limit: semObj["limit"] } : {}),
+        ...(dependsOn && Object.keys(dependsOn).length > 0 ? { dependsOn } : {})
       };
       if (sem.searchPort) {
         resolveContractOperation(contracts, sem.searchPort, `${modelLocation}.semantics.${fieldPath}`);
