@@ -476,6 +476,7 @@ export interface CompiledSurfaceNode {
   readonly model?: string;
   readonly bindPort?: string;
   readonly filterModel?: string;
+  readonly filterIntent?: string;
   readonly rowIntent?: string;
   readonly customComponent?: string;
   readonly uiDelta?: {

@@ -1,3 +1,4 @@
+import type { PrincipalContext } from "../../kernel/ports.js";
 import { SkeletonMachine } from "../../kernel/skeleton-machine.js";
 import type { ApplicationSkeleton } from "../../kernel/skeleton-types.js";
 import {
@@ -21,6 +22,7 @@ export interface BrowserBootOptions {
   readonly fetchImpl?: typeof globalThis.fetch;
   readonly mountElement: HTMLElement;
   readonly initialRoute?: string;
+  readonly initialPrincipal?: PrincipalContext;
   readonly getHeaders?: () => Readonly<Record<string, string>>;
   readonly messages?: Readonly<Record<string, string>>;
   readonly enableLivePush?: boolean;
@@ -32,6 +34,7 @@ export async function bootBrowserFrontendApp(opts: BrowserBootOptions): Promise<
   readonly machine: SkeletonMachine;
   readonly store: ReactiveSnapshotStore;
   readonly router: UrlRouterSyncAdapter;
+  readonly setPrincipal: (principal: PrincipalContext) => void;
   readonly reloadCurrentRoute: () => Promise<void>;
   readonly dispose: () => void;
 }> {
@@ -43,7 +46,9 @@ export async function bootBrowserFrontendApp(opts: BrowserBootOptions): Promise<
   const skeleton = (await res.json()) as ApplicationSkeleton;
 
   const store = new ReactiveSnapshotStore();
-  const context = new DeterministicContextAdapter();
+  const context = new DeterministicContextAdapter(
+    opts.initialPrincipal ? { principal: opts.initialPrincipal } : undefined
+  );
   const extensions = new MapExtensionAdapter();
 
   const origin = opts.baseUrl ?? globalThis.location?.origin ?? "http://127.0.0.1:8080";
@@ -132,6 +137,9 @@ export async function bootBrowserFrontendApp(opts: BrowserBootOptions): Promise<
     machine,
     store,
     router,
+    setPrincipal: (principal: PrincipalContext) => {
+      context.setPrincipal(principal);
+    },
     reloadCurrentRoute,
     dispose: () => {
       liveSource?.close();

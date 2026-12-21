@@ -29,6 +29,9 @@ export interface ProjectedFieldNode {
   readonly semantics?: CompiledFieldSemantics;
   readonly lookupFilterParams?: Readonly<Record<string, string>>;
   readonly lookupBlockedByMissingParent?: boolean;
+  readonly subFields?: Readonly<Record<string, CompiledFieldDescriptor>>;
+  readonly additionalProperties?: CompiledFieldDescriptor;
+  readonly itemDescriptor?: CompiledFieldDescriptor;
   readonly itemFields?: Readonly<Record<string, CompiledFieldDescriptor>>;
   readonly customWidget?: string;
 }
@@ -51,6 +54,7 @@ export interface ProjectedSurfaceNode {
   readonly columns?: readonly string[];
   readonly columnSemantics?: Readonly<Record<string, CompiledFieldSemantics>>;
   readonly filterModelPath?: string;
+  readonly filterIntent?: string;
   readonly filterFields?: readonly ProjectedFieldNode[];
   readonly rows?: readonly JsonObj[];
   readonly totalCount?: number;
@@ -257,12 +261,22 @@ export class SurfaceProjector {
         }
       }
 
+      let resolvedFilterIntent = node.filterIntent;
+      if (!resolvedFilterIntent && node.filterModel) {
+        const curStateNode = this.skeleton.machines["__ui__"]?.states[currentState];
+        const matchingTr = Object.values(curStateNode?.transitions ?? {}).find(
+          (tr) => tr.patchPath === node.filterModel
+        );
+        resolvedFilterIntent = matchingTr?.intent ?? "FILTER_CHANGED";
+      }
+
       return {
         id: node.id,
         archetype: "Collection",
         columns,
         columnSemantics,
         filterModelPath: node.filterModel,
+        filterIntent: resolvedFilterIntent,
         filterFields,
         rows,
         totalCount,
@@ -403,6 +417,9 @@ export class SurfaceProjector {
           ? { lookupFilterParams }
           : {}),
         ...(lookupBlockedByMissingParent ? { lookupBlockedByMissingParent: true } : {}),
+        subFields: desc.properties,
+        additionalProperties: desc.additionalProperties,
+        itemDescriptor: desc.items,
         itemFields: desc.items?.properties,
         customWidget: uiDelta?.widgets?.[fieldName]
       };

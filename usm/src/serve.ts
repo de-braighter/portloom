@@ -32,6 +32,14 @@ import type { ApplicationSkeleton, JsonObj } from "./kernel/skeleton-types.js";
 import { generateMermaidDiagrams } from "./linker/diagram-generator.js";
 import { compileFromFile } from "./linker/index.js";
 
+export interface WorkbenchPersonaOption {
+  readonly label: string;
+  readonly subject: string;
+  readonly roles: readonly string[];
+  readonly tenantId?: string;
+  readonly claims?: JsonObj;
+}
+
 export interface WorkbenchServerOptions {
   readonly backendFiles: readonly string[];
   readonly frontendFile: string;
@@ -40,6 +48,8 @@ export interface WorkbenchServerOptions {
   readonly dbPath?: string;
   readonly seedDemoData?: boolean;
   readonly defaultPrincipal?: PrincipalContext;
+  readonly personas?: readonly WorkbenchPersonaOption[];
+  readonly messages?: Readonly<Record<string, string>>;
   readonly blobStore?: BlobClaimCheckPort;
   readonly kafkaBroker?: InMemoryKafkaBroker;
 }
@@ -226,6 +236,8 @@ export async function startUsmWorkbenchServer(opts: WorkbenchServerOptions): Pro
       studioInitialBundle,
       initialRoutePath,
       isGoldenMission,
+      personas: opts.personas,
+      messages: opts.messages,
       httpAdapters,
       outbox,
       sseHub,
@@ -450,6 +462,8 @@ async function handleHttp(
     readonly studioInitialBundle: JsonObj;
     readonly initialRoutePath: string;
     readonly isGoldenMission: boolean;
+    readonly personas?: readonly WorkbenchPersonaOption[];
+    readonly messages?: Readonly<Record<string, string>>;
     readonly httpAdapters: readonly GenericOpenApiHttpAdapter[];
     readonly outbox: TransactionalOutboxEffectAdapter;
     readonly sseHub: UsmSseLivePushHub;
@@ -469,7 +483,14 @@ async function handleHttp(
 
     if (method === "GET" && (url.pathname === "/" || url.pathname === "/index.html")) {
       res.writeHead(200, { "Content-Type": "text/html; charset=utf-8" });
-      res.end(buildHostHtml(ctx.frontendSkeleton.moduleId, ctx.isGoldenMission));
+      res.end(
+        buildHostHtml(
+          ctx.frontendSkeleton.moduleId,
+          ctx.isGoldenMission,
+          ctx.personas,
+          ctx.messages
+        )
+      );
       return;
     }
 
@@ -562,18 +583,44 @@ async function handleHttp(
   }
 }
 
-function buildHostHtml(moduleId: string, isGoldenMission = false): string {
-  const personaOptions = isGoldenMission
-    ? [
-        `<option value='lead-bern|TEAM_LEAD|{"teamId":"TEAM-BERN"}'>Nora Keller — TEAM_LEAD (Zollteam Bern, RLS: TEAM-BERN)</option>`,
-        `<option value='auditor-ch|AUDITOR|{}'>Dr. Beat Wyss — AUDITOR (Revision CH, RLS-Bypass &amp; Eskalationsfreigabe)</option>`,
-        `<option value='lead-basel|TEAM_LEAD|{"teamId":"TEAM-BASEL"}'>Lukas Steiner — TEAM_LEAD (Zollteam Basel, RLS: TEAM-BASEL)</option>`
-      ].join("\n        ")
-    : [
-        `<option value="clara-creator|ORDER_CREATOR,ORDER_APPROVER|{}">Clara &amp; Martin (Creator + Approver)</option>`,
-        `<option value="clara-creator|ORDER_CREATOR|{}">Nur ORDER_CREATOR (Storno gesperrt)</option>`,
-        `<option value="martin-approver|ORDER_APPROVER|{}">Nur ORDER_APPROVER (Storno aktiv)</option>`
-      ].join("\n        ");
+function escapeHtmlAttr(raw: string): string {
+  return raw
+    .replace(/&/g, "&amp;")
+    .replace(/'/g, "&#39;")
+    .replace(/"/g, "&quot;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;");
+}
+
+function buildHostHtml(
+  moduleId: string,
+  isGoldenMission = false,
+  personas?: readonly WorkbenchPersonaOption[],
+  customMessages?: Readonly<Record<string, string>>
+): string {
+  const personaOptions =
+    personas && personas.length > 0
+      ? personas
+          .map((p) => {
+            const val = `${p.subject}|${p.roles.join(",")}|${JSON.stringify(p.claims ?? {})}`;
+            return `<option value='${escapeHtmlAttr(val)}'>${escapeHtmlAttr(p.label)}</option>`;
+          })
+          .join("\n        ")
+      : isGoldenMission
+        ? [
+            `<option value='lead-bern|TEAM_LEAD|{"teamId":"TEAM-BERN"}'>Nora Keller — TEAM_LEAD (Zollteam Bern, RLS: TEAM-BERN)</option>`,
+            `<option value='auditor-ch|AUDITOR|{}'>Dr. Beat Wyss — AUDITOR (Revision CH, RLS-Bypass &amp; Eskalationsfreigabe)</option>`,
+            `<option value='lead-basel|TEAM_LEAD|{"teamId":"TEAM-BASEL"}'>Lukas Steiner — TEAM_LEAD (Zollteam Basel, RLS: TEAM-BASEL)</option>`
+          ].join("\n        ")
+        : [
+            `<option value="clara-creator|ORDER_CREATOR,ORDER_APPROVER|{}">Clara &amp; Martin (Creator + Approver)</option>`,
+            `<option value="clara-creator|ORDER_CREATOR|{}">Nur ORDER_CREATOR (Storno gesperrt)</option>`,
+            `<option value="martin-approver|ORDER_APPROVER|{}">Nur ORDER_APPROVER (Storno aktiv)</option>`
+          ].join("\n        ");
+
+  const mergedMessages = customMessages
+    ? { ...DEFAULT_DE_MESSAGES, ...customMessages }
+    : DEFAULT_DE_MESSAGES;
 
   return `<!DOCTYPE html>
 <html lang="de">
@@ -643,22 +690,32 @@ ${USM_WEB_DESIGN_SYSTEM_CSS}
     import { bootBrowserFrontendApp } from "/__usm/js/adapters/frontend/browser-client.js";
     import { stringify as stringifyYaml } from "/__usm/vendor/yaml/index.js";
 
-    const MESSAGES = ${JSON.stringify(DEFAULT_DE_MESSAGES)};
+    const MESSAGES = ${JSON.stringify(mergedMessages)};
     const personaSelect = document.getElementById("persona-select");
     const inspectorPanel = document.getElementById("inspector-panel");
     const inspectorPre = document.getElementById("inspector-json");
 
+    function parseSelectedPrincipal() {
+      const [subject, rolesStr, claimsJson] = personaSelect.value.split("|");
+      const roles = rolesStr ? rolesStr.split(",").filter(Boolean) : [];
+      let claims = {};
+      try { claims = claimsJson ? JSON.parse(claimsJson) : {}; } catch {}
+      return { subject, roles, claims, rawRoles: rolesStr || "", rawClaims: claimsJson || "" };
+    }
+
     function getPersonaHeaders() {
-      const [subject, roles, claimsJson] = personaSelect.value.split("|");
+      const p = parseSelectedPrincipal();
       return {
-        "x-usm-subject": subject,
-        "x-usm-roles": roles,
-        ...(claimsJson ? { "x-usm-claims": claimsJson } : {})
+        "x-usm-subject": p.subject,
+        "x-usm-roles": p.rawRoles,
+        ...(p.rawClaims ? { "x-usm-claims": p.rawClaims } : {})
       };
     }
 
+    const initialP = parseSelectedPrincipal();
     const app = await bootBrowserFrontendApp({
       mountElement: document.getElementById("usm-app"),
+      initialPrincipal: { subject: initialP.subject, roles: initialP.roles, claims: initialP.claims },
       getHeaders: getPersonaHeaders,
       messages: MESSAGES
     });
@@ -675,6 +732,8 @@ ${USM_WEB_DESIGN_SYSTEM_CSS}
 
     app.store.subscribe(() => { refreshInspector(); });
     personaSelect.addEventListener("change", async () => {
+      const nextP = parseSelectedPrincipal();
+      app.setPrincipal({ subject: nextP.subject, roles: nextP.roles, claims: nextP.claims });
       await app.reloadCurrentRoute();
       await refreshInspector();
     });

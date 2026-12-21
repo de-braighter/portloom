@@ -338,4 +338,224 @@ describe("12-Slot WebDomDesignSystemAdapter & Multi-Module Live Server", () => {
       router.dispose();
     }
   });
+
+  it("supports computed UI transitions, recursive object/additionalProperties editors, enum/boolean/primitive CompositeLists, and custom server personas", async () => {
+    const customSrv = await startUsmWorkbenchServer({
+      backendFiles: [
+        resolve(EXAMPLES_DIR, "customer.backend.yaml"),
+        resolve(EXAMPLES_DIR, "order.backend.yaml")
+      ],
+      frontendFile: resolve(EXAMPLES_DIR, "order-cockpit.frontend.yaml"),
+      port: 0,
+      personas: [
+        {
+          label: "Test Lead Persona",
+          subject: "lead@example.org",
+          roles: ["ORDER_CREATOR", "ORDER_APPROVER"],
+          claims: { orgId: "org-1" }
+        }
+      ],
+      messages: { "custom.banner": "Spezialtitel" }
+    });
+    try {
+      const html = await (await fetch(`${customSrv.baseUrl}/`)).text();
+      assert.match(html, /Test Lead Persona/);
+      assert.match(html, /Spezialtitel/);
+    } finally {
+      await customSrv.close();
+    }
+
+    const { compileFrontendModule, parseOpenApiContract } = await import("../src/index.js");
+    const oa = parseOpenApiContract("demoApi", {
+      openapi: "3.1.0",
+      info: { title: "Demo", version: "1.0.0" },
+      paths: {
+        "/api/items/{id}": {
+          get: {
+            operationId: "getItem",
+            parameters: [{ name: "id", in: "path", required: true, schema: { type: "string" } }],
+            responses: { "200": { description: "ok", content: { "application/json": { schema: { $ref: "#/components/schemas/Item" } } } } }
+          },
+          put: {
+            operationId: "saveItem",
+            parameters: [{ name: "id", in: "path", required: true, schema: { type: "string" } }],
+            requestBody: { required: true, content: { "application/json": { schema: { $ref: "#/components/schemas/SaveItemRequest" } } } },
+            responses: { "200": { description: "ok", content: { "application/json": { schema: { $ref: "#/components/schemas/Item" } } } } }
+          }
+        }
+      },
+      components: {
+        schemas: {
+          Item: {
+            type: "object",
+            properties: {
+              id: { type: "string" },
+              matrix: {
+                type: "object",
+                properties: {
+                  base: { type: "number" },
+                  allocations: { type: "object", additionalProperties: { type: "number" } }
+                }
+              },
+              tags: { type: "array", items: { type: "string" } },
+              members: {
+                type: "array",
+                items: {
+                  type: "object",
+                  required: ["name", "role", "active"],
+                  properties: {
+                    name: { type: "string" },
+                    role: { type: "string", enum: ["staff", "lead"] },
+                    active: { type: "boolean" }
+                  }
+                }
+              },
+              _actions: { type: "array", items: { type: "string" } },
+              _version: { type: "integer" }
+            }
+          },
+          SaveItemRequest: {
+            type: "object",
+            properties: {
+              matrix: { $ref: "#/components/schemas/Item/properties/matrix" },
+              tags: { type: "array", items: { type: "string" } },
+              members: { $ref: "#/components/schemas/Item/properties/members" }
+            }
+          }
+        }
+      }
+    });
+
+    const feSkel = compileFrontendModule(
+      {
+        usmVersion: "1.0",
+        kind: "FrontendModule",
+        module: "nested-editor-test",
+        contracts: { demoApi: { openapi: "./demo.yaml", affordanceField: "_actions", versionField: "_version" } },
+        models: {
+          ItemView: { $fromSchema: "demoApi#/components/schemas/Item" },
+          EditDraft: { $fromOperation: "demoApi.saveItem", ephemeral: true }
+        },
+        stateMachine: {
+          initial: "viewing",
+          states: {
+            viewing: {
+              on: {
+                OPEN_EDIT: {
+                  resetModel: "EditDraft",
+                  computed: {
+                    "EditDraft.matrix": { var: "ItemView.matrix" },
+                    "EditDraft.tags": { var: "ItemView.tags" },
+                    "EditDraft.members": { var: "ItemView.members" }
+                  },
+                  target: "editing"
+                }
+              }
+            },
+            editing: {
+              on: {
+                CANCEL: { target: "viewing" }
+              }
+            }
+          }
+        },
+        routes: [{ path: "/view", state: "viewing" }],
+        surfaces: {
+          root: {
+            archetype: "Workspace",
+            regions: {
+              detail: {
+                visibleInStates: ["viewing"],
+                archetype: "ReadView",
+                model: "ItemView",
+                uiDelta: { fields: ["matrix", "tags", "members"] },
+                triggers: [{ intent: "OPEN_EDIT", role: "primary" }]
+              }
+            }
+          },
+          overlays: [
+            {
+              id: "editDlg",
+              activeInStates: ["editing"],
+              archetype: "Dialog",
+              content: {
+                archetype: "Form",
+                model: "EditDraft",
+                uiDelta: { fields: ["matrix", "tags", "members"] }
+              },
+              triggers: [{ intent: "CANCEL", role: "neutral" }]
+            }
+          ]
+        }
+      },
+      { demoApi: oa },
+      {},
+      "hash-nested"
+    );
+
+    const store = new ReactiveSnapshotStore();
+    const context = new DeterministicContextAdapter();
+    const extensions = new MapExtensionAdapter();
+    const machine = new SkeletonMachine(feSkel, {
+      store,
+      uow: store,
+      effects: { emit: async () => ({}) },
+      context,
+      extensions
+    });
+    const projector = new SurfaceProjector(feSkel, store, context, extensions);
+    const miniDoc = new MiniDocument();
+    const container = miniDoc.createElement("div");
+    const dom = new WebDomDesignSystemAdapter({
+      doc: miniDoc as unknown as Document,
+      machine,
+      store,
+      projector
+    });
+    const unmount = dom.mount(container as unknown as HTMLElement);
+    try {
+      // Seed ItemView directly via store save & verify ReadView renders sub-table and mini-dl
+      await store.save("__ui__", "__singleton__", null, {
+        __state: "viewing",
+        ItemView: {
+          id: "i-1",
+          matrix: { base: 100, allocations: { social: 80 } },
+          tags: ["A", "B"],
+          members: [{ name: "Anna", role: "staff", active: true }]
+        },
+        EditDraft: {}
+      }, {});
+      assert.ok(container.querySelector("table"), "ReadView renders object array as sub-table");
+
+      // Trigger OPEN_EDIT -> computed pre-populates EditDraft from ItemView!
+      container.querySelector(`[data-intent="OPEN_EDIT"]`)!.trigger("click");
+      await new Promise((r) => setTimeout(r, 10));
+
+      const baseInp = container.querySelector(`[data-usm-focus-key="EditDraft.matrix.base"]`)!;
+      assert.equal(baseInp.value, "100");
+      baseInp.value = "250";
+      baseInp.trigger("input");
+      await new Promise((r) => setTimeout(r, 10));
+
+      // Add dynamic key-value entry to allocations
+      const kvKey = container.querySelector(`[data-usm-focus-key="EditDraft.matrix.allocations.__newKey"]`)!;
+      const kvVal = container.querySelector(`[data-usm-focus-key="EditDraft.matrix.allocations.__newVal"]`)!;
+      kvKey.value = "courses";
+      kvVal.value = "170";
+      container.querySelector(`[data-kv-add="EditDraft.matrix.allocations"]`)!.trigger("click");
+      await new Promise((r) => setTimeout(r, 10));
+
+      // Toggle member role select and active checkbox
+      const roleSel = container.querySelector(`[data-usm-focus-key="EditDraft.members[0].role"]`)!;
+      roleSel.value = "lead";
+      roleSel.trigger("change");
+      await new Promise((r) => setTimeout(r, 10));
+
+      const snapDraft = store.getSnapshot().bundle["EditDraft"] as Record<string, unknown>;
+      assert.deepEqual(snapDraft["matrix"], { base: 250, allocations: { social: 80, courses: 170 } });
+      assert.deepEqual(snapDraft["members"], [{ name: "Anna", role: "lead", active: true }]);
+    } finally {
+      unmount();
+    }
+  });
 });

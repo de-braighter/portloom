@@ -669,23 +669,43 @@ async function executeSemanticUiMcpStep(
   if (typeof step["navigate"] === "string") {
     await callMcpTool("usm_navigate", { url: step["navigate"] });
   }
-  if (step["patchForm"] && typeof step["patchForm"] === "object") {
-    const pf = step["patchForm"] as JsonObj;
-    await callMcpTool("usm_patch_fields", {
+  const rawPatchForm = step["patchForm"] ?? step["patchFields"];
+  if (rawPatchForm && typeof rawPatchForm === "object") {
+    const pf = rawPatchForm as JsonObj;
+    const patchOut = await callMcpTool("usm_patch_fields", {
       model: pf["model"],
       fields: pf["fields"]
     });
+    if (step["expectPatchOk"] !== undefined) {
+      assert.equal(
+        Boolean(patchOut["patchedOk"]),
+        Boolean(step["expectPatchOk"]),
+        `${label} Expected patchedOk=${String(step["expectPatchOk"])}, got ${JSON.stringify(patchOut)}`
+      );
+    }
   }
+  let triggerOutcome: JsonObj | undefined;
   if (typeof step["triggerIntent"] === "string") {
-    await callMcpTool("usm_trigger_intent", {
+    triggerOutcome = await callMcpTool("usm_trigger_intent", {
       intent: step["triggerIntent"],
       ...(step["payload"] ? { payload: step["payload"] } : {})
     });
+    if (step["expectIntentOk"] !== undefined) {
+      assert.equal(
+        Boolean(triggerOutcome["intentOk"]),
+        Boolean(step["expectIntentOk"]),
+        `${label} Expected intentOk=${String(step["expectIntentOk"])}, got ${JSON.stringify(triggerOutcome)}`
+      );
+    }
   }
 
   if (!latestSurface) {
     const inspected = await callMcpTool("usm_inspect_surface", {});
     latestSurface = inspected as unknown as McpAgentSnapshot;
+  }
+
+  if (step["expectWhere"] !== undefined) {
+    assertJsonLogicPredicates(step["expectWhere"], latestSurface as unknown as JsonObj, label);
   }
 
   if (typeof step["expectUiState"] === "string") {

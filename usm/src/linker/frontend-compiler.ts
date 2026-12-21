@@ -700,6 +700,29 @@ export function compileFrontendModule(
         }
 
         const emptyDelta = compilePortDeltaPlan([], undefined, requiredExtensions);
+        const computed: Record<string, JsonLogicAst> = {};
+        const computedOrder: string[] = [];
+        if (tRaw["computed"] && typeof tRaw["computed"] === "object") {
+          for (const [compTarget, compExpr] of Object.entries(tRaw["computed"] as JsonObj)) {
+            if (!compTarget.includes(".")) {
+              throw new SkeletonCompileError(
+                "UNKNOWN_VAR_PATH",
+                `UI transition computed target '${compTarget}' must have format '<Model>.<field>'`,
+                `${loc}.computed.${compTarget}`
+              );
+            }
+            verifyDottedModelPath(compTarget, models, `${loc}.computed.${compTarget}`);
+            computed[compTarget] = inlineAndTypecheckRule(
+              compExpr,
+              libraries,
+              scopeModels,
+              requiredExtensions,
+              `${loc}.computed.${compTarget}`,
+              compiledDecisionTables
+            ).ast;
+            computedOrder.push(compTarget);
+          }
+        }
         transitions[intent] = {
           intent,
           sourceState: stateId,
@@ -712,8 +735,8 @@ export function compileFrontendModule(
           resetModels,
           commandDelta: emptyDelta,
           patchDelta: emptyDelta,
-          computed: {},
-          computedOrder: [],
+          computed,
+          computedOrder,
           effects
         };
       }
@@ -743,6 +766,13 @@ export function compileFrontendModule(
   for (const mPlan of Object.values(models)) {
     for (const [dKey, dAst] of Object.entries(mPlan.derivations)) {
       verifyStateLiteralsInAst(dAst, knownUiStates, `rules.derivations.${mPlan.id}.${dKey}`);
+    }
+  }
+  for (const [stKey, stPlan] of Object.entries(compiledStates)) {
+    for (const [trKey, trPlan] of Object.entries(stPlan.transitions)) {
+      for (const [cTarget, cAst] of Object.entries(trPlan.computed)) {
+        verifyStateLiteralsInAst(cAst, knownUiStates, `stateMachine.${stKey}.on.${trKey}.computed.${cTarget}`);
+      }
     }
   }
 
@@ -1059,6 +1089,7 @@ function compileSurfaceTree(
       model: modelName,
       bindPort,
       filterModel: typeof rawNode["filterModel"] === "string" ? rawNode["filterModel"] : undefined,
+      filterIntent: typeof rawNode["filterIntent"] === "string" ? rawNode["filterIntent"] : undefined,
       rowIntent: typeof rawNode["rowIntent"] === "string" ? rawNode["rowIntent"] : undefined,
       customComponent,
       uiDelta,
@@ -1155,6 +1186,13 @@ function verifySurfaceTriggersAndOverlays(
   }
 
   const checkNodeIntents = (node: CompiledSurfaceNode, loc: string): void => {
+    if (node.filterIntent && !handledIntents.has(node.filterIntent)) {
+      throw new SkeletonCompileError(
+        "UNHANDLED_SURFACE_INTENT",
+        `Collection filterIntent '${node.filterIntent}' is not handled by any state`,
+        loc
+      );
+    }
     if (node.rowIntent && !handledIntents.has(node.rowIntent)) {
       throw new SkeletonCompileError(
         "UNHANDLED_SURFACE_INTENT",

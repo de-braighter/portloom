@@ -1724,50 +1724,7 @@ export class SkeletonMachine implements DispatchPort, QueryPort {
         };
       }
 
-      // Check fieldPolicies validWhen / requiredWhen if invoking an outbound command model
-      let workingLoadedData: JsonObj = loaded.data;
-      for (const eff of transition.effects) {
-        if (eff.kind === "http" && eff.inputModel) {
-          const callPlan = this.skeleton.adapterPlans.openapiCalls?.[eff.portId];
-          if (callPlan && this.skeleton.models[eff.inputModel]?.fields[callPlan.versionField]) {
-            const existingCmd = (workingLoadedData[eff.inputModel] as JsonObj | undefined) ?? {};
-            if (existingCmd[callPlan.versionField] === undefined) {
-              for (const modelVal of Object.values(workingLoadedData)) {
-                if (
-                  modelVal &&
-                  typeof modelVal === "object" &&
-                  typeof (modelVal as JsonObj)[callPlan.versionField] === "number"
-                ) {
-                  workingLoadedData = {
-                    ...workingLoadedData,
-                    [eff.inputModel]: {
-                      ...existingCmd,
-                      [callPlan.versionField]: (modelVal as JsonObj)[callPlan.versionField]
-                    }
-                  };
-                  break;
-                }
-              }
-            }
-          }
-          const violations = this.validateUiModelBeforeInvoke(
-            eff.inputModel,
-            workingLoadedData,
-            { principal, now }
-          );
-          if (violations.length > 0) {
-            return {
-              ok: false,
-              code: "INVARIANT_VIOLATION",
-              message: `Validation failed on '${eff.inputModel}'`,
-              violations,
-              currentState
-            };
-          }
-        }
-      }
-
-      let nextBundle: JsonObj = structuredClone(workingLoadedData);
+      let nextBundle: JsonObj = structuredClone(loaded.data);
       for (const resetId of transition.resetModels) {
         nextBundle[resetId] = this.buildModelDefaults(this.skeleton.models[resetId]);
       }
@@ -1792,8 +1749,63 @@ export class SkeletonMachine implements DispatchPort, QueryPort {
           setPathValue(nextBundle, transition.patchPath, structuredClone(valueToPatch));
         }
       }
+      if (transition.computedOrder.length > 0) {
+        for (const compTarget of transition.computedOrder) {
+          const ast = transition.computed[compTarget];
+          if (ast !== undefined) {
+            const val = evalJsonLogic(
+              ast,
+              { ...nextBundle, state: currentState, principal, now },
+              this.caps.extensions
+            );
+            setPathValue(nextBundle, compTarget, structuredClone(val));
+          }
+        }
+      }
 
       nextBundle = this.recomputeAllUiDerivations(nextBundle, { principal, now });
+
+      // Check fieldPolicies validWhen / requiredWhen if invoking an outbound command model
+      for (const eff of transition.effects) {
+        if (eff.kind === "http" && eff.inputModel) {
+          const callPlan = this.skeleton.adapterPlans.openapiCalls?.[eff.portId];
+          if (callPlan && this.skeleton.models[eff.inputModel]?.fields[callPlan.versionField]) {
+            const existingCmd = (nextBundle[eff.inputModel] as JsonObj | undefined) ?? {};
+            if (existingCmd[callPlan.versionField] === undefined) {
+              for (const modelVal of Object.values(nextBundle)) {
+                if (
+                  modelVal &&
+                  typeof modelVal === "object" &&
+                  typeof (modelVal as JsonObj)[callPlan.versionField] === "number"
+                ) {
+                  nextBundle = {
+                    ...nextBundle,
+                    [eff.inputModel]: {
+                      ...existingCmd,
+                      [callPlan.versionField]: (modelVal as JsonObj)[callPlan.versionField]
+                    }
+                  };
+                  break;
+                }
+              }
+            }
+          }
+          const violations = this.validateUiModelBeforeInvoke(
+            eff.inputModel,
+            nextBundle,
+            { principal, now }
+          );
+          if (violations.length > 0) {
+            return {
+              ok: false,
+              code: "INVARIANT_VIOLATION",
+              message: `Validation failed on '${eff.inputModel}'`,
+              violations,
+              currentState
+            };
+          }
+        }
+      }
 
       // Symmetric UI Decision Branching (decide.table / $useDecision / expr)
       let uiDecisionTrace: DecisionExecutionTrace | undefined;

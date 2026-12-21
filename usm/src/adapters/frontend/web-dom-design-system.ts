@@ -235,7 +235,7 @@ body {
 .usm-dialog {
   background: var(--usm-surface);
   border-radius: 10px;
-  width: min(640px, 100%);
+  width: min(920px, 100%);
   max-height: 90vh;
   overflow-y: auto;
   padding: 22px 24px;
@@ -243,6 +243,42 @@ body {
   display: flex;
   flex-direction: column;
   gap: 16px;
+}
+.usm-fieldset {
+  border: 1px solid var(--usm-border);
+  border-radius: 8px;
+  padding: 12px 14px;
+  margin: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  background: #fbfcfe;
+}
+.usm-fieldset > legend {
+  font-size: 0.85rem;
+  font-weight: 700;
+  color: var(--usm-text);
+  padding: 0 6px;
+}
+.usm-kv-row {
+  display: grid;
+  grid-template-columns: minmax(140px, 1fr) minmax(120px, 1fr) auto;
+  gap: 8px;
+  align-items: center;
+}
+.usm-mini-dl {
+  display: grid;
+  grid-template-columns: minmax(120px, 180px) 1fr;
+  gap: 4px 12px;
+  margin: 0;
+  font-size: 0.85rem;
+}
+.usm-mini-dl dt {
+  color: var(--usm-muted);
+  font-weight: 600;
+}
+.usm-mini-dl dd {
+  margin: 0;
 }
 .usm-dialog-footer {
   display: flex;
@@ -483,33 +519,57 @@ export class WebDomDesignSystemAdapter {
         if (node.filterFields && node.filterFields.length > 0) {
           const filterBar = d.createElement("div");
           filterBar.className = "usm-filter-bar";
+          const filterIntentId = node.filterIntent ?? "FILTER_CHANGED";
           for (const ff of node.filterFields) {
             const lbl = d.createElement("label");
             lbl.className = "usm-label";
             lbl.textContent = `${t(ff.labelKey)}: `;
 
-            const sel = d.createElement("select");
-            sel.className = "usm-select";
-            sel.style.width = "auto";
-            sel.setAttribute("data-usm-focus-key", `filter.${ff.name}`);
-            const allOpt = d.createElement("option");
-            allOpt.value = "";
-            allOpt.textContent = t("common.all");
-            sel.appendChild(allOpt);
-            for (const ev of ff.enumValues ?? []) {
-              const opt = d.createElement("option");
-              opt.value = String(ev);
-              opt.textContent = String(ev);
-              if (String(ff.value ?? "") === String(ev)) opt.selected = true;
-              sel.appendChild(opt);
-            }
-            sel.addEventListener("change", () => {
-              void this.opts.machine.dispatch({
-                bindingId: "FILTER_CHANGED",
-                payload: { [ff.name]: sel.value }
+            if (ff.enumValues && ff.enumValues.length > 0) {
+              const sel = d.createElement("select");
+              sel.className = "usm-select";
+              sel.style.width = "auto";
+              sel.setAttribute("data-usm-focus-key", `filter.${ff.name}`);
+              const allOpt = d.createElement("option");
+              allOpt.value = "";
+              allOpt.textContent = t("common.all");
+              sel.appendChild(allOpt);
+              for (const ev of ff.enumValues) {
+                const opt = d.createElement("option");
+                opt.value = String(ev);
+                opt.textContent = String(ev);
+                if (String(ff.value ?? "") === String(ev)) opt.selected = true;
+                sel.appendChild(opt);
+              }
+              sel.addEventListener("change", () => {
+                void this.opts.machine.dispatch({
+                  bindingId: filterIntentId,
+                  payload: { [ff.name]: sel.value || undefined }
+                });
               });
-            });
-            lbl.appendChild(sel);
+              lbl.appendChild(sel);
+            } else {
+              const inp = d.createElement("input");
+              inp.className = "usm-input";
+              inp.style.width = "140px";
+              const isNum = ff.kind === "number" || ff.kind === "integer";
+              inp.type = isNum ? "number" : "text";
+              inp.value = ff.value === undefined || ff.value === null ? "" : String(ff.value);
+              inp.setAttribute("data-usm-focus-key", `filter.${ff.name}`);
+              inp.addEventListener("change", () => {
+                const parsed =
+                  inp.value.trim() === ""
+                    ? undefined
+                    : isNum
+                      ? Number(inp.value)
+                      : inp.value.trim();
+                void this.opts.machine.dispatch({
+                  bindingId: filterIntentId,
+                  payload: { [ff.name]: parsed }
+                });
+              });
+              lbl.appendChild(inp);
+            }
             filterBar.appendChild(lbl);
           }
           card.appendChild(filterBar);
@@ -589,7 +649,7 @@ export class WebDomDesignSystemAdapter {
             const dt = d.createElement("dt");
             dt.textContent = t(f.labelKey);
             const dd = d.createElement("dd");
-            dd.appendChild(this.formatDisplayValue(f.name, f.value, modelRow, f.semantics));
+            dd.appendChild(this.formatDisplayValue(f.name, f.value, modelRow, f.semantics, true));
             dl.appendChild(dt);
             dl.appendChild(dd);
           }
@@ -981,6 +1041,21 @@ export class WebDomDesignSystemAdapter {
           wrap.appendChild(sel);
           control = sel;
         } else if (
+          field.kind === "object" &&
+          ((field.subFields && Object.keys(field.subFields).length > 0) || field.additionalProperties)
+        ) {
+          const fieldset = this.renderStructuredObjectEditor(
+            t(field.labelKey),
+            field.value,
+            field.subFields,
+            field.additionalProperties,
+            field.editable,
+            focusKey,
+            dispatchPatch
+          );
+          wrap.appendChild(fieldset);
+          control = fieldset;
+        } else if (
           field.kind === "multiline" ||
           field.kind === "markdown" ||
           (field.maxLength !== undefined && field.maxLength >= 200)
@@ -1043,6 +1118,84 @@ export class WebDomDesignSystemAdapter {
 
         const itemProps: Readonly<Record<string, CompiledFieldDescriptor>> = field.itemFields ?? {};
         const subCols = Object.values(itemProps);
+
+        // Primitive list (e.g. string[] or number[]) when itemProps has no sub-columns
+        if (subCols.length === 0) {
+          const itemDesc = field.itemDescriptor;
+          const isNumItem = itemDesc?.type === "number" || itemDesc?.type === "integer";
+          const primValues: unknown[] = Array.isArray(field.value) ? [...field.value] : [];
+          const commitPrims = (nextVals: unknown[]): void => {
+            void this.opts.machine.dispatch({
+              bindingId: "__PATCH_MODEL__",
+              payload: { model: modelId, patch: { [field.name]: nextVals } }
+            });
+          };
+          for (let idx = 0; idx < primValues.length; idx++) {
+            const rowDiv = d.createElement("div");
+            rowDiv.style.display = "flex";
+            rowDiv.style.gap = "8px";
+            rowDiv.style.alignItems = "center";
+            if (itemDesc?.enumValues && itemDesc.enumValues.length > 0) {
+              const sel = d.createElement("select");
+              sel.className = "usm-select";
+              sel.disabled = !field.editable;
+              sel.setAttribute("data-usm-focus-key", `${modelId}.${field.name}[${idx}]`);
+              for (const ev of itemDesc.enumValues) {
+                const opt = d.createElement("option");
+                opt.value = String(ev);
+                opt.textContent = String(ev);
+                if (String(primValues[idx] ?? "") === String(ev)) opt.selected = true;
+                sel.appendChild(opt);
+              }
+              sel.addEventListener("change", () => {
+                const copy = [...primValues];
+                copy[idx] = sel.value;
+                commitPrims(copy);
+              });
+              rowDiv.appendChild(sel);
+            } else {
+              const inp = d.createElement("input");
+              inp.className = "usm-input";
+              inp.type = isNumItem ? "number" : "text";
+              inp.disabled = !field.editable;
+              inp.value = primValues[idx] === undefined || primValues[idx] === null ? "" : String(primValues[idx]);
+              inp.setAttribute("data-usm-focus-key", `${modelId}.${field.name}[${idx}]`);
+              inp.addEventListener("input", () => {
+                const copy = [...primValues];
+                copy[idx] = isNumItem ? Number(inp.value || 0) : inp.value;
+                commitPrims(copy);
+              });
+              rowDiv.appendChild(inp);
+            }
+            if (field.editable) {
+              const delBtn = d.createElement("button");
+              delBtn.type = "button";
+              delBtn.className = "usm-btn";
+              delBtn.textContent = "✕";
+              delBtn.addEventListener("click", () => {
+                commitPrims(primValues.filter((_, i) => i !== idx));
+              });
+              rowDiv.appendChild(delBtn);
+            }
+            wrap.appendChild(rowDiv);
+          }
+          if (field.editable) {
+            const addBtn = d.createElement("button");
+            addBtn.type = "button";
+            addBtn.className = "usm-btn";
+            addBtn.style.alignSelf = "flex-start";
+            addBtn.setAttribute("data-composite-add", field.name);
+            addBtn.textContent = `+ ${t("common.addItem")}`;
+            addBtn.addEventListener("click", () => {
+              const nextDefault =
+                itemDesc?.enumValues?.[0] ?? (isNumItem ? (itemDesc?.minimum ?? 0) : "");
+              commitPrims([...primValues, nextDefault]);
+            });
+            wrap.appendChild(addBtn);
+          }
+          return wrap;
+        }
+
         const currentRows: JsonObj[] = Array.isArray(field.value)
           ? (field.value as readonly JsonObj[]).map((r) => ({ ...r }))
           : [];
@@ -1054,6 +1207,8 @@ export class WebDomDesignSystemAdapter {
           });
         };
 
+        const tblWrap = d.createElement("div");
+        tblWrap.style.overflowX = "auto";
         const tbl = d.createElement("table");
         tbl.className = "usm-subtable";
         const thead = d.createElement("thead");
@@ -1072,38 +1227,113 @@ export class WebDomDesignSystemAdapter {
           const tr = d.createElement("tr");
           for (const sc of subCols) {
             const td = d.createElement("td");
-            const inp = d.createElement("input");
-            inp.className = "usm-input";
-            const isNum = sc.type === "number" || sc.type === "integer";
-            inp.type = isNum ? "number" : "text";
-            if (sc.minimum !== undefined) inp.min = String(sc.minimum);
-            inp.value = rowObj[sc.name] === undefined ? "" : String(rowObj[sc.name]);
-            inp.setAttribute(
-              "data-usm-focus-key",
-              `${modelId}.${field.name}[${rowIdx}].${sc.name}`
-            );
-            inp.addEventListener("input", () => {
-              const copy = currentRows.map((r) => ({ ...r }));
-              copy[rowIdx]![sc.name] = isNum ? Number(inp.value || 0) : inp.value;
-              commitRows(copy);
-            });
-            td.appendChild(inp);
+            const cellFocusKey = `${modelId}.${field.name}[${rowIdx}].${sc.name}`;
+            if (sc.type === "boolean") {
+              const cb = d.createElement("input");
+              cb.type = "checkbox";
+              cb.checked = Boolean(rowObj[sc.name]);
+              cb.disabled = !field.editable;
+              cb.setAttribute("data-usm-focus-key", cellFocusKey);
+              cb.addEventListener("change", () => {
+                const copy = currentRows.map((r) => ({ ...r }));
+                copy[rowIdx]![sc.name] = cb.checked;
+                commitRows(copy);
+              });
+              td.appendChild(cb);
+            } else if (sc.enumValues && sc.enumValues.length > 0) {
+              const sel = d.createElement("select");
+              sel.className = "usm-select";
+              sel.disabled = !field.editable;
+              sel.setAttribute("data-usm-focus-key", cellFocusKey);
+              if (!sc.required) {
+                const emptyOpt = d.createElement("option");
+                emptyOpt.value = "";
+                emptyOpt.textContent = "—";
+                sel.appendChild(emptyOpt);
+              }
+              for (const ev of sc.enumValues) {
+                const opt = d.createElement("option");
+                opt.value = String(ev);
+                opt.textContent = String(ev);
+                if (String(rowObj[sc.name] ?? "") === String(ev)) opt.selected = true;
+                sel.appendChild(opt);
+              }
+              sel.addEventListener("change", () => {
+                const copy = currentRows.map((r) => ({ ...r }));
+                if (sel.value === "" && !sc.required) {
+                  delete copy[rowIdx]![sc.name];
+                } else {
+                  copy[rowIdx]![sc.name] = sel.value;
+                }
+                commitRows(copy);
+              });
+              td.appendChild(sel);
+            } else if (sc.type === "array" || sc.type === "object") {
+              const inp = d.createElement("input");
+              inp.className = "usm-input";
+              inp.type = "text";
+              inp.disabled = !field.editable;
+              inp.value =
+                rowObj[sc.name] === undefined || rowObj[sc.name] === null
+                  ? ""
+                  : JSON.stringify(rowObj[sc.name]);
+              inp.setAttribute("data-usm-focus-key", cellFocusKey);
+              inp.addEventListener("change", () => {
+                const copy = currentRows.map((r) => ({ ...r }));
+                if (inp.value.trim() === "") {
+                  delete copy[rowIdx]![sc.name];
+                } else {
+                  try {
+                    copy[rowIdx]![sc.name] = JSON.parse(inp.value);
+                  } catch {
+                    // keep previous structured value if JSON is incomplete
+                  }
+                }
+                commitRows(copy);
+              });
+              td.appendChild(inp);
+            } else {
+              const inp = d.createElement("input");
+              inp.className = "usm-input";
+              const isNum = sc.type === "number" || sc.type === "integer";
+              inp.type = isNum ? "number" : "text";
+              if (sc.minimum !== undefined) inp.min = String(sc.minimum);
+              inp.disabled = !field.editable;
+              inp.value =
+                rowObj[sc.name] === undefined || rowObj[sc.name] === null
+                  ? ""
+                  : String(rowObj[sc.name]);
+              inp.setAttribute("data-usm-focus-key", cellFocusKey);
+              inp.addEventListener("input", () => {
+                const copy = currentRows.map((r) => ({ ...r }));
+                if (inp.value === "" && !sc.required) {
+                  delete copy[rowIdx]![sc.name];
+                } else {
+                  copy[rowIdx]![sc.name] = isNum ? Number(inp.value || 0) : inp.value;
+                }
+                commitRows(copy);
+              });
+              td.appendChild(inp);
+            }
             tr.appendChild(td);
           }
           const actTd = d.createElement("td");
-          const delBtn = d.createElement("button");
-          delBtn.type = "button";
-          delBtn.className = "usm-btn";
-          delBtn.textContent = "✕";
-          delBtn.addEventListener("click", () => {
-            commitRows(currentRows.filter((_, idx) => idx !== rowIdx));
-          });
-          actTd.appendChild(delBtn);
+          if (field.editable) {
+            const delBtn = d.createElement("button");
+            delBtn.type = "button";
+            delBtn.className = "usm-btn";
+            delBtn.textContent = "✕";
+            delBtn.addEventListener("click", () => {
+              commitRows(currentRows.filter((_, idx) => idx !== rowIdx));
+            });
+            actTd.appendChild(delBtn);
+          }
           tr.appendChild(actTd);
           tbody.appendChild(tr);
         });
         tbl.appendChild(tbody);
-        wrap.appendChild(tbl);
+        tblWrap.appendChild(tbl);
+        wrap.appendChild(tblWrap);
 
         if (field.editable) {
           const addBtn = d.createElement("button");
@@ -1115,8 +1345,18 @@ export class WebDomDesignSystemAdapter {
           addBtn.addEventListener("click", () => {
             const blank: JsonObj = {};
             for (const sc of subCols) {
-              blank[sc.name] =
-                sc.type === "integer" || sc.type === "number" ? (sc.minimum ?? 1) : "";
+              if (!sc.required && sc.defaultValue === undefined) continue;
+              if (sc.defaultValue !== undefined) {
+                blank[sc.name] = structuredClone(sc.defaultValue);
+              } else if (sc.enumValues && sc.enumValues.length > 0) {
+                blank[sc.name] = sc.enumValues[0];
+              } else if (sc.type === "boolean") {
+                blank[sc.name] = false;
+              } else if (sc.type === "integer" || sc.type === "number") {
+                blank[sc.name] = sc.minimum ?? 1;
+              } else {
+                blank[sc.name] = "";
+              }
             }
             commitRows([...currentRows, blank]);
           });
@@ -1259,13 +1499,284 @@ export class WebDomDesignSystemAdapter {
       });
   }
 
+  private renderStructuredObjectEditor(
+    legendTitle: string,
+    rawVal: unknown,
+    subFields: Readonly<Record<string, CompiledFieldDescriptor>> | undefined,
+    additionalProps: CompiledFieldDescriptor | undefined,
+    editable: boolean,
+    focusPrefix: string,
+    onPatch: (nextObj: JsonObj) => void
+  ): HTMLElement {
+    const d = this.doc;
+    const t = (k: string): string => humanizeKey(k, this.opts.messages);
+    const fs = d.createElement("fieldset");
+    fs.className = "usm-fieldset";
+    const legend = d.createElement("legend");
+    legend.textContent = legendTitle;
+    fs.appendChild(legend);
+
+    const curObj: JsonObj =
+      rawVal && typeof rawVal === "object" && !Array.isArray(rawVal)
+        ? { ...(rawVal as JsonObj) }
+        : {};
+
+    for (const sub of Object.values(subFields ?? {})) {
+      if (sub.readOnly) continue;
+      const subKey = sub.name;
+      const subFocus = `${focusPrefix}.${subKey}`;
+      const subVal = curObj[subKey];
+
+      const setSub = (nextSubVal: unknown): void => {
+        const next: JsonObj = { ...curObj };
+        if (nextSubVal === undefined) {
+          delete next[subKey];
+        } else {
+          next[subKey] = nextSubVal;
+        }
+        onPatch(next);
+      };
+
+      if (
+        sub.type === "object" &&
+        ((sub.properties && Object.keys(sub.properties).length > 0) || sub.additionalProperties)
+      ) {
+        fs.appendChild(
+          this.renderStructuredObjectEditor(
+            t(subKey),
+            subVal,
+            sub.properties,
+            sub.additionalProperties,
+            editable,
+            subFocus,
+            setSub
+          )
+        );
+      } else if (sub.type === "array" && sub.items?.properties) {
+        const listWrap = d.createElement("div");
+        listWrap.className = "usm-field";
+        const listLbl = d.createElement("div");
+        listLbl.className = "usm-label";
+        listLbl.textContent = t(subKey);
+        listWrap.appendChild(listLbl);
+
+        const cols = Object.values(sub.items.properties);
+        const rows: JsonObj[] = Array.isArray(subVal)
+          ? (subVal as readonly JsonObj[]).map((r) => ({ ...r }))
+          : [];
+        const tbl = d.createElement("table");
+        tbl.className = "usm-subtable";
+        const thead = d.createElement("thead");
+        const hr = d.createElement("tr");
+        for (const c of cols) {
+          const th = d.createElement("th");
+          th.textContent = t(c.name);
+          hr.appendChild(th);
+        }
+        hr.appendChild(d.createElement("th"));
+        thead.appendChild(hr);
+        tbl.appendChild(thead);
+        const tbody = d.createElement("tbody");
+        rows.forEach((rObj, rIdx) => {
+          const tr = d.createElement("tr");
+          for (const c of cols) {
+            const td = d.createElement("td");
+            const inp = d.createElement("input");
+            inp.className = "usm-input";
+            const isNum = c.type === "number" || c.type === "integer";
+            inp.type = isNum ? "number" : "text";
+            inp.disabled = !editable;
+            inp.value = rObj[c.name] === undefined || rObj[c.name] === null ? "" : String(rObj[c.name]);
+            inp.setAttribute("data-usm-focus-key", `${subFocus}[${rIdx}].${c.name}`);
+            inp.addEventListener("input", () => {
+              const copy = rows.map((r) => ({ ...r }));
+              copy[rIdx]![c.name] = isNum ? Number(inp.value || 0) : inp.value;
+              setSub(copy);
+            });
+            td.appendChild(inp);
+            tr.appendChild(td);
+          }
+          const actTd = d.createElement("td");
+          if (editable) {
+            const delBtn = d.createElement("button");
+            delBtn.type = "button";
+            delBtn.className = "usm-btn";
+            delBtn.textContent = "✕";
+            delBtn.addEventListener("click", () => {
+              setSub(rows.filter((_, idx) => idx !== rIdx));
+            });
+            actTd.appendChild(delBtn);
+          }
+          tr.appendChild(actTd);
+          tbody.appendChild(tr);
+        });
+        tbl.appendChild(tbody);
+        listWrap.appendChild(tbl);
+        if (editable) {
+          const addBtn = d.createElement("button");
+          addBtn.type = "button";
+          addBtn.className = "usm-btn";
+          addBtn.style.alignSelf = "flex-start";
+          addBtn.textContent = `+ ${t("common.addItem")}`;
+          addBtn.addEventListener("click", () => {
+            const blank: JsonObj = {};
+            for (const c of cols) {
+              if (c.required) {
+                blank[c.name] = c.type === "number" || c.type === "integer" ? 0 : "";
+              }
+            }
+            setSub([...rows, blank]);
+          });
+          listWrap.appendChild(addBtn);
+        }
+        fs.appendChild(listWrap);
+      } else if (sub.type === "boolean") {
+        const row = d.createElement("div");
+        row.className = "usm-field usm-field-checkbox";
+        const cb = d.createElement("input");
+        cb.type = "checkbox";
+        cb.checked = Boolean(subVal);
+        cb.disabled = !editable;
+        cb.setAttribute("data-usm-focus-key", subFocus);
+        cb.addEventListener("change", () => setSub(cb.checked));
+        const lbl = d.createElement("label");
+        lbl.className = "usm-label";
+        lbl.textContent = t(subKey);
+        row.appendChild(cb);
+        row.appendChild(lbl);
+        fs.appendChild(row);
+      } else if (sub.enumValues && sub.enumValues.length > 0) {
+        const row = d.createElement("div");
+        row.className = "usm-field";
+        const lbl = d.createElement("label");
+        lbl.className = "usm-label";
+        lbl.textContent = t(subKey);
+        const sel = d.createElement("select");
+        sel.className = "usm-select";
+        sel.disabled = !editable;
+        sel.setAttribute("data-usm-focus-key", subFocus);
+        const ph = d.createElement("option");
+        ph.value = "";
+        ph.textContent = `— ${t("common.pleaseSelect")} —`;
+        sel.appendChild(ph);
+        for (const ev of sub.enumValues) {
+          const opt = d.createElement("option");
+          opt.value = String(ev);
+          opt.textContent = String(ev);
+          if (String(subVal ?? "") === String(ev)) opt.selected = true;
+          sel.appendChild(opt);
+        }
+        sel.addEventListener("change", () => setSub(sel.value === "" ? undefined : sel.value));
+        row.appendChild(lbl);
+        row.appendChild(sel);
+        fs.appendChild(row);
+      } else {
+        const row = d.createElement("div");
+        row.className = "usm-field";
+        const lbl = d.createElement("label");
+        lbl.className = "usm-label";
+        lbl.textContent = t(subKey);
+        const inp = d.createElement("input");
+        inp.className = "usm-input";
+        const isNum = sub.type === "number" || sub.type === "integer";
+        inp.type = isNum ? "number" : "text";
+        inp.disabled = !editable;
+        inp.value = subVal === undefined || subVal === null ? "" : String(subVal);
+        inp.setAttribute("data-usm-focus-key", subFocus);
+        inp.addEventListener("input", () => {
+          setSub(inp.value === "" ? undefined : isNum ? Number(inp.value) : inp.value);
+        });
+        row.appendChild(lbl);
+        row.appendChild(inp);
+        fs.appendChild(row);
+      }
+    }
+
+    if (additionalProps) {
+      const staticKeys = new Set(Object.keys(subFields ?? {}));
+      const isNumVal = additionalProps.type === "number" || additionalProps.type === "integer";
+      const dynEntries = Object.entries(curObj).filter(([k]) => !staticKeys.has(k));
+
+      for (const [dynKey, dynVal] of dynEntries) {
+        const kvRow = d.createElement("div");
+        kvRow.className = "usm-kv-row";
+        const keyLabel = d.createElement("span");
+        keyLabel.className = "usm-label";
+        keyLabel.textContent = t(dynKey);
+        const valInp = d.createElement("input");
+        valInp.className = "usm-input";
+        valInp.type = isNumVal ? "number" : "text";
+        valInp.disabled = !editable;
+        valInp.value = dynVal === undefined || dynVal === null ? "" : String(dynVal);
+        valInp.setAttribute("data-usm-focus-key", `${focusPrefix}.${dynKey}`);
+        valInp.addEventListener("input", () => {
+          const next: JsonObj = { ...curObj };
+          next[dynKey] = isNumVal ? Number(valInp.value || 0) : valInp.value;
+          onPatch(next);
+        });
+        kvRow.appendChild(keyLabel);
+        kvRow.appendChild(valInp);
+        if (editable) {
+          const rmBtn = d.createElement("button");
+          rmBtn.type = "button";
+          rmBtn.className = "usm-btn";
+          rmBtn.textContent = "✕";
+          rmBtn.addEventListener("click", () => {
+            const next: JsonObj = { ...curObj };
+            delete next[dynKey];
+            onPatch(next);
+          });
+          kvRow.appendChild(rmBtn);
+        }
+        fs.appendChild(kvRow);
+      }
+
+      if (editable) {
+        const addRow = d.createElement("div");
+        addRow.className = "usm-kv-row";
+        const newKeyInp = d.createElement("input");
+        newKeyInp.className = "usm-input";
+        newKeyInp.placeholder = "Schlüssel…";
+        newKeyInp.setAttribute("data-usm-focus-key", `${focusPrefix}.__newKey`);
+        const newValInp = d.createElement("input");
+        newValInp.className = "usm-input";
+        newValInp.type = isNumVal ? "number" : "text";
+        newValInp.placeholder = isNumVal ? "0" : "Wert…";
+        newValInp.setAttribute("data-usm-focus-key", `${focusPrefix}.__newVal`);
+        const addKvBtn = d.createElement("button");
+        addKvBtn.type = "button";
+        addKvBtn.className = "usm-btn";
+        addKvBtn.setAttribute("data-kv-add", focusPrefix);
+        addKvBtn.textContent = "+";
+        addKvBtn.addEventListener("click", () => {
+          const k = newKeyInp.value.trim();
+          if (!k) return;
+          const next: JsonObj = {
+            ...curObj,
+            [k]: isNumVal ? Number(newValInp.value || 0) : newValInp.value
+          };
+          onPatch(next);
+        });
+        addRow.appendChild(newKeyInp);
+        addRow.appendChild(newValInp);
+        addRow.appendChild(addKvBtn);
+        fs.appendChild(addRow);
+      }
+    }
+
+    return fs;
+  }
+
   private formatDisplayValue(
     fieldName: string,
     val: unknown,
     rowContext: JsonObj,
-    sem?: CompiledFieldSemantics
+    sem?: CompiledFieldSemantics,
+    expandComplex = false,
+    depth = 0
   ): Node {
     const d = this.doc;
+    const t = (k: string): string => humanizeKey(k, this.opts.messages);
     if (val === undefined || val === null || val === "") {
       return d.createTextNode("—");
     }
@@ -1308,10 +1819,84 @@ export class WebDomDesignSystemAdapter {
       return badge;
     }
     if (Array.isArray(val)) {
-      return d.createTextNode(`${val.length} Pos.`);
+      if (val.length === 0) return d.createTextNode("— (0)");
+      if (!expandComplex || depth >= 2) {
+        if (val.every((it) => it === null || typeof it !== "object")) {
+          return d.createTextNode(val.map((it) => String(it ?? "")).join(", "));
+        }
+        return d.createTextNode(`${val.length} Pos.`);
+      }
+      if (val.every((it) => it === null || typeof it !== "object")) {
+        return d.createTextNode(val.map((it) => String(it ?? "")).join(", "));
+      }
+      const objItems = val.filter((it): it is JsonObj => Boolean(it && typeof it === "object" && !Array.isArray(it)));
+      const colSet = new Set<string>();
+      for (const item of objItems) {
+        for (const k of Object.keys(item)) {
+          if (!k.startsWith("_") && colSet.size < 8) colSet.add(k);
+        }
+      }
+      const cols = [...colSet];
+      const tblWrap = d.createElement("div");
+      tblWrap.style.overflowX = "auto";
+      const tbl = d.createElement("table");
+      tbl.className = "usm-subtable";
+      const thead = d.createElement("thead");
+      const hr = d.createElement("tr");
+      for (const c of cols) {
+        const th = d.createElement("th");
+        th.textContent = t(c);
+        hr.appendChild(th);
+      }
+      thead.appendChild(hr);
+      tbl.appendChild(thead);
+      const tbody = d.createElement("tbody");
+      for (const item of objItems) {
+        const tr = d.createElement("tr");
+        for (const c of cols) {
+          const td = d.createElement("td");
+          td.appendChild(this.formatDisplayValue(c, item[c], item, undefined, false, depth + 1));
+          tr.appendChild(td);
+        }
+        tbody.appendChild(tr);
+      }
+      tbl.appendChild(tbody);
+      tblWrap.appendChild(tbl);
+      return tblWrap;
+    }
+    if (val && typeof val === "object") {
+      const entries = Object.entries(val as JsonObj).filter(
+        ([k, v]) => !k.startsWith("_") && v !== undefined
+      );
+      if (entries.length === 0) return d.createTextNode("—");
+      if (!expandComplex || depth >= 2) {
+        const compact = entries
+          .slice(0, 4)
+          .map(([k, v]) => `${k}: ${typeof v === "object" ? JSON.stringify(v) : String(v)}`)
+          .join(" · ");
+        return d.createTextNode(entries.length > 4 ? `${compact} …` : compact);
+      }
+      const dl = d.createElement("dl");
+      dl.className = "usm-mini-dl";
+      for (const [k, v] of entries) {
+        const dt = d.createElement("dt");
+        dt.textContent = t(k);
+        const dd = d.createElement("dd");
+        dd.appendChild(this.formatDisplayValue(k, v, val as JsonObj, undefined, true, depth + 1));
+        dl.appendChild(dt);
+        dl.appendChild(dd);
+      }
+      return dl;
     }
     if (typeof val === "boolean") {
       return d.createTextNode(val ? "Ja" : "Nein");
+    }
+    if (typeof val === "number") {
+      return d.createTextNode(
+        Number.isInteger(val)
+          ? val.toLocaleString("de-CH")
+          : val.toLocaleString("de-CH", { maximumFractionDigits: 2 })
+      );
     }
     return d.createTextNode(String(val));
   }
