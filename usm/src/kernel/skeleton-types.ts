@@ -51,6 +51,12 @@ export interface CompiledContextLoadPlan {
   readonly modelId: string;
   readonly idSourceRoot: "command" | "entity";
   readonly idSourcePath: string;
+  readonly matchField?: string;
+  readonly temporalValidFromField?: string;
+  readonly temporalValidToField?: string;
+  readonly asOfSource?:
+    | { readonly kind: "now" }
+    | { readonly kind: "command" | "entity"; readonly path: string };
   readonly required: boolean;
 }
 
@@ -245,6 +251,36 @@ export interface CompiledReadPolicyPlan {
   readonly hasMask: boolean;
 }
 
+export interface CompiledRowPolicyPredicatePlan {
+  readonly field: string;
+  readonly op:
+    | "eq"
+    | "neq"
+    | "in"
+    | "like"
+    | "gt"
+    | "gte"
+    | "lt"
+    | "lte"
+    | "subtreeOf";
+  readonly principalFrom?: string;
+  readonly staticValue?: unknown;
+  readonly hasStaticValue?: boolean;
+}
+
+export interface CompiledRowPolicyBranchPlan {
+  readonly whenRoles?: readonly string[];
+  readonly predicates: readonly CompiledRowPolicyPredicatePlan[];
+}
+
+export interface CompiledRowPolicyPlan {
+  readonly modelId: string;
+  readonly bypassRoles: readonly string[];
+  readonly onDeny: "FORBIDDEN" | "NOT_FOUND";
+  readonly enforceOnCreate: boolean;
+  readonly branches: readonly CompiledRowPolicyBranchPlan[];
+}
+
 export interface CompiledHttpRoutePlan {
   readonly method: "GET" | "POST" | "PUT" | "PATCH" | "DELETE";
   readonly pathTemplate: string;
@@ -272,13 +308,33 @@ export interface StorageChildTablePlan {
   readonly delta: CompiledDeltaPlan;
 }
 
+export interface StorageHierarchyPlan {
+  readonly parentField: string;
+  readonly parentColumn: string;
+}
+
+export interface StorageTemporalPlan {
+  readonly keyField: string;
+  readonly keyColumn: string;
+  readonly validFromField: string;
+  readonly validFromColumn: string;
+  readonly validToField: string;
+  readonly validToColumn: string;
+}
+
 export interface StorageRelationJoinPlan {
   readonly relationName: string;
+  readonly sqlAlias?: string;
+  readonly sourceAlias?: string;
   readonly localField: string;
   readonly localColumn: string;
   readonly targetModelId: string;
   readonly targetTable: string;
+  readonly targetField?: string;
   readonly targetIdColumn: string;
+  readonly effectiveAtField?: string;
+  readonly effectiveAtColumn?: string;
+  readonly effectiveAtSourceAlias?: string;
   readonly hydrateFields: Readonly<Record<string, string>>;
 }
 
@@ -294,6 +350,8 @@ export interface StorageTablePlan {
   readonly auditTrail: boolean;
   readonly isReadOnlyReplica?: boolean;
   readonly indexes?: readonly string[];
+  readonly hierarchy?: StorageHierarchyPlan;
+  readonly temporal?: StorageTemporalPlan;
   readonly relations?: readonly StorageRelationJoinPlan[];
   readonly columns: readonly StorageColumnPlan[];
   readonly columnByDomainField: Readonly<Record<string, StorageColumnPlan>>;
@@ -398,6 +456,7 @@ export interface ApplicationSkeleton {
   readonly bindings: Readonly<Record<string, CompiledBindingPlan>>;
   readonly fieldPolicies: Readonly<Record<string, CompiledFieldPolicyPlan>>;
   readonly readPolicies?: Readonly<Record<string, CompiledReadPolicyPlan>>;
+  readonly rowPolicies?: Readonly<Record<string, CompiledRowPolicyPlan>>;
   readonly decisionTables?: Readonly<Record<string, CompiledDecisionTablePlan>>;
   readonly adapterPlans: {
     readonly httpRoutes?: readonly CompiledHttpRoutePlan[];

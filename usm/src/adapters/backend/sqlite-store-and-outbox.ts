@@ -20,6 +20,7 @@ import type {
   JsonObj,
   StorageChildTablePlan,
   StorageColumnPlan,
+  StorageHierarchyPlan,
   StorageTablePlan
 } from "../../kernel/skeleton-types.js";
 import { generateUuidV7 } from "./runtime-context.js";
@@ -246,14 +247,25 @@ export class GenericSqliteJsonStoreAdapter implements StateStorePort {
     }
   }
 
-  async load(model: string, id: string): Promise<StoredRecord | null> {
+  async load(
+    model: string,
+    id: string,
+    options?: { readonly asOf?: string }
+  ): Promise<StoredRecord | null> {
     const plan = this.requirePlan(model);
     const hasRelations = (plan.relations?.length ?? 0) > 0;
-    const sql = hasRelations
-      ? `${this.buildRelationSelectAndFromSql(plan)} WHERE ${quoteIdent(plan.table)}.${quoteIdent(plan.idColumn)} = ?`
-      : `SELECT * FROM ${quoteIdent(plan.table)} WHERE ${quoteIdent(plan.idColumn)} = ?`;
+    let sql: string;
+    let params: SQLInputValue[];
+    if (hasRelations) {
+      const built = this.buildRelationSelectAndFromSql(plan, options?.asOf);
+      sql = `${built.sql} WHERE ${quoteIdent(plan.table)}.${quoteIdent(plan.idColumn)} = ?`;
+      params = [...built.joinParams, id];
+    } else {
+      sql = `SELECT * FROM ${quoteIdent(plan.table)} WHERE ${quoteIdent(plan.idColumn)} = ?`;
+      params = [id];
+    }
     this.executedSqlLog.push(sql);
-    const row = this.db.prepare(sql).get(id) as Record<string, unknown> | undefined;
+    const row = this.db.prepare(sql).get(...params) as Record<string, unknown> | undefined;
     if (!row) return null;
     return this.hydrateRow(plan, row);
   }
@@ -262,65 +274,51 @@ export class GenericSqliteJsonStoreAdapter implements StateStorePort {
     const plan = this.requirePlan(model);
     const hasRelations = (plan.relations?.length ?? 0) > 0;
     const whereClauses: string[] = [];
-    const params: SQLInputValue[] = [];
+    const whereParams: SQLInputValue[] = [];
 
     for (const filter of criteria.filters ?? []) {
-      const resolved = this.resolveQueryColumn(plan, filter.field, hasRelations);
-      if (!resolved) continue;
-      const { colSql, colPlan, ownerModelId } = resolved;
+      const clause = this.buildSingleFilterSql(plan, filter, hasRelations, whereParams);
+      if (clause) {
+        whereClauses.push(clause);
+      }
+    }
 
-      switch (filter.op) {
-        case "eq":
-          whereClauses.push(`${colSql} = ?`);
-          params.push(this.serializeSqlValue(colPlan, filter.value, ownerModelId));
-          break;
-        case "neq":
-          whereClauses.push(`${colSql} != ?`);
-          params.push(this.serializeSqlValue(colPlan, filter.value, ownerModelId));
-          break;
-        case "like":
-          whereClauses.push(`LOWER(${colSql}) LIKE ?`);
-          params.push(`%${String(filter.value ?? "").toLowerCase()}%`);
-          break;
-        case "gt":
-          whereClauses.push(`${colSql} > ?`);
-          params.push(Number(filter.value));
-          break;
-        case "gte":
-          whereClauses.push(`${colSql} >= ?`);
-          params.push(Number(filter.value));
-          break;
-        case "lt":
-          whereClauses.push(`${colSql} < ?`);
-          params.push(Number(filter.value));
-          break;
-        case "lte":
-          whereClauses.push(`${colSql} <= ?`);
-          params.push(Number(filter.value));
-          break;
-        case "in":
-          if (Array.isArray(filter.value)) {
-            if (filter.value.length === 0) {
-              whereClauses.push("1 = 0");
-            } else {
-              const placeholders = filter.value.map(() => "?").join(", ");
-              whereClauses.push(`${colSql} IN (${placeholders})`);
-              for (const item of filter.value) {
-                params.push(this.serializeSqlValue(colPlan, item, ownerModelId));
-              }
-            }
+    if (criteria.anyOfFilters !== undefined) {
+      if (criteria.anyOfFilters.length === 0) {
+        whereClauses.push("1 = 0");
+      } else {
+        const branchSqls: string[] = [];
+        for (const branch of criteria.anyOfFilters) {
+          if (branch.length === 0) {
+            branchSqls.push("1 = 1");
+            continue;
           }
-          break;
+          const bParts: string[] = [];
+          for (const pred of branch) {
+            const pSql = this.buildSingleFilterSql(plan, pred, hasRelations, whereParams);
+            // Fail-closed if an RLS predicate column cannot be resolved
+            bParts.push(pSql ?? "1 = 0");
+          }
+          branchSqls.push(bParts.length === 1 ? bParts[0]! : `(${bParts.join(" AND ")})`);
+        }
+        whereClauses.push(
+          branchSqls.length === 1 ? branchSqls[0]! : `(${branchSqls.join(" OR ")})`
+        );
       }
     }
 
     const whereSql = whereClauses.length > 0 ? ` WHERE ${whereClauses.join(" AND ")}` : "";
+    const joinBuilt = hasRelations
+      ? this.buildLeftJoinClauses(plan, criteria.asOf)
+      : { sql: "", joinParams: [] as SQLInputValue[] };
     const fromWithJoins = hasRelations
-      ? `${quoteIdent(plan.table)}${this.buildLeftJoinClauses(plan)}`
+      ? `${quoteIdent(plan.table)}${joinBuilt.sql}`
       : quoteIdent(plan.table);
     const countSql = `SELECT COUNT(*) AS cnt FROM ${fromWithJoins}${whereSql}`;
     this.executedSqlLog.push(countSql);
-    const countRow = this.db.prepare(countSql).get(...params) as { cnt: number };
+    const countRow = this.db
+      .prepare(countSql)
+      .get(...joinBuilt.joinParams, ...whereParams) as { cnt: number };
     const totalCount = Number(countRow.cnt ?? 0);
 
     const sortDir = criteria.sortDirection === "DESC" ? "DESC" : "ASC";
@@ -336,12 +334,14 @@ export class GenericSqliteJsonStoreAdapter implements StateStorePort {
     const pageSize = criteria.pageSize ?? 20;
     const offset = pageNumber * pageSize;
 
-    const selectHead = hasRelations
-      ? this.buildRelationSelectAndFromSql(plan)
-      : `SELECT * FROM ${quoteIdent(plan.table)}`;
-    const dataSql = `${selectHead}${whereSql} ORDER BY ${orderBySql} LIMIT ? OFFSET ?`;
+    const selectBuilt = hasRelations
+      ? this.buildRelationSelectAndFromSql(plan, criteria.asOf)
+      : { sql: `SELECT * FROM ${quoteIdent(plan.table)}`, joinParams: [] as SQLInputValue[] };
+    const dataSql = `${selectBuilt.sql}${whereSql} ORDER BY ${orderBySql} LIMIT ? OFFSET ?`;
     this.executedSqlLog.push(dataSql);
-    const rawRows = this.db.prepare(dataSql).all(...params, pageSize, offset) as Record<
+    const rawRows = this.db
+      .prepare(dataSql)
+      .all(...selectBuilt.joinParams, ...whereParams, pageSize, offset) as Record<
       string,
       unknown
     >[];
@@ -352,6 +352,77 @@ export class GenericSqliteJsonStoreAdapter implements StateStorePort {
       totalCount,
       data: rawRows.map((r) => this.hydrateRow(plan, r))
     };
+  }
+
+  private buildSingleFilterSql(
+    plan: StorageTablePlan,
+    filter: NonNullable<SearchCriteria["filters"]>[number],
+    hasRelations: boolean,
+    params: SQLInputValue[]
+  ): string | undefined {
+    const resolved = this.resolveQueryColumn(plan, filter.field, hasRelations);
+    if (!resolved) return undefined;
+    const { colSql, colPlan, ownerModelId, hierarchyTarget } = resolved;
+
+    switch (filter.op) {
+      case "eq":
+        params.push(this.serializeSqlValue(colPlan, filter.value, ownerModelId));
+        return `${colSql} = ?`;
+      case "neq":
+        params.push(this.serializeSqlValue(colPlan, filter.value, ownerModelId));
+        return `${colSql} != ?`;
+      case "like":
+        params.push(`%${String(filter.value ?? "").toLowerCase()}%`);
+        return `LOWER(${colSql}) LIKE ?`;
+      case "gt":
+        params.push(
+          typeof filter.value === "string" && Number.isNaN(Number(filter.value))
+            ? filter.value
+            : typeof filter.value === "string" && colPlan.sqlKind === "TEXT"
+              ? filter.value
+              : Number(filter.value)
+        );
+        return `${colSql} > ?`;
+      case "gte":
+        params.push(
+          typeof filter.value === "string" && colPlan.sqlKind === "TEXT"
+            ? filter.value
+            : Number(filter.value)
+        );
+        return `${colSql} >= ?`;
+      case "lt":
+        params.push(
+          typeof filter.value === "string" && colPlan.sqlKind === "TEXT"
+            ? filter.value
+            : Number(filter.value)
+        );
+        return `${colSql} < ?`;
+      case "lte":
+        params.push(
+          typeof filter.value === "string" && colPlan.sqlKind === "TEXT"
+            ? filter.value
+            : Number(filter.value)
+        );
+        return `${colSql} <= ?`;
+      case "in":
+        if (!Array.isArray(filter.value)) return "1 = 0";
+        if (filter.value.length === 0) return "1 = 0";
+        for (const item of filter.value) {
+          params.push(this.serializeSqlValue(colPlan, item, ownerModelId));
+        }
+        return `${colSql} IN (${filter.value.map(() => "?").join(", ")})`;
+      case "subtreeOf": {
+        if (!hierarchyTarget) {
+          params.push(this.serializeSqlValue(colPlan, filter.value, ownerModelId));
+          return `${colSql} = ?`;
+        }
+        const hTable = quoteIdent(hierarchyTarget.table);
+        const hId = quoteIdent(hierarchyTarget.idColumn);
+        const hParent = quoteIdent(hierarchyTarget.hierarchy.parentColumn);
+        params.push(String(filter.value ?? ""));
+        return `${colSql} IN (WITH RECURSIVE "_usm_tree"("id", "_depth") AS (SELECT ${hId}, 0 FROM ${hTable} WHERE ${hId} = ? UNION ALL SELECT "_ch".${hId}, "_usm_tree"."_depth" + 1 FROM ${hTable} AS "_ch" JOIN "_usm_tree" ON "_ch".${hParent} = "_usm_tree"."id" WHERE "_usm_tree"."_depth" < 32) SELECT "id" FROM "_usm_tree")`;
+      }
+    }
   }
 
   async save(
@@ -527,25 +598,52 @@ export class GenericSqliteJsonStoreAdapter implements StateStorePort {
     return Number(row?.ver ?? 1);
   }
 
-  private buildLeftJoinClauses(plan: StorageTablePlan): string {
-    if (!plan.relations || plan.relations.length === 0) return "";
+  private buildLeftJoinClauses(
+    plan: StorageTablePlan,
+    asOf?: string
+  ): { readonly sql: string; readonly joinParams: SQLInputValue[] } {
+    if (!plan.relations || plan.relations.length === 0) {
+      return { sql: "", joinParams: [] };
+    }
     const parts: string[] = [];
+    const joinParams: SQLInputValue[] = [];
     for (const rel of plan.relations) {
-      const alias = quoteIdent(`_rel_${rel.relationName}`);
+      const aliasName = rel.sqlAlias ?? `_rel_${rel.relationName.replace(/\./g, "__")}`;
+      const alias = quoteIdent(aliasName);
+      const leftQual = rel.sourceAlias ? quoteIdent(rel.sourceAlias) : quoteIdent(plan.table);
       const targetPlan = this.plans[rel.targetModelId];
-      let onSql = `${quoteIdent(plan.table)}.${quoteIdent(rel.localColumn)} = ${alias}.${quoteIdent(rel.targetIdColumn)}`;
+      let onSql = `${leftQual}.${quoteIdent(rel.localColumn)} = ${alias}.${quoteIdent(rel.targetIdColumn)}`;
       if (plan.tenantColumn && targetPlan?.tenantColumn) {
         onSql += ` AND ${quoteIdent(plan.table)}.${quoteIdent(plan.tenantColumn)} = ${alias}.${quoteIdent(targetPlan.tenantColumn)}`;
       }
+      if (targetPlan?.temporal) {
+        const vf = `${alias}.${quoteIdent(targetPlan.temporal.validFromColumn)}`;
+        const vt = `${alias}.${quoteIdent(targetPlan.temporal.validToColumn)}`;
+        if (rel.effectiveAtColumn) {
+          const effQual = rel.effectiveAtSourceAlias
+            ? quoteIdent(rel.effectiveAtSourceAlias)
+            : quoteIdent(plan.table);
+          const effSql = `${effQual}.${quoteIdent(rel.effectiveAtColumn)}`;
+          onSql += ` AND ${vf} <= ${effSql} AND (${vt} IS NULL OR ${vt} = '' OR ${vt} > ${effSql})`;
+        } else {
+          const effAsOf = asOf ?? new Date().toISOString();
+          onSql += ` AND ${vf} <= ? AND (${vt} IS NULL OR ${vt} = '' OR ${vt} > ?)`;
+          joinParams.push(effAsOf, effAsOf);
+        }
+      }
       parts.push(` LEFT JOIN ${quoteIdent(rel.targetTable)} AS ${alias} ON ${onSql}`);
     }
-    return parts.join("");
+    return { sql: parts.join(""), joinParams };
   }
 
-  private buildRelationSelectAndFromSql(plan: StorageTablePlan): string {
+  private buildRelationSelectAndFromSql(
+    plan: StorageTablePlan,
+    asOf?: string
+  ): { readonly sql: string; readonly joinParams: SQLInputValue[] } {
     const selectCols = [`${quoteIdent(plan.table)}.*`];
     for (const rel of plan.relations ?? []) {
-      const alias = quoteIdent(`_rel_${rel.relationName}`);
+      const aliasName = rel.sqlAlias ?? `_rel_${rel.relationName.replace(/\./g, "__")}`;
+      const alias = quoteIdent(aliasName);
       const targetPlan = this.plans[rel.targetModelId];
       if (!targetPlan) continue;
       for (const [srcField, localAlias] of Object.entries(rel.hydrateFields)) {
@@ -556,7 +654,46 @@ export class GenericSqliteJsonStoreAdapter implements StateStorePort {
         );
       }
     }
-    return `SELECT ${selectCols.join(", ")} FROM ${quoteIdent(plan.table)}${this.buildLeftJoinClauses(plan)}`;
+    const joins = this.buildLeftJoinClauses(plan, asOf);
+    return {
+      sql: `SELECT ${selectCols.join(", ")} FROM ${quoteIdent(plan.table)}${joins.sql}`,
+      joinParams: joins.joinParams
+    };
+  }
+
+  private findHierarchyTarget(
+    ownerModelId: string,
+    domainField: string
+  ):
+    | {
+        readonly table: string;
+        readonly idColumn: string;
+        readonly hierarchy: StorageHierarchyPlan;
+      }
+    | undefined {
+    const ownerPlan = this.plans[ownerModelId];
+    if (!ownerPlan) return undefined;
+    if (
+      ownerPlan.hierarchy &&
+      (domainField === "id" ||
+        ownerPlan.columnByDomainField[domainField]?.columnName === ownerPlan.idColumn ||
+        domainField === ownerPlan.hierarchy.parentField)
+    ) {
+      return {
+        table: ownerPlan.table,
+        idColumn: ownerPlan.idColumn,
+        hierarchy: ownerPlan.hierarchy
+      };
+    }
+    for (const rel of ownerPlan.relations ?? []) {
+      if (!rel.sourceAlias && rel.localField === domainField) {
+        const tgt = this.plans[rel.targetModelId];
+        if (tgt?.hierarchy) {
+          return { table: tgt.table, idColumn: tgt.idColumn, hierarchy: tgt.hierarchy };
+        }
+      }
+    }
+    return undefined;
   }
 
   private resolveQueryColumn(
@@ -568,6 +705,11 @@ export class GenericSqliteJsonStoreAdapter implements StateStorePort {
         readonly colSql: string;
         readonly colPlan: StorageColumnPlan;
         readonly ownerModelId: string;
+        readonly hierarchyTarget?: {
+          readonly table: string;
+          readonly idColumn: string;
+          readonly hierarchy: StorageHierarchyPlan;
+        };
       }
     | undefined {
     const direct = plan.columnByDomainField[fieldExpr];
@@ -577,30 +719,37 @@ export class GenericSqliteJsonStoreAdapter implements StateStorePort {
           ? `${quoteIdent(plan.table)}.${quoteIdent(direct.columnName)}`
           : quoteIdent(direct.columnName),
         colPlan: direct,
-        ownerModelId: plan.modelId
+        ownerModelId: plan.modelId,
+        hierarchyTarget: this.findHierarchyTarget(plan.modelId, direct.domainField)
       };
     }
 
     if (!plan.relations || plan.relations.length === 0) return undefined;
 
-    // 1. Relation dotted path: "<relationName>.<targetField>"
+    // 1. Multi-hop or 1-hop relation dotted path: "<relationPath>.<targetField>" (longest prefix match first)
     if (fieldExpr.includes(".")) {
-      const dotIdx = fieldExpr.indexOf(".");
-      const relName = fieldExpr.slice(0, dotIdx);
-      const targetField = fieldExpr.slice(dotIdx + 1);
-      const rel = plan.relations.find((r) => r.relationName === relName);
-      const targetPlan = rel ? this.plans[rel.targetModelId] : undefined;
-      const targetCol = targetPlan?.columnByDomainField[targetField];
-      if (rel && targetPlan && targetCol) {
-        return {
-          colSql: `${quoteIdent(`_rel_${rel.relationName}`)}.${quoteIdent(targetCol.columnName)}`,
-          colPlan: targetCol,
-          ownerModelId: rel.targetModelId
-        };
+      const sortedRels = [...plan.relations].sort(
+        (a, b) => b.relationName.length - a.relationName.length
+      );
+      for (const rel of sortedRels) {
+        const prefix = `${rel.relationName}.`;
+        if (!fieldExpr.startsWith(prefix)) continue;
+        const targetField = fieldExpr.slice(prefix.length);
+        const targetPlan = this.plans[rel.targetModelId];
+        const targetCol = targetPlan?.columnByDomainField[targetField];
+        if (targetPlan && targetCol) {
+          const aliasName = rel.sqlAlias ?? `_rel_${rel.relationName.replace(/\./g, "__")}`;
+          return {
+            colSql: `${quoteIdent(aliasName)}.${quoteIdent(targetCol.columnName)}`,
+            colPlan: targetCol,
+            ownerModelId: rel.targetModelId,
+            hierarchyTarget: this.findHierarchyTarget(rel.targetModelId, targetCol.domainField)
+          };
+        }
       }
     }
 
-    // 2. Hydrated alias field (e.g. "assigneeTeamId" or "assigneeName")
+    // 2. Hydrated alias field (e.g. "assigneeTeamId", "assigneeName", "assigneeOrgName")
     for (const rel of plan.relations) {
       const targetPlan = this.plans[rel.targetModelId];
       if (!targetPlan) continue;
@@ -608,10 +757,12 @@ export class GenericSqliteJsonStoreAdapter implements StateStorePort {
         if (localAlias === fieldExpr) {
           const targetCol = targetPlan.columnByDomainField[srcField];
           if (targetCol) {
+            const aliasName = rel.sqlAlias ?? `_rel_${rel.relationName.replace(/\./g, "__")}`;
             return {
-              colSql: `${quoteIdent(`_rel_${rel.relationName}`)}.${quoteIdent(targetCol.columnName)}`,
+              colSql: `${quoteIdent(aliasName)}.${quoteIdent(targetCol.columnName)}`,
               colPlan: targetCol,
-              ownerModelId: rel.targetModelId
+              ownerModelId: rel.targetModelId,
+              hierarchyTarget: this.findHierarchyTarget(rel.targetModelId, targetCol.domainField)
             };
           }
         }

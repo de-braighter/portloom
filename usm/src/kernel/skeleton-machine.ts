@@ -17,24 +17,39 @@ import {
   type DispatchEnvelope,
   type DispatchPort,
   type EmittedEffectRecord,
+  type ErrorCode,
   type ExecutionResult,
   type HistoryResult,
+  type PrincipalContext,
   type QueryPort,
   type QueryResult,
   type SearchCriteria,
-  type SearchResult
+  type SearchFilterPredicate,
+  type SearchResult,
+  type StoredRecord
 } from "./ports.js";
 import type {
   ApplicationSkeleton,
   CompiledEffectPlan,
   CompiledMachinePlan,
   CompiledModelPlan,
+  CompiledRowPolicyPlan,
   CompiledTransitionDecidePlan,
   CompiledTransitionPlan,
   JsonObj
 } from "./skeleton-types.js";
 
 const MAX_ALWAYS_HOPS = 8;
+
+class RowPolicyCreateDeniedError extends Error {
+  constructor(
+    public readonly code: ErrorCode,
+    message: string
+  ) {
+    super(message);
+    this.name = "RowPolicyCreateDeniedError";
+  }
+}
 
 export class SkeletonMachine implements DispatchPort, QueryPort {
   constructor(
@@ -169,12 +184,24 @@ export class SkeletonMachine implements DispatchPort, QueryPort {
           if (!envelope.targetId) {
             return { ok: false, code: "NOT_FOUND", message: "Missing targetId for delete" };
           }
-          const existing = await this.caps.store.load(binding.modelId, envelope.targetId);
+          const existing = await this.caps.store.load(binding.modelId, envelope.targetId, {
+            asOf: now
+          });
           if (
             !existing ||
             (machine.tenantField && existing.data[machine.tenantField] !== principal.tenantId)
           ) {
             return { ok: false, code: "NOT_FOUND", message: `${binding.modelId}/${envelope.targetId} not found` };
+          }
+          const rlsDeleteDeny = await this.verifyRecordPassesRowPolicy(
+            binding.modelId,
+            envelope.targetId,
+            principal,
+            now,
+            binding.systemBypassAccess
+          );
+          if (rlsDeleteDeny) {
+            return { ok: false, code: rlsDeleteDeny.code, message: rlsDeleteDeny.message };
           }
           if (this.caps.store.delete) {
             await this.caps.store.delete(
@@ -230,7 +257,7 @@ export class SkeletonMachine implements DispatchPort, QueryPort {
         // Stroke 3: Load current state
         const loaded = isCreate
           ? { id, data: this.buildModelDefaults(this.skeleton.models[binding.modelId], id), version: 0 }
-          : await this.caps.store.load(binding.modelId, id);
+          : await this.caps.store.load(binding.modelId, id, { asOf: now });
 
         if (
           !loaded ||
@@ -243,6 +270,26 @@ export class SkeletonMachine implements DispatchPort, QueryPort {
             ok: false,
             failure: { ok: false, code: "NOT_FOUND", message: `${binding.modelId}/${id} not found` }
           };
+        }
+
+        if (!isCreate) {
+          const rlsMutateDeny = await this.verifyRecordPassesRowPolicy(
+            binding.modelId,
+            id,
+            principal,
+            now,
+            binding.systemBypassAccess
+          );
+          if (rlsMutateDeny) {
+            return {
+              ok: false,
+              failure: {
+                ok: false,
+                code: rlsMutateDeny.code,
+                message: rlsMutateDeny.message
+              }
+            };
+          }
         }
 
         const currentState = isCreate ? null : String(loaded.data[machine.stateField] ?? "");
@@ -324,19 +371,72 @@ export class SkeletonMachine implements DispatchPort, QueryPort {
           };
         }
 
-        // Stroke 5b: Declarative Read-Only Context Loads (master data / sibling aggregates)
+        // Stroke 5b: Declarative Read-Only Context Loads (master data / temporal effective-dated / sibling aggregates)
         const contextData: JsonObj = {};
         for (const cl of transition.contextLoads ?? []) {
           const idOwner = cl.idSourceRoot === "command" ? cleanCommand : loaded.data;
           const rawLookupId = getPathValue(idOwner, cl.idSourcePath);
           const lookupId =
             rawLookupId !== undefined && rawLookupId !== null ? String(rawLookupId) : "";
-          const loadedCtx = lookupId ? await this.caps.store.load(cl.modelId, lookupId) : null;
-          const ctxMachine = this.skeleton.machines[cl.modelId];
+
+          let asOfVal = now;
+          if (cl.asOfSource?.kind === "command") {
+            const v = getPathValue(cleanCommand, cl.asOfSource.path);
+            if (v !== undefined && v !== null && v !== "") asOfVal = String(v);
+          } else if (cl.asOfSource?.kind === "entity") {
+            const v = getPathValue(loaded.data, cl.asOfSource.path);
+            if (v !== undefined && v !== null && v !== "") asOfVal = String(v);
+          }
+
+          const ctxTenantField =
+            this.skeleton.machines[cl.modelId]?.tenantField ??
+            this.skeleton.adapterPlans.persistence?.[cl.modelId]?.tenantField;
+
+          let loadedCtx: StoredRecord | null = null;
+          if (lookupId) {
+            if (cl.matchField || cl.temporalValidFromField) {
+              const keyField = cl.matchField ?? "id";
+              const ctxFilters: SearchFilterPredicate[] = [
+                { field: keyField, op: "eq", value: lookupId }
+              ];
+              if (cl.temporalValidFromField) {
+                ctxFilters.push({
+                  field: cl.temporalValidFromField,
+                  op: "lte",
+                  value: asOfVal
+                });
+              }
+              if (ctxTenantField && !binding.systemBypassAccess && principal.tenantId) {
+                ctxFilters.push({
+                  field: ctxTenantField,
+                  op: "eq",
+                  value: principal.tenantId
+                });
+              }
+              const ctxPage = await this.caps.store.search(cl.modelId, {
+                pageNumber: 0,
+                pageSize: 25,
+                ...(cl.temporalValidFromField
+                  ? { sortBy: cl.temporalValidFromField, sortDirection: "DESC" }
+                  : {}),
+                filters: ctxFilters,
+                asOf: asOfVal
+              });
+              loadedCtx =
+                ctxPage.data.find((candidate) => {
+                  if (!cl.temporalValidToField) return true;
+                  const vt = candidate.data[cl.temporalValidToField];
+                  return vt === null || vt === undefined || vt === "" || String(vt) > asOfVal;
+                }) ?? null;
+            } else {
+              loadedCtx = await this.caps.store.load(cl.modelId, lookupId, { asOf: asOfVal });
+            }
+          }
+
           const tenantAllowed =
-            !ctxMachine?.tenantField ||
+            !ctxTenantField ||
             binding.systemBypassAccess ||
-            (loadedCtx !== null && loadedCtx.data[ctxMachine.tenantField] === principal.tenantId);
+            (loadedCtx !== null && loadedCtx.data[ctxTenantField] === principal.tenantId);
           const validCtx = loadedCtx && tenantAllowed ? loadedCtx : null;
 
           if (!validCtx && cl.required) {
@@ -345,7 +445,7 @@ export class SkeletonMachine implements DispatchPort, QueryPort {
               failure: {
                 ok: false,
                 code: "INVARIANT_VIOLATION",
-                message: `Referenced context '${cl.alias}' (${cl.modelId}/${lookupId}) not found`,
+                message: `Referenced context '${cl.alias}' (${cl.modelId}/${lookupId}${cl.temporalValidFromField ? ` @ ${asOfVal}` : ""}) not found`,
                 violations: [{ field: cl.idSourcePath, errorKey: `context.${cl.alias}.notFound` }]
               }
             };
@@ -765,6 +865,20 @@ export class SkeletonMachine implements DispatchPort, QueryPort {
           }
         );
 
+        // Enforce post-save Row-Level Security on create when enforceOnCreate is enabled (rolls back UoW atomically!)
+        if (isCreate && this.skeleton.rowPolicies?.[binding.modelId]?.enforceOnCreate) {
+          const createRlsDeny = await this.verifyRecordPassesRowPolicy(
+            binding.modelId,
+            id,
+            principal,
+            now,
+            binding.systemBypassAccess
+          );
+          if (createRlsDeny) {
+            throw new RowPolicyCreateDeniedError(createRlsDeny.code, createRlsDeny.message);
+          }
+        }
+
         const emittedEffects = await this.emitEffects(
           effectiveEffects,
           binding.modelId,
@@ -831,7 +945,7 @@ export class SkeletonMachine implements DispatchPort, QueryPort {
         const tablePlan = this.skeleton.adapterPlans.persistence?.[binding.modelId];
         let responseEntitySource = nextData;
         if ((tablePlan?.relations?.length ?? 0) > 0) {
-          const reloadedWithJoins = await this.caps.store.load(binding.modelId, id);
+          const reloadedWithJoins = await this.caps.store.load(binding.modelId, id, { asOf: now });
           if (reloadedWithJoins) {
             responseEntitySource = { ...nextData, ...reloadedWithJoins.data };
           }
@@ -861,6 +975,13 @@ export class SkeletonMachine implements DispatchPort, QueryPort {
         };
       });
     } catch (err) {
+      if (err instanceof RowPolicyCreateDeniedError) {
+        return {
+          ok: false,
+          code: err.code,
+          message: err.message
+        };
+      }
       if (err instanceof OptimisticLockConflictError) {
         return {
           ok: false,
@@ -891,7 +1012,7 @@ export class SkeletonMachine implements DispatchPort, QueryPort {
     if (machine?.tenantField && !principal.tenantId) {
       return { ok: false, code: "FORBIDDEN", message: "Tenant claim required" };
     }
-    const loaded = await this.caps.store.load(binding.modelId, envelope.targetId);
+    const loaded = await this.caps.store.load(binding.modelId, envelope.targetId, { asOf: now });
     if (
       !loaded ||
       (machine?.tenantField && loaded.data[machine.tenantField] !== principal.tenantId)
@@ -901,6 +1022,16 @@ export class SkeletonMachine implements DispatchPort, QueryPort {
         code: "NOT_FOUND",
         message: `${binding.modelId}/${envelope.targetId} not found`
       };
+    }
+    const rlsReadDeny = await this.verifyRecordPassesRowPolicy(
+      binding.modelId,
+      envelope.targetId,
+      principal,
+      now,
+      binding.systemBypassAccess
+    );
+    if (rlsReadDeny) {
+      return { ok: false, code: rlsReadDeny.code, message: rlsReadDeny.message };
     }
     const loadedState = String(loaded.data[machine?.stateField ?? "status"] ?? "");
     const enriched = applyModelDerivations(
@@ -937,15 +1068,24 @@ export class SkeletonMachine implements DispatchPort, QueryPort {
       return { ok: false, code: "FORBIDDEN", message: "Tenant claim required" };
     }
     const baseCriteria: SearchCriteria = envelope.criteria ?? { pageNumber: 0, pageSize: 20 };
-    const criteria: SearchCriteria = machine?.tenantField
-      ? {
-          ...baseCriteria,
-          filters: [
-            ...(baseCriteria.filters ?? []),
-            { field: machine.tenantField, op: "eq", value: principal.tenantId }
-          ]
-        }
-      : baseCriteria;
+    const rlsResolved = this.resolveRowPolicyBranches(
+      binding.modelId,
+      principal,
+      binding.systemBypassAccess
+    );
+    const criteria: SearchCriteria = {
+      ...baseCriteria,
+      asOf: baseCriteria.asOf ?? now,
+      ...(machine?.tenantField
+        ? {
+            filters: [
+              ...(baseCriteria.filters ?? []),
+              { field: machine.tenantField, op: "eq", value: principal.tenantId }
+            ]
+          }
+        : {}),
+      ...(rlsResolved.kind === "enforced" ? { anyOfFilters: rlsResolved.anyOfFilters } : {})
+    };
     const page = await this.caps.store.search(binding.modelId, criteria);
 
     const projectedItems = page.data.map((record) => {
@@ -993,7 +1133,7 @@ export class SkeletonMachine implements DispatchPort, QueryPort {
     if (machine?.tenantField && !principal.tenantId) {
       return { ok: false, code: "FORBIDDEN", message: "Tenant claim required" };
     }
-    const loaded = await this.caps.store.load(binding.modelId, envelope.targetId);
+    const loaded = await this.caps.store.load(binding.modelId, envelope.targetId, { asOf: now });
     if (
       !loaded ||
       (machine?.tenantField && loaded.data[machine.tenantField] !== principal.tenantId)
@@ -1003,6 +1143,16 @@ export class SkeletonMachine implements DispatchPort, QueryPort {
         code: "NOT_FOUND",
         message: `${binding.modelId}/${envelope.targetId} not found`
       };
+    }
+    const rlsHistDeny = await this.verifyRecordPassesRowPolicy(
+      binding.modelId,
+      envelope.targetId,
+      principal,
+      now,
+      binding.systemBypassAccess
+    );
+    if (rlsHistDeny) {
+      return { ok: false, code: rlsHistDeny.code, message: rlsHistDeny.message };
     }
 
     const rawHistory: readonly AuditHistoryEntry[] = this.caps.store.loadHistory
@@ -1028,6 +1178,101 @@ export class SkeletonMachine implements DispatchPort, QueryPort {
       id: envelope.targetId,
       entries: sanitizedEntries
     };
+  }
+
+  // --- Declarative Context-Driven Row-Level Security (SQL Pushdown + Single-Record Guard) ---
+
+  private resolveRowPolicyBranches(
+    modelId: string,
+    principal: PrincipalContext,
+    systemBypass?: boolean
+  ):
+    | { readonly kind: "bypass" }
+    | {
+        readonly kind: "enforced";
+        readonly policy: CompiledRowPolicyPlan;
+        readonly anyOfFilters: readonly (readonly SearchFilterPredicate[])[];
+      } {
+    const policy = this.skeleton.rowPolicies?.[modelId];
+    if (!policy || systemBypass) {
+      return { kind: "bypass" };
+    }
+    if (policy.bypassRoles.some((r) => principal.roles.includes(r))) {
+      return { kind: "bypass" };
+    }
+
+    const activeBranches: SearchFilterPredicate[][] = [];
+    for (const branch of policy.branches) {
+      if (
+        branch.whenRoles &&
+        branch.whenRoles.length > 0 &&
+        !branch.whenRoles.some((r) => principal.roles.includes(r))
+      ) {
+        continue;
+      }
+      const preds: SearchFilterPredicate[] = [];
+      let branchValid = true;
+      for (const p of branch.predicates) {
+        let val: unknown;
+        if (p.hasStaticValue) {
+          val = p.staticValue;
+        } else if (p.principalFrom === "subject") {
+          val = principal.subject;
+        } else if (p.principalFrom === "tenantId") {
+          val = principal.tenantId;
+        } else if (p.principalFrom?.startsWith("claims.")) {
+          val = getPathValue(principal.claims, p.principalFrom.slice("claims.".length));
+        }
+
+        if (
+          val === undefined ||
+          val === null ||
+          val === "" ||
+          (p.op === "in" && (!Array.isArray(val) || val.length === 0))
+        ) {
+          branchValid = false;
+          break;
+        }
+        preds.push({ field: p.field, op: p.op, value: val });
+      }
+      if (branchValid) {
+        activeBranches.push(preds);
+      }
+    }
+
+    return { kind: "enforced", policy, anyOfFilters: activeBranches };
+  }
+
+  private async verifyRecordPassesRowPolicy(
+    modelId: string,
+    recordId: string,
+    principal: PrincipalContext,
+    now: string,
+    systemBypass?: boolean
+  ): Promise<{ readonly code: ErrorCode; readonly message: string } | null> {
+    const resolved = this.resolveRowPolicyBranches(modelId, principal, systemBypass);
+    if (resolved.kind === "bypass") return null;
+
+    const denyResponse = {
+      code: resolved.policy.onDeny,
+      message:
+        resolved.policy.onDeny === "NOT_FOUND"
+          ? `${modelId}/${recordId} not found`
+          : `Row-level security policy denied access to ${modelId}/${recordId}`
+    };
+
+    if (resolved.anyOfFilters.length === 0) {
+      return denyResponse;
+    }
+
+    const checkPage = await this.caps.store.search(modelId, {
+      pageNumber: 0,
+      pageSize: 1,
+      filters: [{ field: "id", op: "eq", value: recordId }],
+      anyOfFilters: resolved.anyOfFilters,
+      asOf: now
+    });
+    return checkPage.totalCount > 0 ? null : denyResponse;
   }
 
   // --- Frontend Singleton Statechart Execution (same 7-stroke cycle over UIModels bundle) ---

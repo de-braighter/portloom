@@ -45,7 +45,16 @@ export type ExecutionResult<T = JsonObj> =
       readonly currentState?: string;
     };
 
-export type SearchFilterOp = "eq" | "neq" | "in" | "like" | "gt" | "gte" | "lt" | "lte";
+export type SearchFilterOp =
+  | "eq"
+  | "neq"
+  | "in"
+  | "like"
+  | "gt"
+  | "gte"
+  | "lt"
+  | "lte"
+  | "subtreeOf";
 
 export interface SearchFilterPredicate {
   readonly field: string;
@@ -59,6 +68,8 @@ export interface SearchCriteria {
   readonly sortBy?: string;
   readonly sortDirection?: "ASC" | "DESC";
   readonly filters?: readonly SearchFilterPredicate[];
+  readonly anyOfFilters?: readonly (readonly SearchFilterPredicate[])[];
+  readonly asOf?: string;
 }
 
 export interface SearchPage<T = JsonObj> {
@@ -138,7 +149,7 @@ export interface AuditWriteContext {
 }
 
 export interface StateStorePort {
-  load(model: string, id: string): Promise<StoredRecord | null>;
+  load(model: string, id: string, options?: { readonly asOf?: string }): Promise<StoredRecord | null>;
   search(model: string, criteria: SearchCriteria): Promise<SearchPage<StoredRecord>>;
   save(
     model: string,

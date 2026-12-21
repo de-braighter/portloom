@@ -849,7 +849,23 @@ function extractPrincipalFromHeaders(req: IncomingMessage): PrincipalContext {
     .filter(Boolean);
   const tenantId =
     typeof req.headers["x-usm-tenant"] === "string" ? req.headers["x-usm-tenant"] : undefined;
-  return { subject, roles, tenantId, claims: tenantId ? { tenantId } : {} };
+  let extraClaims: JsonObj = {};
+  if (typeof req.headers["x-usm-claims"] === "string" && req.headers["x-usm-claims"].trim()) {
+    try {
+      const parsed = JSON.parse(req.headers["x-usm-claims"]);
+      if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+        extraClaims = parsed as JsonObj;
+      }
+    } catch {
+      // ignore malformed dev claims header
+    }
+  }
+  return {
+    subject,
+    roles,
+    tenantId,
+    claims: { ...extraClaims, ...(tenantId ? { tenantId } : {}) }
+  };
 }
 
 function parseIfMatchHeader(header: string | string[] | undefined): number | undefined {
@@ -859,18 +875,44 @@ function parseIfMatchHeader(header: string | string[] | undefined): number | und
   return Number.isInteger(num) ? num : undefined;
 }
 
+const QUERY_OP_SUFFIXES = new Set([
+  "eq",
+  "neq",
+  "in",
+  "like",
+  "gt",
+  "gte",
+  "lt",
+  "lte",
+  "subtreeOf"
+]);
+
 function buildSearchCriteriaFromQuery(params: URLSearchParams): SearchCriteria {
-  const reserved = new Set(["pageNumber", "pageSize", "sortBy", "sortDirection"]);
+  const reserved = new Set(["pageNumber", "pageSize", "sortBy", "sortDirection", "asOf"]);
   const filters: SearchFilterPredicate[] = [];
-  for (const [key, val] of params.entries()) {
-    if (reserved.has(key) || val === "") continue;
-    filters.push({ field: key, op: "eq", value: val });
+  for (const [rawKey, val] of params.entries()) {
+    if (reserved.has(rawKey) || val === "") continue;
+    let field = rawKey;
+    let op: SearchFilterPredicate["op"] = "eq";
+    const colonIdx = rawKey.lastIndexOf(":");
+    const dunderIdx = rawKey.lastIndexOf("__");
+    if (colonIdx > 0 && QUERY_OP_SUFFIXES.has(rawKey.slice(colonIdx + 1))) {
+      field = rawKey.slice(0, colonIdx);
+      op = rawKey.slice(colonIdx + 1) as SearchFilterPredicate["op"];
+    } else if (dunderIdx > 0 && QUERY_OP_SUFFIXES.has(rawKey.slice(dunderIdx + 2))) {
+      field = rawKey.slice(0, dunderIdx);
+      op = rawKey.slice(dunderIdx + 2) as SearchFilterPredicate["op"];
+    }
+    const parsedVal: unknown =
+      op === "in" ? val.split(",").map((s) => s.trim()).filter(Boolean) : val;
+    filters.push({ field, op, value: parsedVal });
   }
   return {
     pageNumber: params.has("pageNumber") ? Number(params.get("pageNumber")) : 0,
     pageSize: params.has("pageSize") ? Number(params.get("pageSize")) : 20,
     sortBy: params.get("sortBy") ?? undefined,
     sortDirection: params.get("sortDirection") === "DESC" ? "DESC" : "ASC",
+    ...(params.get("asOf") ? { asOf: params.get("asOf")! } : {}),
     filters
   };
 }

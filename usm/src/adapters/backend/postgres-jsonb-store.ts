@@ -19,6 +19,7 @@ import type {
   JsonObj,
   StorageChildTablePlan,
   StorageColumnPlan,
+  StorageHierarchyPlan,
   StorageTablePlan
 } from "../../kernel/skeleton-types.js";
 import { generateUuidV7 } from "./runtime-context.js";
@@ -292,13 +293,24 @@ export class GenericPostgresJsonbStoreAdapter implements StateStorePort {
     }
   }
 
-  async load(model: string, id: string): Promise<StoredRecord | null> {
+  async load(
+    model: string,
+    id: string,
+    options?: { readonly asOf?: string }
+  ): Promise<StoredRecord | null> {
     const plan = this.requirePlan(model);
     const hasRelations = (plan.relations?.length ?? 0) > 0;
-    const sql = hasRelations
-      ? `${this.buildPgRelationSelectAndFromSql(plan)} WHERE ${quotePgIdent(plan.table)}.${quotePgIdent(plan.idColumn)} = $1`
-      : `SELECT * FROM ${this.qSchema}.${quotePgIdent(plan.table)} WHERE ${quotePgIdent(plan.idColumn)} = $1`;
-    const res = await this.runQuery(sql, [id]);
+    const values: unknown[] = [];
+    let sql: string;
+    if (hasRelations) {
+      const head = this.buildPgRelationSelectAndFromSql(plan, options?.asOf, values);
+      values.push(id);
+      sql = `${head} WHERE ${quotePgIdent(plan.table)}.${quotePgIdent(plan.idColumn)} = $${values.length}`;
+    } else {
+      values.push(id);
+      sql = `SELECT * FROM ${this.qSchema}.${quotePgIdent(plan.table)} WHERE ${quotePgIdent(plan.idColumn)} = $1`;
+    }
+    const res = await this.runQuery(sql, values);
     const row = res.rows[0];
     if (!row) return null;
     const record = this.hydrateRow(plan, row);
@@ -311,82 +323,45 @@ export class GenericPostgresJsonbStoreAdapter implements StateStorePort {
   async search(model: string, criteria: SearchCriteria): Promise<SearchPage<StoredRecord>> {
     const plan = this.requirePlan(model);
     const hasRelations = (plan.relations?.length ?? 0) > 0;
-    const whereClauses: string[] = [];
     const values: unknown[] = [];
+    const joinSql = hasRelations
+      ? this.buildPgLeftJoinClauses(plan, criteria.asOf, values)
+      : "";
+    const whereClauses: string[] = [];
 
     for (const filter of criteria.filters ?? []) {
-      const resolvedRelOrCol = this.resolvePgQueryColumn(plan, filter.field, hasRelations);
-
-      // Support dotted JSONB path queries (e.g. "items.sku" -> "items" @> '[{"sku": ...}]'::jsonb or "meta"->>'key' = $n)
-      if (!resolvedRelOrCol && filter.field.includes(".") && !plan.columnByDomainField[filter.field]) {
-        const [rootField, subKey] = filter.field.split(".") as [string, string];
-        const jsonCol = plan.columnByDomainField[rootField];
-        if (jsonCol && jsonCol.sqlKind === "JSON") {
-          const isArrayField = this.models[model]?.fields[rootField]?.type === "array";
-          values.push(
-            isArrayField
-              ? JSON.stringify([{ [subKey]: filter.value }])
-              : String(filter.value ?? "")
-          );
-          const idx = values.length;
-          const baseQual = hasRelations ? `${quotePgIdent(plan.table)}.` : "";
-          if (isArrayField) {
-            whereClauses.push(`${baseQual}${quotePgIdent(jsonCol.columnName)} @> $${idx}::jsonb`);
-          } else {
-            whereClauses.push(`${baseQual}${quotePgIdent(jsonCol.columnName)}->>'${subKey.replace(/[^a-zA-Z0-9_]/g, "")}' = $${idx}`);
-          }
-          continue;
-        }
+      const clause = this.buildSinglePgFilterSql(model, plan, filter, hasRelations, values);
+      if (clause) {
+        whereClauses.push(clause);
       }
+    }
 
-      if (!resolvedRelOrCol) continue;
-      const { colSql, colPlan, ownerModelId } = resolvedRelOrCol;
-
-      switch (filter.op) {
-        case "eq":
-          values.push(this.serializePgValue(colPlan, filter.value, ownerModelId));
-          whereClauses.push(`${colSql} = $${values.length}`);
-          break;
-        case "neq":
-          values.push(this.serializePgValue(colPlan, filter.value, ownerModelId));
-          whereClauses.push(`${colSql} != $${values.length}`);
-          break;
-        case "like":
-          values.push(`%${String(filter.value ?? "")}%`);
-          whereClauses.push(`${colSql} ILIKE $${values.length}`);
-          break;
-        case "gt":
-          values.push(Number(filter.value));
-          whereClauses.push(`${colSql} > $${values.length}`);
-          break;
-        case "gte":
-          values.push(Number(filter.value));
-          whereClauses.push(`${colSql} >= $${values.length}`);
-          break;
-        case "lt":
-          values.push(Number(filter.value));
-          whereClauses.push(`${colSql} < $${values.length}`);
-          break;
-        case "lte":
-          values.push(Number(filter.value));
-          whereClauses.push(`${colSql} <= $${values.length}`);
-          break;
-        case "in":
-          if (Array.isArray(filter.value)) {
-            if (filter.value.length === 0) {
-              whereClauses.push("1 = 0");
-            } else {
-              values.push(filter.value);
-              whereClauses.push(`${colSql} = ANY($${values.length})`);
-            }
+    if (criteria.anyOfFilters !== undefined) {
+      if (criteria.anyOfFilters.length === 0) {
+        whereClauses.push("1 = 0");
+      } else {
+        const branchSqls: string[] = [];
+        for (const branch of criteria.anyOfFilters) {
+          if (branch.length === 0) {
+            branchSqls.push("1 = 1");
+            continue;
           }
-          break;
+          const bParts: string[] = [];
+          for (const pred of branch) {
+            const pSql = this.buildSinglePgFilterSql(model, plan, pred, hasRelations, values);
+            bParts.push(pSql ?? "1 = 0");
+          }
+          branchSqls.push(bParts.length === 1 ? bParts[0]! : `(${bParts.join(" AND ")})`);
+        }
+        whereClauses.push(
+          branchSqls.length === 1 ? branchSqls[0]! : `(${branchSqls.join(" OR ")})`
+        );
       }
     }
 
     const whereSql = whereClauses.length > 0 ? ` WHERE ${whereClauses.join(" AND ")}` : "";
     const fromWithJoins = hasRelations
-      ? `${this.qSchema}.${quotePgIdent(plan.table)}${this.buildPgLeftJoinClauses(plan)}`
+      ? `${this.qSchema}.${quotePgIdent(plan.table)}${joinSql}`
       : `${this.qSchema}.${quotePgIdent(plan.table)}`;
     const countSql = `SELECT COUNT(*)::int AS cnt FROM ${fromWithJoins}${whereSql}`;
     const countRes = await this.runQuery<{ cnt: number }>(countSql, values);
@@ -409,7 +384,7 @@ export class GenericPostgresJsonbStoreAdapter implements StateStorePort {
     const limitParam = `$${values.length + 1}`;
     const offsetParam = `$${values.length + 2}`;
     const selectHead = hasRelations
-      ? this.buildPgRelationSelectAndFromSql(plan)
+      ? `SELECT ${this.buildPgRelationSelectColumns(plan)} FROM ${fromWithJoins}`
       : `SELECT * FROM ${this.qSchema}.${quotePgIdent(plan.table)}`;
     const dataSql = `${selectHead}${whereSql} ORDER BY ${orderBySql} LIMIT ${limitParam} OFFSET ${offsetParam}`;
     const rowsRes = await this.runQuery(dataSql, dataValues);
@@ -429,6 +404,94 @@ export class GenericPostgresJsonbStoreAdapter implements StateStorePort {
       totalCount,
       data: hydratedList
     };
+  }
+
+  private buildSinglePgFilterSql(
+    model: string,
+    plan: StorageTablePlan,
+    filter: NonNullable<SearchCriteria["filters"]>[number],
+    hasRelations: boolean,
+    values: unknown[]
+  ): string | undefined {
+    const resolvedRelOrCol = this.resolvePgQueryColumn(plan, filter.field, hasRelations);
+
+    // Support dotted JSONB path queries (e.g. "items.sku" -> "items" @> '[{"sku": ...}]'::jsonb or "meta"->>'key' = $n)
+    if (!resolvedRelOrCol && filter.field.includes(".") && !plan.columnByDomainField[filter.field]) {
+      const [rootField, subKey] = filter.field.split(".") as [string, string];
+      const jsonCol = plan.columnByDomainField[rootField];
+      if (jsonCol && jsonCol.sqlKind === "JSON") {
+        const isArrayField = this.models[model]?.fields[rootField]?.type === "array";
+        values.push(
+          isArrayField
+            ? JSON.stringify([{ [subKey]: filter.value }])
+            : String(filter.value ?? "")
+        );
+        const idx = values.length;
+        const baseQual = hasRelations ? `${quotePgIdent(plan.table)}.` : "";
+        if (isArrayField) {
+          return `${baseQual}${quotePgIdent(jsonCol.columnName)} @> $${idx}::jsonb`;
+        }
+        return `${baseQual}${quotePgIdent(jsonCol.columnName)}->>'${subKey.replace(/[^a-zA-Z0-9_]/g, "")}' = $${idx}`;
+      }
+    }
+
+    if (!resolvedRelOrCol) return undefined;
+    const { colSql, colPlan, ownerModelId, hierarchyTarget } = resolvedRelOrCol;
+
+    switch (filter.op) {
+      case "eq":
+        values.push(this.serializePgValue(colPlan, filter.value, ownerModelId));
+        return `${colSql} = $${values.length}`;
+      case "neq":
+        values.push(this.serializePgValue(colPlan, filter.value, ownerModelId));
+        return `${colSql} != $${values.length}`;
+      case "like":
+        values.push(`%${String(filter.value ?? "")}%`);
+        return `${colSql} ILIKE $${values.length}`;
+      case "gt":
+        values.push(
+          typeof filter.value === "string" && colPlan.sqlKind === "TEXT"
+            ? filter.value
+            : Number(filter.value)
+        );
+        return `${colSql} > $${values.length}`;
+      case "gte":
+        values.push(
+          typeof filter.value === "string" && colPlan.sqlKind === "TEXT"
+            ? filter.value
+            : Number(filter.value)
+        );
+        return `${colSql} >= $${values.length}`;
+      case "lt":
+        values.push(
+          typeof filter.value === "string" && colPlan.sqlKind === "TEXT"
+            ? filter.value
+            : Number(filter.value)
+        );
+        return `${colSql} < $${values.length}`;
+      case "lte":
+        values.push(
+          typeof filter.value === "string" && colPlan.sqlKind === "TEXT"
+            ? filter.value
+            : Number(filter.value)
+        );
+        return `${colSql} <= $${values.length}`;
+      case "in":
+        if (!Array.isArray(filter.value) || filter.value.length === 0) return "1 = 0";
+        values.push(filter.value);
+        return `${colSql} = ANY($${values.length})`;
+      case "subtreeOf": {
+        if (!hierarchyTarget) {
+          values.push(this.serializePgValue(colPlan, filter.value, ownerModelId));
+          return `${colSql} = $${values.length}`;
+        }
+        const hTable = `${this.qSchema}.${quotePgIdent(hierarchyTarget.table)}`;
+        const hId = quotePgIdent(hierarchyTarget.idColumn);
+        const hParent = quotePgIdent(hierarchyTarget.hierarchy.parentColumn);
+        values.push(String(filter.value ?? ""));
+        return `${colSql} IN (WITH RECURSIVE "_usm_tree"("id", "_depth") AS (SELECT ${hId}, 0 FROM ${hTable} WHERE ${hId} = $${values.length} UNION ALL SELECT "_ch".${hId}, "_usm_tree"."_depth" + 1 FROM ${hTable} AS "_ch" JOIN "_usm_tree" ON "_ch".${hParent} = "_usm_tree"."id" WHERE "_usm_tree"."_depth" < 32) SELECT "id" FROM "_usm_tree")`;
+      }
+    }
   }
 
   async save(
@@ -777,15 +840,37 @@ export class GenericPostgresJsonbStoreAdapter implements StateStorePort {
     return Number(res.rows[0]?.ver ?? 1);
   }
 
-  private buildPgLeftJoinClauses(plan: StorageTablePlan): string {
+  private buildPgLeftJoinClauses(
+    plan: StorageTablePlan,
+    asOf: string | undefined,
+    values: unknown[]
+  ): string {
     if (!plan.relations || plan.relations.length === 0) return "";
     const parts: string[] = [];
     for (const rel of plan.relations) {
-      const alias = quotePgIdent(`_rel_${rel.relationName}`);
+      const aliasName = rel.sqlAlias ?? `_rel_${rel.relationName.replace(/\./g, "__")}`;
+      const alias = quotePgIdent(aliasName);
+      const leftQual = rel.sourceAlias ? quotePgIdent(rel.sourceAlias) : quotePgIdent(plan.table);
       const targetPlan = this.plans[rel.targetModelId];
-      let onSql = `${quotePgIdent(plan.table)}.${quotePgIdent(rel.localColumn)} = ${alias}.${quotePgIdent(rel.targetIdColumn)}`;
+      let onSql = `${leftQual}.${quotePgIdent(rel.localColumn)} = ${alias}.${quotePgIdent(rel.targetIdColumn)}`;
       if (plan.tenantColumn && targetPlan?.tenantColumn) {
         onSql += ` AND ${quotePgIdent(plan.table)}.${quotePgIdent(plan.tenantColumn)} = ${alias}.${quotePgIdent(targetPlan.tenantColumn)}`;
+      }
+      if (targetPlan?.temporal) {
+        const vf = `${alias}.${quotePgIdent(targetPlan.temporal.validFromColumn)}`;
+        const vt = `${alias}.${quotePgIdent(targetPlan.temporal.validToColumn)}`;
+        if (rel.effectiveAtColumn) {
+          const effQual = rel.effectiveAtSourceAlias
+            ? quotePgIdent(rel.effectiveAtSourceAlias)
+            : quotePgIdent(plan.table);
+          const effSql = `${effQual}.${quotePgIdent(rel.effectiveAtColumn)}`;
+          onSql += ` AND ${vf} <= ${effSql} AND (${vt} IS NULL OR ${vt} = '' OR ${vt} > ${effSql})`;
+        } else {
+          const effAsOf = asOf ?? new Date().toISOString();
+          values.push(effAsOf);
+          const pIdx = values.length;
+          onSql += ` AND ${vf} <= $${pIdx} AND (${vt} IS NULL OR ${vt} = '' OR ${vt} > $${pIdx})`;
+        }
       }
       parts.push(
         ` LEFT JOIN ${this.qSchema}.${quotePgIdent(rel.targetTable)} AS ${alias} ON ${onSql}`
@@ -794,10 +879,11 @@ export class GenericPostgresJsonbStoreAdapter implements StateStorePort {
     return parts.join("");
   }
 
-  private buildPgRelationSelectAndFromSql(plan: StorageTablePlan): string {
+  private buildPgRelationSelectColumns(plan: StorageTablePlan): string {
     const selectCols = [`${quotePgIdent(plan.table)}.*`];
     for (const rel of plan.relations ?? []) {
-      const alias = quotePgIdent(`_rel_${rel.relationName}`);
+      const aliasName = rel.sqlAlias ?? `_rel_${rel.relationName.replace(/\./g, "__")}`;
+      const alias = quotePgIdent(aliasName);
       const targetPlan = this.plans[rel.targetModelId];
       if (!targetPlan) continue;
       for (const [srcField, localAlias] of Object.entries(rel.hydrateFields)) {
@@ -808,7 +894,51 @@ export class GenericPostgresJsonbStoreAdapter implements StateStorePort {
         );
       }
     }
-    return `SELECT ${selectCols.join(", ")} FROM ${this.qSchema}.${quotePgIdent(plan.table)}${this.buildPgLeftJoinClauses(plan)}`;
+    return selectCols.join(", ");
+  }
+
+  private buildPgRelationSelectAndFromSql(
+    plan: StorageTablePlan,
+    asOf: string | undefined,
+    values: unknown[]
+  ): string {
+    const joinSql = this.buildPgLeftJoinClauses(plan, asOf, values);
+    return `SELECT ${this.buildPgRelationSelectColumns(plan)} FROM ${this.qSchema}.${quotePgIdent(plan.table)}${joinSql}`;
+  }
+
+  private findPgHierarchyTarget(
+    ownerModelId: string,
+    domainField: string
+  ):
+    | {
+        readonly table: string;
+        readonly idColumn: string;
+        readonly hierarchy: StorageHierarchyPlan;
+      }
+    | undefined {
+    const ownerPlan = this.plans[ownerModelId];
+    if (!ownerPlan) return undefined;
+    if (
+      ownerPlan.hierarchy &&
+      (domainField === "id" ||
+        ownerPlan.columnByDomainField[domainField]?.columnName === ownerPlan.idColumn ||
+        domainField === ownerPlan.hierarchy.parentField)
+    ) {
+      return {
+        table: ownerPlan.table,
+        idColumn: ownerPlan.idColumn,
+        hierarchy: ownerPlan.hierarchy
+      };
+    }
+    for (const rel of ownerPlan.relations ?? []) {
+      if (!rel.sourceAlias && rel.localField === domainField) {
+        const tgt = this.plans[rel.targetModelId];
+        if (tgt?.hierarchy) {
+          return { table: tgt.table, idColumn: tgt.idColumn, hierarchy: tgt.hierarchy };
+        }
+      }
+    }
+    return undefined;
   }
 
   private resolvePgQueryColumn(
@@ -820,6 +950,11 @@ export class GenericPostgresJsonbStoreAdapter implements StateStorePort {
         readonly colSql: string;
         readonly colPlan: StorageColumnPlan;
         readonly ownerModelId: string;
+        readonly hierarchyTarget?: {
+          readonly table: string;
+          readonly idColumn: string;
+          readonly hierarchy: StorageHierarchyPlan;
+        };
       }
     | undefined {
     const direct = plan.columnByDomainField[fieldExpr];
@@ -829,25 +964,32 @@ export class GenericPostgresJsonbStoreAdapter implements StateStorePort {
           ? `${quotePgIdent(plan.table)}.${quotePgIdent(direct.columnName)}`
           : quotePgIdent(direct.columnName),
         colPlan: direct,
-        ownerModelId: plan.modelId
+        ownerModelId: plan.modelId,
+        hierarchyTarget: this.findPgHierarchyTarget(plan.modelId, direct.domainField)
       };
     }
 
     if (!plan.relations || plan.relations.length === 0) return undefined;
 
     if (fieldExpr.includes(".")) {
-      const dotIdx = fieldExpr.indexOf(".");
-      const relName = fieldExpr.slice(0, dotIdx);
-      const targetField = fieldExpr.slice(dotIdx + 1);
-      const rel = plan.relations.find((r) => r.relationName === relName);
-      const targetPlan = rel ? this.plans[rel.targetModelId] : undefined;
-      const targetCol = targetPlan?.columnByDomainField[targetField];
-      if (rel && targetPlan && targetCol) {
-        return {
-          colSql: `${quotePgIdent(`_rel_${rel.relationName}`)}.${quotePgIdent(targetCol.columnName)}`,
-          colPlan: targetCol,
-          ownerModelId: rel.targetModelId
-        };
+      const sortedRels = [...plan.relations].sort(
+        (a, b) => b.relationName.length - a.relationName.length
+      );
+      for (const rel of sortedRels) {
+        const prefix = `${rel.relationName}.`;
+        if (!fieldExpr.startsWith(prefix)) continue;
+        const targetField = fieldExpr.slice(prefix.length);
+        const targetPlan = this.plans[rel.targetModelId];
+        const targetCol = targetPlan?.columnByDomainField[targetField];
+        if (targetPlan && targetCol) {
+          const aliasName = rel.sqlAlias ?? `_rel_${rel.relationName.replace(/\./g, "__")}`;
+          return {
+            colSql: `${quotePgIdent(aliasName)}.${quotePgIdent(targetCol.columnName)}`,
+            colPlan: targetCol,
+            ownerModelId: rel.targetModelId,
+            hierarchyTarget: this.findPgHierarchyTarget(rel.targetModelId, targetCol.domainField)
+          };
+        }
       }
     }
 
@@ -858,10 +1000,12 @@ export class GenericPostgresJsonbStoreAdapter implements StateStorePort {
         if (localAlias === fieldExpr) {
           const targetCol = targetPlan.columnByDomainField[srcField];
           if (targetCol) {
+            const aliasName = rel.sqlAlias ?? `_rel_${rel.relationName.replace(/\./g, "__")}`;
             return {
-              colSql: `${quotePgIdent(`_rel_${rel.relationName}`)}.${quotePgIdent(targetCol.columnName)}`,
+              colSql: `${quotePgIdent(aliasName)}.${quotePgIdent(targetCol.columnName)}`,
               colPlan: targetCol,
-              ownerModelId: rel.targetModelId
+              ownerModelId: rel.targetModelId,
+              hierarchyTarget: this.findPgHierarchyTarget(rel.targetModelId, targetCol.domainField)
             };
           }
         }

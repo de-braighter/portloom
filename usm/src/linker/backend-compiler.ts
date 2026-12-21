@@ -16,6 +16,9 @@ import type {
   CompiledMachinePlan,
   CompiledModelPlan,
   CompiledReadPolicyPlan,
+  CompiledRowPolicyBranchPlan,
+  CompiledRowPolicyPlan,
+  CompiledRowPolicyPredicatePlan,
   CompiledStateNodePlan,
   CompiledTimerPlan,
   CompiledTransitionDecidePlan,
@@ -24,8 +27,10 @@ import type {
   JsonLogicAst,
   JsonObj,
   StorageColumnPlan,
+  StorageHierarchyPlan,
   StorageRelationJoinPlan,
-  StorageTablePlan
+  StorageTablePlan,
+  StorageTemporalPlan
 } from "../kernel/skeleton-types.js";
 import { SkeletonCompileError } from "./errors.js";
 import {
@@ -94,6 +99,7 @@ export function compileBackendModule(
   const machines: Record<string, CompiledMachinePlan> = {};
   const bindings: Record<string, CompiledBindingPlan> = {};
   const readPolicies: Record<string, CompiledReadPolicyPlan> = {};
+  const rowPolicies: Record<string, CompiledRowPolicyPlan> = {};
   const httpRoutes: CompiledHttpRoutePlan[] = [];
   const eventTriggers: CompiledEventTriggerPlan[] = [];
   const kafkaProducers: Record<string, CompiledKafkaOutboundPlan> = {};
@@ -110,6 +116,7 @@ export function compileBackendModule(
   const rawInvariants = (rawRules["invariants"] as JsonObj | undefined) ?? {};
   const rawDerivations = (rawRules["derivations"] as JsonObj | undefined) ?? {};
   const rawReadPolicies = (rawRules["readPolicies"] as JsonObj | undefined) ?? {};
+  const rawRowPolicies = (rawRules["rowPolicies"] as JsonObj | undefined) ?? {};
   const rawDecisionTables = (rawRules["decisionTables"] as JsonObj | undefined) ?? {};
   const compiledDecisionTables: Record<string, CompiledDecisionTablePlan> = {};
   const rawInboundSection = (raw["inbound"] as JsonObj | undefined) ?? {};
@@ -210,6 +217,24 @@ export function compileBackendModule(
   // Pre-fold all referenceModels (Kafka master-data read replicas) & aggregate field schemas first
   const preFoldedAggFields: Record<string, Record<string, CompiledFieldDescriptor>> = {};
   const virtualHydratedFieldsByAgg = new Map<string, Set<string>>();
+  const rawRelationsByModel: Record<string, JsonObj> = {};
+  const rawHierarchyByModel: Record<string, { readonly parentField: string }> = {};
+  const rawTemporalByModel: Record<
+    string,
+    {
+      readonly keyField: string;
+      readonly validFromField: string;
+      readonly validToField: string;
+    }
+  > = {};
+  const pendingReplicaSpecs: Array<{
+    readonly refName: string;
+    readonly refLoc: string;
+    readonly kr: JsonObj;
+    readonly openApiRefFields?: Readonly<Record<string, CompiledFieldDescriptor>>;
+    readonly wireMessageModelId?: string;
+    readonly refTenantField?: string;
+  }> = [];
 
   for (const [refName, refRawVal] of Object.entries(rawReferenceModels)) {
     const refRaw = refRawVal as JsonObj;
@@ -260,122 +285,53 @@ export function compileBackendModule(
       };
     }
 
-    preFoldedAggFields[refName] = foldedRefFields;
-    const refSensitive = collectSensitiveFieldPaths(foldedRefFields);
-    models[refName] = {
-      id: refName,
-      ephemeral: false,
-      fields: foldedRefFields,
-      derivations: {},
-      derivationOrder: [],
-      ...(refSensitive.length > 0 ? { sensitiveFields: refSensitive } : {})
-    };
-
-    if (kr) {
-      const krLoc = `${refLoc}.kafkaReplica`;
-      const topic = String(kr["topic"] ?? "").trim();
-      if (!topic) {
+    if (refRaw["hierarchy"] && typeof refRaw["hierarchy"] === "object") {
+      const hObj = refRaw["hierarchy"] as JsonObj;
+      const parentField = String(hObj["parentField"] ?? "").trim();
+      if (!parentField || !Object.hasOwn(foldedRefFields, parentField)) {
         throw new SkeletonCompileError(
-          "PORT_CONTRACT_MISMATCH",
-          `${krLoc}.topic is required for kafkaReplica`,
-          `${krLoc}.topic`
+          "UNKNOWN_VAR_PATH",
+          `${refLoc}.hierarchy.parentField '${parentField}' does not exist on referenceModel '${refName}'`,
+          `${refLoc}.hierarchy.parentField`
         );
       }
+      rawHierarchyByModel[refName] = { parentField };
+    }
 
-      const replicaPersistSpec: JsonObj = {
-        table: typeof kr["table"] === "string" ? kr["table"] : `ref_${camelToSnakeCase(refName)}`,
-        idStrategy: "assigned",
-        camelToSnake: kr["camelToSnake"] !== false,
-        optimisticLockColumn:
-          typeof kr["optimisticLockColumn"] === "string" ? kr["optimisticLockColumn"] : "version",
-        auditColumns: false,
-        auditTrail: false,
-        ...(refTenantField ? { tenantField: refTenantField } : {})
-      };
+    if (refRaw["temporal"] && typeof refRaw["temporal"] === "object") {
+      const tObj = refRaw["temporal"] as JsonObj;
+      const keyField = String(tObj["keyField"] ?? "").trim();
+      const validFromField = String(tObj["validFromField"] ?? "").trim();
+      const validToField = String(tObj["validToField"] ?? "").trim();
+      for (const [propName, fVal] of [
+        ["keyField", keyField],
+        ["validFromField", validFromField],
+        ["validToField", validToField]
+      ] as const) {
+        if (!fVal || !Object.hasOwn(foldedRefFields, fVal)) {
+          throw new SkeletonCompileError(
+            "UNKNOWN_VAR_PATH",
+            `${refLoc}.temporal.${propName} '${fVal}' does not exist on referenceModel '${refName}'`,
+            `${refLoc}.temporal.${propName}`
+          );
+        }
+      }
+      rawTemporalByModel[refName] = { keyField, validFromField, validToField };
+    }
 
-      const baseReplicaPlan = compileStorageTablePlan(
+    if (refRaw["relations"] && typeof refRaw["relations"] === "object") {
+      rawRelationsByModel[refName] = refRaw["relations"] as JsonObj;
+    }
+
+    preFoldedAggFields[refName] = foldedRefFields;
+    if (kr) {
+      pendingReplicaSpecs.push({
         refName,
-        foldedRefFields,
-        replicaPersistSpec,
-        requiredExtensions
-      );
-
-      const rawIndexes = (kr["indexes"] as readonly string[] | undefined) ?? [];
-      const indexCols: string[] = [];
-      for (const idxField of rawIndexes) {
-        const colPlan = baseReplicaPlan.columnByDomainField[idxField];
-        if (!colPlan) {
-          throw new SkeletonCompileError(
-            "UNKNOWN_VAR_PATH",
-            `${krLoc}.indexes references unknown field '${idxField}' on referenceModel '${refName}'`,
-            `${krLoc}.indexes`
-          );
-        }
-        if (!indexCols.includes(colPlan.columnName)) {
-          indexCols.push(colPlan.columnName);
-        }
-      }
-
-      persistencePlans[refName] = {
-        ...baseReplicaPlan,
-        isReadOnlyReplica: true,
-        ...(indexCols.length > 0 ? { indexes: indexCols } : {})
-      };
-
-      const upsertBindingId = `replica.upsert::${refName}`;
-      const deleteBindingId = `replica.delete::${refName}`;
-      const replicaReqDelta = compilePortDeltaPlan(
-        Object.keys(foldedRefFields),
-        kr["requestDelta"] as JsonObj | undefined,
-        requiredExtensions
-      );
-      const replicaRespDelta = compilePortDeltaPlan(
-        Object.keys(foldedRefFields),
-        undefined,
-        requiredExtensions
-      );
-
-      bindings[upsertBindingId] = {
-        bindingId: upsertBindingId,
-        machineId: refName,
-        modelId: refName,
-        kind: "upsert",
-        systemBypassAccess: true,
-        requestDelta: replicaReqDelta,
-        responseDelta: replicaRespDelta
-      };
-      bindings[deleteBindingId] = {
-        bindingId: deleteBindingId,
-        machineId: refName,
-        modelId: refName,
-        kind: "delete",
-        systemBypassAccess: true,
-        requestDelta: compilePortDeltaPlan([], undefined, requiredExtensions),
-        responseDelta: compilePortDeltaPlan([], undefined, requiredExtensions)
-      };
-
-      const keyFrom = typeof kr["keyFrom"] === "string" ? kr["keyFrom"] : "id";
-      if (openApiRefFields && keyFrom !== "$key") {
-        const kRoot = keyFrom.split(".")[0]!;
-        if (!Object.hasOwn(openApiRefFields, kRoot)) {
-          throw new SkeletonCompileError(
-            "UNKNOWN_VAR_PATH",
-            `${krLoc}.keyFrom '${keyFrom}' does not exist on OpenAPI schema for '${refName}'`,
-            `${krLoc}.keyFrom`
-          );
-        }
-      }
-
-      kafkaConsumers.push({
-        subscriptionId: `replica.${refName}`,
-        topic,
-        ...(typeof kr["consumerGroup"] === "string" ? { consumerGroup: kr["consumerGroup"] } : {}),
-        bindingId: upsertBindingId,
-        tombstoneBindingId: deleteBindingId,
-        ...(wireMessageModelId ? { messageModelId: wireMessageModelId } : {}),
-        targetIdPath: keyFrom,
-        deadLetterTopic:
-          typeof kr["deadLetterTopic"] === "string" ? kr["deadLetterTopic"] : `${topic}.DLT`
+        refLoc,
+        kr,
+        openApiRefFields,
+        wireMessageModelId,
+        refTenantField
       });
     }
   }
@@ -421,24 +377,105 @@ export function compileBackendModule(
         writeOnly: false
       };
     }
+    if (aggRaw["relations"] && typeof aggRaw["relations"] === "object") {
+      rawRelationsByModel[aggName] = aggRaw["relations"] as JsonObj;
+    }
     preFoldedAggFields[aggName] = folded;
   }
 
-  // Validate aggregate relations & synthesize read-only hydrated projection fields onto aggregates
-  for (const [aggName, aggRawVal] of Object.entries(rawAggregates)) {
-    const aggRaw = aggRawVal as JsonObj;
-    const aggFields = preFoldedAggFields[aggName]!;
-    const rawRelations = (aggRaw["relations"] as JsonObj | undefined) ?? {};
+  // Helper to resolve 1-hop or multi-hop field descriptor across relations (e.g. "displayName" or "team.orgUnit.name")
+  const resolveMultiHopHydrateTargetDesc = (
+    startTargetModelId: string,
+    srcPath: string,
+    loc: string
+  ): CompiledFieldDescriptor => {
+    const parts = srcPath.split(".");
+    let curModelId = startTargetModelId;
+    const visited = new Set<string>([startTargetModelId]);
+
+    for (let i = 0; i < parts.length - 1; i++) {
+      const hopRelName = parts[i]!;
+      const curRels = rawRelationsByModel[curModelId];
+      const hopRelObj = curRels?.[hopRelName] as JsonObj | undefined;
+      if (!hopRelObj) {
+        throw new SkeletonCompileError(
+          "UNKNOWN_VAR_PATH",
+          `${loc} references unknown nested relation '${hopRelName}' on model '${curModelId}' (in path '${srcPath}')`,
+          loc
+        );
+      }
+      const nextModelId = String(hopRelObj["targetModel"] ?? "");
+      if (!preFoldedAggFields[nextModelId]) {
+        throw new SkeletonCompileError(
+          "PORT_CONTRACT_MISMATCH",
+          `${loc} nested relation '${hopRelName}' targets unknown model '${nextModelId}'`,
+          loc
+        );
+      }
+      if (visited.has(nextModelId)) {
+        throw new SkeletonCompileError(
+          "DERIVATION_CYCLE",
+          `Cyclic multi-hop relation detected along '${srcPath}' involving model '${nextModelId}'`,
+          loc
+        );
+      }
+      visited.add(nextModelId);
+      curModelId = nextModelId;
+    }
+
+    const leafField = parts[parts.length - 1]!;
+    const leafDesc = preFoldedAggFields[curModelId]?.[leafField];
+    if (!leafDesc) {
+      throw new SkeletonCompileError(
+        "UNKNOWN_VAR_PATH",
+        `${loc} references unknown field '${leafField}' on '${curModelId}' (path '${srcPath}')`,
+        loc
+      );
+    }
+    return leafDesc;
+  };
+
+  // Validate relations (1-hop & multi-hop, incl. cycle check) on both referenceModels and aggregates & synthesize read-only hydrated fields
+  const verifyRelationAcyclicity = (
+    currentModelId: string,
+    chain: readonly string[],
+    loc: string
+  ): void => {
+    const rels = rawRelationsByModel[currentModelId];
+    if (!rels) return;
+    for (const [rName, rVal] of Object.entries(rels)) {
+      const nextModel = String((rVal as JsonObj)["targetModel"] ?? "");
+      if (chain.includes(nextModel)) {
+        throw new SkeletonCompileError(
+          "DERIVATION_CYCLE",
+          `Cyclic relation chain '${[...chain, nextModel].join(" -> ")}' detected via '${currentModelId}.relations.${rName}' (use 'hierarchy.parentField' for recursive self-trees)`,
+          loc
+        );
+      }
+      if (rawRelationsByModel[nextModel]) {
+        verifyRelationAcyclicity(nextModel, [...chain, nextModel], loc);
+      }
+    }
+  };
+
+  for (const [ownerModelId, rawRelations] of Object.entries(rawRelationsByModel)) {
+    const isRefModel = Object.hasOwn(rawReferenceModels, ownerModelId);
+    const baseLoc = isRefModel
+      ? `referenceModels.${ownerModelId}`
+      : `domain.aggregates.${ownerModelId}`;
+    const ownerFields = preFoldedAggFields[ownerModelId]!;
     const virtualSet = new Set<string>();
+
+    verifyRelationAcyclicity(ownerModelId, [ownerModelId], `${baseLoc}.relations`);
 
     for (const [relName, relVal] of Object.entries(rawRelations)) {
       const relObj = relVal as JsonObj;
-      const relLoc = `domain.aggregates.${aggName}.relations.${relName}`;
+      const relLoc = `${baseLoc}.relations.${relName}`;
       const localField = String(relObj["localField"] ?? "");
-      if (!Object.hasOwn(aggFields, localField)) {
+      if (!Object.hasOwn(ownerFields, localField)) {
         throw new SkeletonCompileError(
           "UNKNOWN_VAR_PATH",
-          `${relLoc}.localField '${localField}' does not exist on aggregate '${aggName}'`,
+          `${relLoc}.localField '${localField}' does not exist on '${ownerModelId}'`,
           `${relLoc}.localField`
         );
       }
@@ -451,19 +488,36 @@ export function compileBackendModule(
           `${relLoc}.targetModel`
         );
       }
-      const rawHydrate = (relObj["hydrateFields"] as JsonObj | undefined) ?? {};
-      for (const [srcField, dstAliasVal] of Object.entries(rawHydrate)) {
-        const srcDesc = targetFields[srcField];
-        if (!srcDesc) {
+      if (typeof relObj["targetField"] === "string") {
+        const tf = relObj["targetField"];
+        if (!Object.hasOwn(targetFields, tf)) {
           throw new SkeletonCompileError(
             "UNKNOWN_VAR_PATH",
-            `${relLoc}.hydrateFields references unknown field '${srcField}' on '${targetModelId}'`,
-            `${relLoc}.hydrateFields.${srcField}`
+            `${relLoc}.targetField '${tf}' does not exist on '${targetModelId}'`,
+            `${relLoc}.targetField`
           );
         }
+      }
+      if (typeof relObj["effectiveAtField"] === "string") {
+        const effField = relObj["effectiveAtField"];
+        if (!Object.hasOwn(ownerFields, effField)) {
+          throw new SkeletonCompileError(
+            "UNKNOWN_VAR_PATH",
+            `${relLoc}.effectiveAtField '${effField}' does not exist on '${ownerModelId}'`,
+            `${relLoc}.effectiveAtField`
+          );
+        }
+      }
+      const rawHydrate = (relObj["hydrateFields"] as JsonObj | undefined) ?? {};
+      for (const [srcPath, dstAliasVal] of Object.entries(rawHydrate)) {
+        const srcDesc = resolveMultiHopHydrateTargetDesc(
+          targetModelId,
+          srcPath,
+          `${relLoc}.hydrateFields.${srcPath}`
+        );
         const dstAlias = String(dstAliasVal);
         virtualSet.add(dstAlias);
-        aggFields[dstAlias] = {
+        ownerFields[dstAlias] = {
           ...srcDesc,
           name: dstAlias,
           required: false,
@@ -473,8 +527,185 @@ export function compileBackendModule(
       }
     }
     if (virtualSet.size > 0) {
-      virtualHydratedFieldsByAgg.set(aggName, virtualSet);
+      virtualHydratedFieldsByAgg.set(ownerModelId, virtualSet);
     }
+  }
+
+  // Finalize referenceModels models, persistencePlans (with hierarchy, temporal & indexes), replica bindings & Kafka consumers
+  for (const refName of Object.keys(rawReferenceModels)) {
+    const foldedRefFields = preFoldedAggFields[refName]!;
+    const refSensitive = collectSensitiveFieldPaths(foldedRefFields);
+    models[refName] = {
+      id: refName,
+      ephemeral: false,
+      fields: foldedRefFields,
+      derivations: {},
+      derivationOrder: [],
+      ...(refSensitive.length > 0 ? { sensitiveFields: refSensitive } : {})
+    };
+  }
+
+  for (const spec of pendingReplicaSpecs) {
+    const { refName, refLoc, kr, openApiRefFields, wireMessageModelId, refTenantField } = spec;
+    const foldedRefFields = preFoldedAggFields[refName]!;
+    const krLoc = `${refLoc}.kafkaReplica`;
+    const topic = String(kr["topic"] ?? "").trim();
+    if (!topic) {
+      throw new SkeletonCompileError(
+        "PORT_CONTRACT_MISMATCH",
+        `${krLoc}.topic is required for kafkaReplica`,
+        `${krLoc}.topic`
+      );
+    }
+
+    const replicaPersistSpec: JsonObj = {
+      table: typeof kr["table"] === "string" ? kr["table"] : `ref_${camelToSnakeCase(refName)}`,
+      idStrategy: "assigned",
+      camelToSnake: kr["camelToSnake"] !== false,
+      optimisticLockColumn:
+        typeof kr["optimisticLockColumn"] === "string" ? kr["optimisticLockColumn"] : "version",
+      auditColumns: false,
+      auditTrail: false,
+      ...(refTenantField ? { tenantField: refTenantField } : {})
+    };
+
+    const baseReplicaPlan = compileStorageTablePlan(
+      refName,
+      foldedRefFields,
+      replicaPersistSpec,
+      requiredExtensions,
+      virtualHydratedFieldsByAgg.get(refName)
+    );
+
+    const rawIndexes = (kr["indexes"] as readonly string[] | undefined) ?? [];
+    const indexCols: string[] = [];
+    const addIndexCol = (colName: string | undefined): void => {
+      if (colName && !indexCols.includes(colName)) {
+        indexCols.push(colName);
+      }
+    };
+
+    for (const idxField of rawIndexes) {
+      const colPlan = baseReplicaPlan.columnByDomainField[idxField];
+      if (!colPlan) {
+        throw new SkeletonCompileError(
+          "UNKNOWN_VAR_PATH",
+          `${krLoc}.indexes references unknown field '${idxField}' on referenceModel '${refName}'`,
+          `${krLoc}.indexes`
+        );
+      }
+      addIndexCol(colPlan.columnName);
+    }
+
+    let hierarchyPlan: StorageHierarchyPlan | undefined;
+    const rawH = rawHierarchyByModel[refName];
+    if (rawH) {
+      const parentCol = baseReplicaPlan.columnByDomainField[rawH.parentField];
+      if (!parentCol) {
+        throw new SkeletonCompileError(
+          "UNKNOWN_VAR_PATH",
+          `${refLoc}.hierarchy.parentField '${rawH.parentField}' is not persisted as a column on '${refName}'`,
+          `${refLoc}.hierarchy.parentField`
+        );
+      }
+      hierarchyPlan = {
+        parentField: rawH.parentField,
+        parentColumn: parentCol.columnName
+      };
+      addIndexCol(parentCol.columnName);
+    }
+
+    let temporalPlan: StorageTemporalPlan | undefined;
+    const rawT = rawTemporalByModel[refName];
+    if (rawT) {
+      const keyCol = baseReplicaPlan.columnByDomainField[rawT.keyField];
+      const vfCol = baseReplicaPlan.columnByDomainField[rawT.validFromField];
+      const vtCol = baseReplicaPlan.columnByDomainField[rawT.validToField];
+      if (!keyCol || !vfCol || !vtCol) {
+        throw new SkeletonCompileError(
+          "UNKNOWN_VAR_PATH",
+          `${refLoc}.temporal fields must be persisted columns on '${refName}'`,
+          `${refLoc}.temporal`
+        );
+      }
+      temporalPlan = {
+        keyField: rawT.keyField,
+        keyColumn: keyCol.columnName,
+        validFromField: rawT.validFromField,
+        validFromColumn: vfCol.columnName,
+        validToField: rawT.validToField,
+        validToColumn: vtCol.columnName
+      };
+      addIndexCol(keyCol.columnName);
+      addIndexCol(vfCol.columnName);
+    }
+
+    persistencePlans[refName] = {
+      ...baseReplicaPlan,
+      isReadOnlyReplica: true,
+      ...(hierarchyPlan ? { hierarchy: hierarchyPlan } : {}),
+      ...(temporalPlan ? { temporal: temporalPlan } : {}),
+      ...(indexCols.length > 0 ? { indexes: indexCols } : {})
+    };
+
+    const physicalRefFieldNames = Object.keys(foldedRefFields).filter(
+      (f) => !virtualHydratedFieldsByAgg.get(refName)?.has(f)
+    );
+    const upsertBindingId = `replica.upsert::${refName}`;
+    const deleteBindingId = `replica.delete::${refName}`;
+    const replicaReqDelta = compilePortDeltaPlan(
+      physicalRefFieldNames,
+      kr["requestDelta"] as JsonObj | undefined,
+      requiredExtensions
+    );
+    const replicaRespDelta = compilePortDeltaPlan(
+      Object.keys(foldedRefFields),
+      undefined,
+      requiredExtensions
+    );
+
+    bindings[upsertBindingId] = {
+      bindingId: upsertBindingId,
+      machineId: refName,
+      modelId: refName,
+      kind: "upsert",
+      systemBypassAccess: true,
+      requestDelta: replicaReqDelta,
+      responseDelta: replicaRespDelta
+    };
+    bindings[deleteBindingId] = {
+      bindingId: deleteBindingId,
+      machineId: refName,
+      modelId: refName,
+      kind: "delete",
+      systemBypassAccess: true,
+      requestDelta: compilePortDeltaPlan([], undefined, requiredExtensions),
+      responseDelta: compilePortDeltaPlan([], undefined, requiredExtensions)
+    };
+
+    const keyFrom = typeof kr["keyFrom"] === "string" ? kr["keyFrom"] : "id";
+    if (openApiRefFields && keyFrom !== "$key") {
+      const kRoot = keyFrom.split(".")[0]!;
+      if (!Object.hasOwn(openApiRefFields, kRoot)) {
+        throw new SkeletonCompileError(
+          "UNKNOWN_VAR_PATH",
+          `${krLoc}.keyFrom '${keyFrom}' does not exist on OpenAPI schema for '${refName}'`,
+          `${krLoc}.keyFrom`
+        );
+      }
+    }
+
+    kafkaConsumers.push({
+      subscriptionId: `replica.${refName}`,
+      topic,
+      ...(typeof kr["consumerGroup"] === "string" ? { consumerGroup: kr["consumerGroup"] } : {}),
+      bindingId: upsertBindingId,
+      tombstoneBindingId: deleteBindingId,
+      ...(wireMessageModelId ? { messageModelId: wireMessageModelId } : {}),
+      targetIdPath: keyFrom,
+      deadLetterTopic:
+        typeof kr["deadLetterTopic"] === "string" ? kr["deadLetterTopic"] : `${topic}.DLT`
+    });
   }
 
   // Pass 2 & 3 & 4 per Aggregate
@@ -722,12 +953,75 @@ export function compileBackendModule(
           );
         }
 
+        const targetTemporal = rawTemporalByModel[targetModelId];
+        let matchField: string | undefined;
+        if (typeof entry["keyField"] === "string") {
+          matchField = entry["keyField"].trim();
+          if (!Object.hasOwn(targetFields, matchField)) {
+            throw new SkeletonCompileError(
+              "UNKNOWN_VAR_PATH",
+              `loadContext.${alias}.keyField '${matchField}' does not exist on '${targetModelId}'`,
+              `${entryLoc}.keyField`
+            );
+          }
+        } else if (targetTemporal) {
+          matchField = targetTemporal.keyField;
+        }
+
+        let asOfSource: CompiledContextLoadPlan["asOfSource"];
+        if (typeof entry["asOfFrom"] === "string") {
+          const rawAsOf = entry["asOfFrom"].trim();
+          if (rawAsOf === "now") {
+            asOfSource = { kind: "now" };
+          } else if (rawAsOf.startsWith("command.")) {
+            const p = rawAsOf.slice("command.".length);
+            const rKey = p.split(".")[0]!;
+            if (!cmdFieldsMap || !Object.hasOwn(cmdFieldsMap, rKey)) {
+              throw new SkeletonCompileError(
+                "UNKNOWN_VAR_PATH",
+                `loadContext.${alias}.asOfFrom '${rawAsOf}' does not exist on command model`,
+                `${entryLoc}.asOfFrom`
+              );
+            }
+            asOfSource = { kind: "command", path: p };
+          } else if (rawAsOf.startsWith("entity.") || rawAsOf.startsWith(`${aggName}.`)) {
+            const p = rawAsOf.startsWith("entity.")
+              ? rawAsOf.slice("entity.".length)
+              : rawAsOf.slice(aggName.length + 1);
+            const rKey = p.split(".")[0]!;
+            if (!Object.hasOwn(aggFields, rKey)) {
+              throw new SkeletonCompileError(
+                "UNKNOWN_VAR_PATH",
+                `loadContext.${alias}.asOfFrom '${rawAsOf}' does not exist on aggregate '${aggName}'`,
+                `${entryLoc}.asOfFrom`
+              );
+            }
+            asOfSource = { kind: "entity", path: p };
+          } else {
+            throw new SkeletonCompileError(
+              "UNKNOWN_VAR_PATH",
+              `loadContext.${alias}.asOfFrom '${rawAsOf}' must be 'now', 'command.<field>', or 'entity.<field>'`,
+              `${entryLoc}.asOfFrom`
+            );
+          }
+        } else if (targetTemporal) {
+          asOfSource = { kind: "now" };
+        }
+
         const required = entry["required"] !== false;
         plans.push({
           alias,
           modelId: targetModelId,
           idSourceRoot,
           idSourcePath,
+          ...(matchField ? { matchField } : {}),
+          ...(targetTemporal
+            ? {
+                temporalValidFromField: targetTemporal.validFromField,
+                temporalValidToField: targetTemporal.validToField
+              }
+            : {}),
+          ...(asOfSource ? { asOfSource } : {}),
           required
         });
         contextScopeFields[alias] = {
@@ -740,6 +1034,69 @@ export function compileBackendModule(
         };
       }
       return { plans, contextScopeFields };
+    };
+
+    const compileCaptureSnapshot = (
+      rawSnapshot: JsonObj | undefined,
+      contextScopeFields: Readonly<Record<string, CompiledFieldDescriptor>>,
+      loc: string
+    ): Record<string, JsonLogicAst> => {
+      const out: Record<string, JsonLogicAst> = {};
+      if (!rawSnapshot) return out;
+      const virtualSet = virtualHydratedFieldsByAgg.get(aggName);
+
+      for (const [dstField, rawSrcVal] of Object.entries(rawSnapshot)) {
+        if (!Object.hasOwn(aggFields, dstField)) {
+          throw new SkeletonCompileError(
+            "UNKNOWN_VAR_PATH",
+            `${loc}.captureSnapshot target '${dstField}' does not exist on aggregate '${aggName}'`,
+            `${loc}.captureSnapshot.${dstField}`
+          );
+        }
+        if (virtualSet?.has(dstField)) {
+          throw new SkeletonCompileError(
+            "PORT_CONTRACT_MISMATCH",
+            `${loc}.captureSnapshot target '${dstField}' is a virtual relation hydrateFields alias; declare a persisted aggregate field to freeze a snapshot`,
+            `${loc}.captureSnapshot.${dstField}`
+          );
+        }
+        const rawSrc = String(rawSrcVal ?? "").trim();
+        const normalized = rawSrc.startsWith("context.")
+          ? rawSrc.slice("context.".length)
+          : rawSrc;
+        const dotIdx = normalized.indexOf(".");
+        if (dotIdx <= 0) {
+          throw new SkeletonCompileError(
+            "UNKNOWN_VAR_PATH",
+            `${loc}.captureSnapshot.${dstField} '${rawSrc}' must reference '<contextAlias>.<fieldPath>'`,
+            `${loc}.captureSnapshot.${dstField}`
+          );
+        }
+        const ctxAlias = normalized.slice(0, dotIdx);
+        const subPath = normalized.slice(dotIdx + 1);
+        const ctxDesc = contextScopeFields[ctxAlias];
+        if (!ctxDesc?.properties) {
+          throw new SkeletonCompileError(
+            "UNKNOWN_VAR_PATH",
+            `${loc}.captureSnapshot.${dstField} references unloaded context alias '${ctxAlias}' (declare '${ctxAlias}' in loadContext)`,
+            `${loc}.captureSnapshot.${dstField}`
+          );
+        }
+        const pathParts = subPath.split(".");
+        let curDesc: CompiledFieldDescriptor | undefined = ctxDesc.properties[pathParts[0]!];
+        for (let i = 1; i < pathParts.length; i++) {
+          curDesc = curDesc?.properties?.[pathParts[i]!];
+        }
+        if (!curDesc) {
+          throw new SkeletonCompileError(
+            "UNKNOWN_VAR_PATH",
+            `${loc}.captureSnapshot.${dstField} references unknown field '${subPath}' on context '${ctxAlias}'`,
+            `${loc}.captureSnapshot.${dstField}`
+          );
+        }
+        out[dstField] = { var: `context.${ctxAlias}.${subPath}` };
+      }
+      return out;
     };
 
     // Pass 4: Compile StateMachine (or Delta = 0 single-state ACTIVE CRUD machine!)
@@ -981,7 +1338,13 @@ export function compileBackendModule(
             firstBranchTarget = bTarget;
           }
 
-          const brComputed: Record<string, JsonLogicAst> = {};
+          const brComputed: Record<string, JsonLogicAst> = {
+            ...compileCaptureSnapshot(
+              brRaw["captureSnapshot"] as JsonObj | undefined,
+              (stepScope["context"] as Readonly<Record<string, CompiledFieldDescriptor>> | undefined) ?? {},
+              `${loc}.branches.${outcomeKey}`
+            )
+          };
           for (const [cField, cExpr] of Object.entries((brRaw["computed"] as JsonObj | undefined) ?? {})) {
             if (!Object.hasOwn(aggFields, cField)) {
               throw new SkeletonCompileError(
@@ -1078,7 +1441,13 @@ export function compileBackendModule(
           requiredExtensions,
           compiledDecisionTables
         );
-        const computed: Record<string, JsonLogicAst> = {};
+        const computed: Record<string, JsonLogicAst> = {
+          ...compileCaptureSnapshot(
+            cc["captureSnapshot"] as JsonObj | undefined,
+            compiledCreateCtx.contextScopeFields,
+            `domain.aggregates.${aggName}.stateMachine.createCommand`
+          )
+        };
         for (const [compField, compExpr] of Object.entries((cc["computed"] as JsonObj | undefined) ?? {})) {
           if (!Object.hasOwn(aggFields, compField)) {
             throw new SkeletonCompileError(
@@ -1187,7 +1556,13 @@ export function compileBackendModule(
             compiledDecisionTables
           );
 
-          const computed: Record<string, JsonLogicAst> = {};
+          const computed: Record<string, JsonLogicAst> = {
+            ...compileCaptureSnapshot(
+              tRaw["captureSnapshot"] as JsonObj | undefined,
+              compiledTransCtx.contextScopeFields,
+              `domain.aggregates.${aggName}.stateMachine.states.${stateName}.on.${intent}`
+            )
+          };
           for (const [compField, compExpr] of Object.entries((tRaw["computed"] as JsonObj | undefined) ?? {})) {
             if (!Object.hasOwn(aggFields, compField)) {
               throw new SkeletonCompileError(
@@ -1465,64 +1840,377 @@ export function compileBackendModule(
     }
   }
 
-  // Pass 5b: Attach compiled StorageRelationJoinPlan & automatic FK SQL indexes onto aggregate StorageTablePlans
-  for (const [aggName, aggRawVal] of Object.entries(rawAggregates)) {
-    const aggPlan = persistencePlans[aggName];
-    if (!aggPlan) continue;
-    const rawRelations = ((aggRawVal as JsonObj)["relations"] as JsonObj | undefined) ?? {};
-    const relationEntries = Object.entries(rawRelations);
-    if (relationEntries.length === 0) continue;
+  // Pass 5b: Attach flattened 1-hop & multi-hop StorageRelationJoinPlan[] and automatic FK SQL indexes onto StorageTablePlans
+  for (const ownerModelId of Object.keys(persistencePlans)) {
+    const ownerPlan = persistencePlans[ownerModelId]!;
+    const rootRelations = rawRelationsByModel[ownerModelId];
+    if (!rootRelations || Object.keys(rootRelations).length === 0) continue;
 
-    const compiledRels: StorageRelationJoinPlan[] = [];
-    const fkIndexes = [...(aggPlan.indexes ?? [])];
+    const isRefModel = Object.hasOwn(rawReferenceModels, ownerModelId);
+    const baseLoc = isRefModel
+      ? `referenceModels.${ownerModelId}`
+      : `domain.aggregates.${ownerModelId}`;
 
-    for (const [relName, relVal] of relationEntries) {
-      const relObj = relVal as JsonObj;
-      const relLoc = `domain.aggregates.${aggName}.relations.${relName}`;
-      const localField = String(relObj["localField"]);
-      const targetModelId = String(relObj["targetModel"]);
-      const targetPlan = persistencePlans[targetModelId];
-      if (!targetPlan) {
-        throw new SkeletonCompileError(
-          "PORT_CONTRACT_MISMATCH",
-          `${relLoc}.targetModel '${targetModelId}' has no persistence or kafkaReplica storage table configured`,
-          relLoc
-        );
+    const compiledRels = new Map<string, StorageRelationJoinPlan>();
+    const hydrateByRelationPath = new Map<string, Record<string, string>>();
+    const fkIndexesByModel = new Map<string, string[]>();
+    const ensureIndex = (mId: string, colName: string): void => {
+      const p = persistencePlans[mId];
+      if (!p) return;
+      const list = fkIndexesByModel.get(mId) ?? [...(p.indexes ?? [])];
+      if (!list.includes(colName) && colName !== p.idColumn) {
+        list.push(colName);
       }
-      const localColPlan = aggPlan.columnByDomainField[localField];
-      if (!localColPlan) {
-        throw new SkeletonCompileError(
-          "UNKNOWN_VAR_PATH",
-          `${relLoc}.localField '${localField}' is not persisted as a column on '${aggName}'`,
-          `${relLoc}.localField`
-        );
-      }
-      if (!fkIndexes.includes(localColPlan.columnName)) {
-        fkIndexes.push(localColPlan.columnName);
-      }
+      fkIndexesByModel.set(mId, list);
+    };
 
-      const hydrateFields: Record<string, string> = {};
-      for (const [srcField, dstAliasVal] of Object.entries(
-        (relObj["hydrateFields"] as JsonObj | undefined) ?? {}
-      )) {
-        hydrateFields[srcField] = String(dstAliasVal);
-      }
+    const expandRelationChain = (
+      sourceModelId: string,
+      sourceAlias: string | undefined,
+      prefixPath: string,
+      relsObj: JsonObj,
+      visitedModels: ReadonlySet<string>,
+      locPrefix: string
+    ): void => {
+      const sourcePlan = persistencePlans[sourceModelId];
+      if (!sourcePlan) return;
 
-      compiledRels.push({
-        relationName: relName,
-        localField,
-        localColumn: localColPlan.columnName,
-        targetModelId,
-        targetTable: targetPlan.table,
-        targetIdColumn: targetPlan.idColumn,
-        hydrateFields
-      });
+      for (const [relName, relVal] of Object.entries(relsObj)) {
+        const relObj = relVal as JsonObj;
+        const relPath = prefixPath ? `${prefixPath}.${relName}` : relName;
+        const relLoc = `${locPrefix}.relations.${relName}`;
+        const sqlAlias = `_rel_${relPath.replace(/\./g, "__")}`;
+
+        const localField = String(relObj["localField"]);
+        const targetModelId = String(relObj["targetModel"]);
+        const targetPlan = persistencePlans[targetModelId];
+        if (!targetPlan) {
+          throw new SkeletonCompileError(
+            "PORT_CONTRACT_MISMATCH",
+            `${relLoc}.targetModel '${targetModelId}' has no persistence or kafkaReplica storage table configured`,
+            relLoc
+          );
+        }
+        const localColPlan = sourcePlan.columnByDomainField[localField];
+        if (!localColPlan) {
+          throw new SkeletonCompileError(
+            "UNKNOWN_VAR_PATH",
+            `${relLoc}.localField '${localField}' is not persisted as a column on '${sourceModelId}'`,
+            `${relLoc}.localField`
+          );
+        }
+        ensureIndex(sourceModelId, localColPlan.columnName);
+
+        const targetField =
+          typeof relObj["targetField"] === "string"
+            ? relObj["targetField"]
+            : (targetPlan.temporal?.keyField ?? "id");
+        const targetColPlan = targetPlan.columnByDomainField[targetField];
+        if (!targetColPlan) {
+          throw new SkeletonCompileError(
+            "UNKNOWN_VAR_PATH",
+            `${relLoc}.targetField '${targetField}' is not persisted as a column on '${targetModelId}'`,
+            relLoc
+          );
+        }
+        ensureIndex(targetModelId, targetColPlan.columnName);
+
+        let effectiveAtField: string | undefined;
+        let effectiveAtColumn: string | undefined;
+        if (typeof relObj["effectiveAtField"] === "string") {
+          effectiveAtField = relObj["effectiveAtField"];
+          const effCol = sourcePlan.columnByDomainField[effectiveAtField];
+          if (!effCol) {
+            throw new SkeletonCompileError(
+              "UNKNOWN_VAR_PATH",
+              `${relLoc}.effectiveAtField '${effectiveAtField}' is not persisted as a column on '${sourceModelId}'`,
+              `${relLoc}.effectiveAtField`
+            );
+          }
+          effectiveAtColumn = effCol.columnName;
+        }
+
+        // Distribute root-level hydrateFields (both 1-hop "displayName" and multi-hop "team.orgUnit.name")
+        if (!prefixPath) {
+          for (const [srcPath, dstAliasVal] of Object.entries(
+            (relObj["hydrateFields"] as JsonObj | undefined) ?? {}
+          )) {
+            const parts = srcPath.split(".");
+            const leafField = parts[parts.length - 1]!;
+            const hopSuffix = parts.slice(0, -1).join(".");
+            const targetRelPath = hopSuffix ? `${relPath}.${hopSuffix}` : relPath;
+            const bucket = hydrateByRelationPath.get(targetRelPath) ?? {};
+            bucket[leafField] = String(dstAliasVal);
+            hydrateByRelationPath.set(targetRelPath, bucket);
+          }
+        }
+
+        compiledRels.set(relPath, {
+          relationName: relPath,
+          sqlAlias,
+          ...(sourceAlias ? { sourceAlias } : {}),
+          localField,
+          localColumn: localColPlan.columnName,
+          targetModelId,
+          targetTable: targetPlan.table,
+          targetField,
+          targetIdColumn: targetColPlan.columnName,
+          ...(effectiveAtField && effectiveAtColumn
+            ? {
+                effectiveAtField,
+                effectiveAtColumn,
+                ...(sourceAlias ? { effectiveAtSourceAlias: sourceAlias } : {})
+              }
+            : {}),
+          hydrateFields: {}
+        });
+
+        const nextRels = rawRelationsByModel[targetModelId];
+        if (nextRels && !visitedModels.has(targetModelId)) {
+          const nextVisited = new Set(visitedModels);
+          nextVisited.add(targetModelId);
+          expandRelationChain(
+            targetModelId,
+            sqlAlias,
+            relPath,
+            nextRels,
+            nextVisited,
+            `referenceModels.${targetModelId}`
+          );
+        }
+      }
+    };
+
+    expandRelationChain(
+      ownerModelId,
+      undefined,
+      "",
+      rootRelations,
+      new Set([ownerModelId]),
+      baseLoc
+    );
+
+    const finalizedRels: StorageRelationJoinPlan[] = [...compiledRels.values()].map((r) => ({
+      ...r,
+      hydrateFields: hydrateByRelationPath.get(r.relationName) ?? {}
+    }));
+
+    for (const [mId, idxList] of fkIndexesByModel.entries()) {
+      const p = persistencePlans[mId];
+      if (p && idxList.length > 0) {
+        persistencePlans[mId] = { ...p, indexes: idxList };
+      }
     }
 
-    persistencePlans[aggName] = {
-      ...aggPlan,
-      relations: compiledRels,
-      ...(fkIndexes.length > 0 ? { indexes: fkIndexes } : {})
+    const updatedOwnerPlan = persistencePlans[ownerModelId]!;
+    persistencePlans[ownerModelId] = {
+      ...updatedOwnerPlan,
+      relations: finalizedRels
+    };
+  }
+
+  // Pass 3c: Compile & Statically Verify Context-Driven Row-Level Security (rules.rowPolicies)
+  const ALLOWED_RLS_OPS = new Set([
+    "eq",
+    "neq",
+    "in",
+    "like",
+    "gt",
+    "gte",
+    "lt",
+    "lte",
+    "subtreeOf"
+  ]);
+
+  const resolveQueryableFieldForRls = (
+    plan: StorageTablePlan,
+    fieldExpr: string
+  ): { readonly targetModelId: string; readonly hasHierarchy: boolean } | undefined => {
+    const checkColForHierarchy = (ownerModelId: string, domainField: string): boolean => {
+      const ownerP = persistencePlans[ownerModelId];
+      if (!ownerP) return false;
+      if (
+        ownerP.hierarchy &&
+        (domainField === "id" || domainField === ownerP.hierarchy.parentField)
+      ) {
+        return true;
+      }
+      const ownerRels = rawRelationsByModel[ownerModelId];
+      if (ownerRels) {
+        for (const rVal of Object.values(ownerRels)) {
+          const rObj = rVal as JsonObj;
+          if (String(rObj["localField"]) === domainField) {
+            const tgtP = persistencePlans[String(rObj["targetModel"])];
+            if (tgtP?.hierarchy) return true;
+          }
+        }
+      }
+      return false;
+    };
+
+    if (plan.columnByDomainField[fieldExpr]) {
+      return {
+        targetModelId: plan.modelId,
+        hasHierarchy: checkColForHierarchy(plan.modelId, fieldExpr)
+      };
+    }
+
+    const rels = plan.relations ?? [];
+    // Multi-hop relation path: longest matching relationName + ".<leafField>"
+    const sortedRels = [...rels].sort((a, b) => b.relationName.length - a.relationName.length);
+    for (const rel of sortedRels) {
+      const prefix = `${rel.relationName}.`;
+      if (fieldExpr.startsWith(prefix)) {
+        const leaf = fieldExpr.slice(prefix.length);
+        const tgtPlan = persistencePlans[rel.targetModelId];
+        if (tgtPlan?.columnByDomainField[leaf]) {
+          return {
+            targetModelId: rel.targetModelId,
+            hasHierarchy: checkColForHierarchy(rel.targetModelId, leaf)
+          };
+        }
+      }
+    }
+
+    // Hydrated alias check
+    for (const rel of rels) {
+      const tgtPlan = persistencePlans[rel.targetModelId];
+      if (!tgtPlan) continue;
+      for (const [srcField, alias] of Object.entries(rel.hydrateFields)) {
+        if (alias === fieldExpr && tgtPlan.columnByDomainField[srcField]) {
+          return {
+            targetModelId: rel.targetModelId,
+            hasHierarchy: checkColForHierarchy(rel.targetModelId, srcField)
+          };
+        }
+      }
+    }
+    return undefined;
+  };
+
+  const compileRlsPredicate = (
+    plan: StorageTablePlan,
+    rawPred: JsonObj,
+    loc: string
+  ): CompiledRowPolicyPredicatePlan => {
+    const field = String(rawPred["field"] ?? "").trim();
+    const resolved = field ? resolveQueryableFieldForRls(plan, field) : undefined;
+    if (!resolved) {
+      throw new SkeletonCompileError(
+        "UNKNOWN_VAR_PATH",
+        `${loc}.field '${field}' does not resolve to a persisted column or relation path on '${plan.modelId}'`,
+        `${loc}.field`
+      );
+    }
+    const opRaw = typeof rawPred["op"] === "string" ? rawPred["op"] : "eq";
+    if (!ALLOWED_RLS_OPS.has(opRaw)) {
+      throw new SkeletonCompileError(
+        "PORT_CONTRACT_MISMATCH",
+        `${loc}.op '${opRaw}' is not a supported rowPolicy operator`,
+        `${loc}.op`
+      );
+    }
+    if (opRaw === "subtreeOf" && !resolved.hasHierarchy) {
+      throw new SkeletonCompileError(
+        "PORT_CONTRACT_MISMATCH",
+        `${loc} uses 'subtreeOf' on '${field}', which does not reference a referenceModel with 'hierarchy.parentField'`,
+        `${loc}.op`
+      );
+    }
+    const principalFrom =
+      typeof rawPred["principalFrom"] === "string" ? rawPred["principalFrom"].trim() : undefined;
+    const hasStaticValue = Object.hasOwn(rawPred, "value");
+    if (!principalFrom && !hasStaticValue) {
+      throw new SkeletonCompileError(
+        "PORT_CONTRACT_MISMATCH",
+        `${loc} must specify either 'principalFrom' (e.g. 'subject', 'claims.teamId') or 'value'`,
+        loc
+      );
+    }
+    if (
+      principalFrom &&
+      principalFrom !== "subject" &&
+      principalFrom !== "tenantId" &&
+      !principalFrom.startsWith("claims.")
+    ) {
+      throw new SkeletonCompileError(
+        "UNKNOWN_VAR_PATH",
+        `${loc}.principalFrom '${principalFrom}' must be 'subject', 'tenantId', or 'claims.<path>'`,
+        `${loc}.principalFrom`
+      );
+    }
+    return {
+      field,
+      op: opRaw as CompiledRowPolicyPredicatePlan["op"],
+      ...(principalFrom ? { principalFrom } : {}),
+      ...(hasStaticValue ? { staticValue: rawPred["value"], hasStaticValue: true } : {})
+    };
+  };
+
+  for (const [polModelId, rawPolVal] of Object.entries(rawRowPolicies)) {
+    const rpLoc = `rules.rowPolicies.${polModelId}`;
+    const targetPlan = persistencePlans[polModelId];
+    if (!targetPlan || !models[polModelId]) {
+      throw new SkeletonCompileError(
+        "PORT_CONTRACT_MISMATCH",
+        `${rpLoc} targets unknown or non-persisted model '${polModelId}'`,
+        rpLoc
+      );
+    }
+    const rpObj = rawPolVal as JsonObj;
+    const bypassRoles = Array.isArray(rpObj["bypassRoles"])
+      ? (rpObj["bypassRoles"] as readonly unknown[]).map(String)
+      : [];
+    const onDeny: "FORBIDDEN" | "NOT_FOUND" =
+      rpObj["onDeny"] === "NOT_FOUND" ? "NOT_FOUND" : "FORBIDDEN";
+    const enforceOnCreate = rpObj["enforceOnCreate"] === true;
+
+    const branches: CompiledRowPolicyBranchPlan[] = [];
+    const rawAnyOf = rpObj["anyOf"] as readonly JsonObj[] | undefined;
+    const rawTopAllOf = rpObj["allOf"] as readonly JsonObj[] | undefined;
+
+    if (Array.isArray(rawAnyOf) && rawAnyOf.length > 0) {
+      for (let i = 0; i < rawAnyOf.length; i++) {
+        const clause = rawAnyOf[i]!;
+        const cLoc = `${rpLoc}.anyOf[${i}]`;
+        const whenRoles: string[] = [];
+        if (typeof clause["whenRole"] === "string") {
+          whenRoles.push(clause["whenRole"]);
+        }
+        if (Array.isArray(clause["whenRoles"])) {
+          whenRoles.push(...(clause["whenRoles"] as readonly unknown[]).map(String));
+        }
+
+        const innerAllOf = clause["allOf"] as readonly JsonObj[] | undefined;
+        const predicates = Array.isArray(innerAllOf)
+          ? innerAllOf.map((p, j) => compileRlsPredicate(targetPlan, p, `${cLoc}.allOf[${j}]`))
+          : [compileRlsPredicate(targetPlan, clause, cLoc)];
+
+        branches.push({
+          ...(whenRoles.length > 0 ? { whenRoles } : {}),
+          predicates
+        });
+      }
+    } else if (Array.isArray(rawTopAllOf) && rawTopAllOf.length > 0) {
+      branches.push({
+        predicates: rawTopAllOf.map((p, i) =>
+          compileRlsPredicate(targetPlan, p, `${rpLoc}.allOf[${i}]`)
+        )
+      });
+    } else {
+      throw new SkeletonCompileError(
+        "PORT_CONTRACT_MISMATCH",
+        `${rpLoc} must declare a non-empty 'anyOf' or 'allOf' predicate list`,
+        rpLoc
+      );
+    }
+
+    rowPolicies[polModelId] = {
+      modelId: polModelId,
+      bypassRoles,
+      onDeny,
+      enforceOnCreate,
+      branches
     };
   }
 
@@ -1812,6 +2500,7 @@ export function compileBackendModule(
     bindings,
     fieldPolicies: {},
     readPolicies,
+    ...(Object.keys(rowPolicies).length > 0 ? { rowPolicies } : {}),
     decisionTables: compiledDecisionTables,
     adapterPlans: {
       httpRoutes,
@@ -1830,7 +2519,7 @@ function extractEntityFieldsFromResponse(
   contract: ParsedOpenApiContract
 ): string[] {
   const resp = operation.responseSchema;
-  if (!resp) return Object.keys(aggModel.fields);
+  if (!resp || Object.keys(resp).length === 0) return Object.keys(aggModel.fields);
   // For search responses { pageNumber, pageSize, totalCount, data: Order[] }
   if (resp["data"]?.type === "array" && resp["data"].items?.properties) {
     return Object.keys(resp["data"].items.properties).filter(

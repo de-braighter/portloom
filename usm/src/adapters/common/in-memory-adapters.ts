@@ -32,34 +32,56 @@ export class InMemoryStateStoreAdapter implements StateStorePort {
     }
   }
 
-  async load(model: string, id: string): Promise<StoredRecord | null> {
+  async load(
+    model: string,
+    id: string,
+    options?: { readonly asOf?: string }
+  ): Promise<StoredRecord | null> {
     const rec = this.tables.get(model)?.get(id);
     if (!rec) return null;
     const cloned = structuredClone(rec);
-    this.hydrateInMemoryRelations(model, cloned.data);
+    this.hydrateInMemoryRelations(model, cloned.data, options?.asOf);
     return cloned;
   }
 
   async search(model: string, criteria: SearchCriteria): Promise<SearchPage<StoredRecord>> {
     const table = this.tables.get(model);
+    const joinContextByRowId = new Map<string, Map<string, JsonObj>>();
     let rows = table
       ? [...table.values()].map((r) => {
           const c = structuredClone(r);
-          this.hydrateInMemoryRelations(model, c.data);
+          const ctxMap = this.hydrateInMemoryRelations(model, c.data, criteria.asOf);
+          joinContextByRowId.set(c.id, ctxMap);
           return c;
         })
       : [];
 
     for (const f of criteria.filters ?? []) {
-      rows = rows.filter((r) => matchesPredicate(this.resolveFilterValue(model, r.data, f.field), f));
+      rows = rows.filter((r) =>
+        this.matchesInMemoryFilter(model, r.data, joinContextByRowId.get(r.id), f)
+      );
+    }
+
+    if (criteria.anyOfFilters !== undefined) {
+      if (criteria.anyOfFilters.length === 0) {
+        rows = [];
+      } else {
+        rows = rows.filter((r) =>
+          criteria.anyOfFilters!.some((branch) =>
+            branch.every((pred) =>
+              this.matchesInMemoryFilter(model, r.data, joinContextByRowId.get(r.id), pred)
+            )
+          )
+        );
+      }
     }
 
     if (criteria.sortBy) {
       const dir = criteria.sortDirection === "DESC" ? -1 : 1;
       const field = criteria.sortBy;
       rows.sort((a, b) => {
-        const va = this.resolveFilterValue(model, a.data, field);
-        const vb = this.resolveFilterValue(model, b.data, field);
+        const va = this.resolveFilterValue(model, a.data, field, joinContextByRowId.get(a.id));
+        const vb = this.resolveFilterValue(model, b.data, field, joinContextByRowId.get(b.id));
         if (va === vb) return a.id.localeCompare(b.id);
         return (va ?? "") < (vb ?? "") ? -1 * dir : 1 * dir;
       });
@@ -77,49 +99,197 @@ export class InMemoryStateStoreAdapter implements StateStorePort {
     };
   }
 
-  private hydrateInMemoryRelations(model: string, data: JsonObj): void {
+  private hydrateInMemoryRelations(
+    model: string,
+    data: JsonObj,
+    asOf?: string
+  ): Map<string, JsonObj> {
+    const byAlias = new Map<string, JsonObj>();
+    const byPath = new Map<string, JsonObj>();
     const plan = this.persistencePlans.get(model);
-    if (!plan?.relations) return;
+    if (!plan?.relations) return byPath;
+
+    const defaultAsOf = asOf ?? new Date().toISOString();
+
     for (const rel of plan.relations) {
-      const fkVal = data[rel.localField];
+      const aliasName = rel.sqlAlias ?? `_rel_${rel.relationName.replace(/\./g, "__")}`;
+      const sourceObj = rel.sourceAlias ? byAlias.get(rel.sourceAlias) : data;
+      if (!sourceObj) continue;
+
+      const fkVal = sourceObj[rel.localField];
       if (fkVal === undefined || fkVal === null || fkVal === "") continue;
-      const targetRec = this.tables.get(rel.targetModelId)?.get(String(fkVal));
-      if (!targetRec) continue;
+
+      const targetPlan = this.persistencePlans.get(rel.targetModelId);
+      const targetTable = this.tables.get(rel.targetModelId);
+      if (!targetTable) continue;
+
+      let matchedRec: StoredRecord | undefined;
+      if (targetPlan?.temporal) {
+        const keyField = rel.targetField ?? targetPlan.temporal.keyField;
+        const vfField = targetPlan.temporal.validFromField;
+        const vtField = targetPlan.temporal.validToField;
+        const effOwner = rel.effectiveAtSourceAlias
+          ? byAlias.get(rel.effectiveAtSourceAlias)
+          : data;
+        const effDate =
+          rel.effectiveAtField && effOwner?.[rel.effectiveAtField]
+            ? String(effOwner[rel.effectiveAtField])
+            : defaultAsOf;
+
+        for (const candidate of targetTable.values()) {
+          if (String(candidate.data[keyField] ?? "") !== String(fkVal)) continue;
+          const vf = String(candidate.data[vfField] ?? "");
+          const vtRaw = candidate.data[vtField];
+          const vt = vtRaw === null || vtRaw === undefined ? "" : String(vtRaw);
+          if (vf <= effDate && (vt === "" || vt > effDate)) {
+            matchedRec = candidate;
+            break;
+          }
+        }
+      } else if (rel.targetField && rel.targetField !== "id") {
+        for (const candidate of targetTable.values()) {
+          if (String(candidate.data[rel.targetField] ?? "") === String(fkVal)) {
+            matchedRec = candidate;
+            break;
+          }
+        }
+      } else {
+        matchedRec = targetTable.get(String(fkVal));
+      }
+
+      if (!matchedRec) continue;
       if (
         plan.tenantField &&
         data[plan.tenantField] !== undefined &&
-        targetRec.data[plan.tenantField] !== undefined &&
-        data[plan.tenantField] !== targetRec.data[plan.tenantField]
+        matchedRec.data[plan.tenantField] !== undefined &&
+        data[plan.tenantField] !== matchedRec.data[plan.tenantField]
       ) {
         continue;
       }
+
+      byAlias.set(aliasName, matchedRec.data);
+      byPath.set(rel.relationName, matchedRec.data);
+
       for (const [srcField, localAlias] of Object.entries(rel.hydrateFields)) {
-        if (targetRec.data[srcField] !== undefined) {
-          data[localAlias] = structuredClone(targetRec.data[srcField]);
+        if (matchedRec.data[srcField] !== undefined) {
+          data[localAlias] = structuredClone(matchedRec.data[srcField]);
         }
       }
     }
+
+    return byPath;
   }
 
-  private resolveFilterValue(model: string, data: JsonObj, fieldExpr: string): unknown {
+  private resolveFilterValue(
+    model: string,
+    data: JsonObj,
+    fieldExpr: string,
+    joinedByPath?: ReadonlyMap<string, JsonObj>
+  ): unknown {
     const direct = getPathValue(data, fieldExpr);
     if (direct !== undefined) return direct;
     const plan = this.persistencePlans.get(model);
     if (!plan?.relations) return undefined;
     if (fieldExpr.includes(".")) {
-      const dotIdx = fieldExpr.indexOf(".");
-      const relName = fieldExpr.slice(0, dotIdx);
-      const targetPath = fieldExpr.slice(dotIdx + 1);
-      const rel = plan.relations.find((r) => r.relationName === relName);
-      if (rel) {
-        const fkVal = data[rel.localField];
-        if (fkVal === undefined || fkVal === null) return undefined;
-        const targetRec = this.tables.get(rel.targetModelId)?.get(String(fkVal));
-        if (!targetRec) return undefined;
-        return getPathValue(targetRec.data, targetPath);
+      const sortedRels = [...plan.relations].sort(
+        (a, b) => b.relationName.length - a.relationName.length
+      );
+      for (const rel of sortedRels) {
+        const prefix = `${rel.relationName}.`;
+        if (!fieldExpr.startsWith(prefix)) continue;
+        const leafPath = fieldExpr.slice(prefix.length);
+        const joinedObj = joinedByPath?.get(rel.relationName);
+        return joinedObj ? getPathValue(joinedObj, leafPath) : undefined;
       }
     }
     return undefined;
+  }
+
+  private findInMemoryHierarchyModelId(model: string, fieldExpr: string): string | undefined {
+    const plan = this.persistencePlans.get(model);
+    if (!plan) return undefined;
+
+    const checkOwnerField = (ownerModelId: string, domainField: string): string | undefined => {
+      const ownerP = this.persistencePlans.get(ownerModelId);
+      if (!ownerP) return undefined;
+      if (
+        ownerP.hierarchy &&
+        (domainField === "id" || domainField === ownerP.hierarchy.parentField)
+      ) {
+        return ownerModelId;
+      }
+      for (const r of ownerP.relations ?? []) {
+        if (!r.sourceAlias && r.localField === domainField) {
+          const tgtP = this.persistencePlans.get(r.targetModelId);
+          if (tgtP?.hierarchy) return r.targetModelId;
+        }
+      }
+      return undefined;
+    };
+
+    if (plan.columnByDomainField[fieldExpr]) {
+      return checkOwnerField(model, fieldExpr);
+    }
+    const rels = plan.relations ?? [];
+    if (fieldExpr.includes(".")) {
+      const sortedRels = [...rels].sort((a, b) => b.relationName.length - a.relationName.length);
+      for (const rel of sortedRels) {
+        const prefix = `${rel.relationName}.`;
+        if (fieldExpr.startsWith(prefix)) {
+          return checkOwnerField(rel.targetModelId, fieldExpr.slice(prefix.length));
+        }
+      }
+    }
+    for (const rel of rels) {
+      for (const [srcField, alias] of Object.entries(rel.hydrateFields)) {
+        if (alias === fieldExpr) {
+          return checkOwnerField(rel.targetModelId, srcField);
+        }
+      }
+    }
+    return undefined;
+  }
+
+  private collectSubtreeIds(hierarchyModelId: string, rootId: string): ReadonlySet<string> {
+    const hPlan = this.persistencePlans.get(hierarchyModelId);
+    const hTable = this.tables.get(hierarchyModelId);
+    const result = new Set<string>();
+    if (!hPlan?.hierarchy || !hTable || !rootId) return result;
+    const parentField = hPlan.hierarchy.parentField;
+
+    let frontier: string[] = hTable.has(rootId) ? [rootId] : [];
+    for (const id of frontier) result.add(id);
+
+    for (let depth = 0; depth < 32 && frontier.length > 0; depth++) {
+      const nextFrontier: string[] = [];
+      const frontierSet = new Set(frontier);
+      for (const rec of hTable.values()) {
+        const pid = rec.data[parentField];
+        if (typeof pid === "string" && frontierSet.has(pid) && !result.has(rec.id)) {
+          result.add(rec.id);
+          nextFrontier.push(rec.id);
+        }
+      }
+      frontier = nextFrontier;
+    }
+    return result;
+  }
+
+  private matchesInMemoryFilter(
+    model: string,
+    data: JsonObj,
+    joinedByPath: ReadonlyMap<string, JsonObj> | undefined,
+    pred: SearchFilterPredicate
+  ): boolean {
+    const actual = this.resolveFilterValue(model, data, pred.field, joinedByPath);
+    if (pred.op === "subtreeOf") {
+      if (actual === undefined || actual === null) return false;
+      const hModel = this.findInMemoryHierarchyModelId(model, pred.field);
+      if (!hModel) return String(actual) === String(pred.value ?? "");
+      const subtree = this.collectSubtreeIds(hModel, String(pred.value ?? ""));
+      return subtree.has(String(actual));
+    }
+    return matchesPredicate(actual, pred);
   }
 
   async save(
@@ -196,7 +366,7 @@ export class InMemoryStateStoreAdapter implements StateStorePort {
   }
 }
 
-function matchesPredicate(actual: unknown, pred: SearchFilterPredicate): boolean {
+function matchesPredicate(actual: unknown, pred: Exclude<SearchFilterPredicate, { op: "subtreeOf" }> | SearchFilterPredicate): boolean {
   switch (pred.op) {
     case "eq":
       return actual === pred.value;
@@ -210,13 +380,23 @@ function matchesPredicate(actual: unknown, pred: SearchFilterPredicate): boolean
         actual.toLowerCase().includes(String(pred.value ?? "").toLowerCase())
       );
     case "gt":
-      return Number(actual) > Number(pred.value);
+      return typeof actual === "string" && typeof pred.value === "string" && Number.isNaN(Number(pred.value))
+        ? actual > pred.value
+        : Number(actual) > Number(pred.value);
     case "gte":
-      return Number(actual) >= Number(pred.value);
+      return typeof actual === "string" && typeof pred.value === "string" && Number.isNaN(Number(pred.value))
+        ? actual >= pred.value
+        : Number(actual) >= Number(pred.value);
     case "lt":
-      return Number(actual) < Number(pred.value);
+      return typeof actual === "string" && typeof pred.value === "string" && Number.isNaN(Number(pred.value))
+        ? actual < pred.value
+        : Number(actual) < Number(pred.value);
     case "lte":
-      return Number(actual) <= Number(pred.value);
+      return typeof actual === "string" && typeof pred.value === "string" && Number.isNaN(Number(pred.value))
+        ? actual <= pred.value
+        : Number(actual) <= Number(pred.value);
+    case "subtreeOf":
+      return String(actual ?? "") === String(pred.value ?? "");
   }
 }
 

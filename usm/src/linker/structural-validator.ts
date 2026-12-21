@@ -107,8 +107,14 @@ const REFERENCE_MODEL_KEYS = new Set([
   "$fromOperation",
   "properties",
   "delta",
+  "relations",
+  "hierarchy",
+  "temporal",
   "kafkaReplica"
 ]);
+
+const HIERARCHY_SPEC_KEYS = new Set(["parentField"]);
+const TEMPORAL_SPEC_KEYS = new Set(["keyField", "validFromField", "validToField"]);
 
 const KAFKA_REPLICA_KEYS = new Set([
   "topic",
@@ -126,6 +132,8 @@ const KAFKA_REPLICA_KEYS = new Set([
 const AGGREGATE_RELATION_KEYS = new Set([
   "localField",
   "targetModel",
+  "targetField",
+  "effectiveAtField",
   "hydrateFields"
 ]);
 
@@ -157,12 +165,19 @@ const BACKEND_CREATE_CMD_KEYS = new Set([
   "accessPolicy",
   "invariants",
   "patchDelta",
+  "captureSnapshot",
   "computed",
   "invokeOutbound",
   "decide",
   "emitEvent"
 ]);
-const LOAD_CONTEXT_ENTRY_KEYS = new Set(["model", "idFrom", "required"]);
+const LOAD_CONTEXT_ENTRY_KEYS = new Set([
+  "model",
+  "idFrom",
+  "keyField",
+  "asOfFrom",
+  "required"
+]);
 const BACKEND_STATE_NODE_KEYS = new Set([
   "final",
   "invariants",
@@ -182,6 +197,7 @@ const BACKEND_TRANSITION_KEYS = new Set([
   "guard",
   "invariants",
   "patchDelta",
+  "captureSnapshot",
   "computed",
   "emitEvent",
   "invokeOutbound",
@@ -196,17 +212,36 @@ const DECIDE_BLOCK_KEYS = new Set([
   "outcomeField",
   "branches"
 ]);
-const DECIDE_BRANCH_KEYS = new Set(["target", "computed", "emitEvent"]);
+const DECIDE_BRANCH_KEYS = new Set(["target", "captureSnapshot", "computed", "emitEvent"]);
 const BACKEND_RULES_KEYS = new Set([
   "decisionTables",
   "accessPolicies",
   "guards",
   "invariants",
   "derivations",
-  "readPolicies"
+  "readPolicies",
+  "rowPolicies"
 ]);
 const INVARIANT_DEF_KEYS = new Set(["assert", "errorKey", "field", "description"]);
 const READ_POLICY_DEF_KEYS = new Set(["visibleWhen", "mask"]);
+const ROW_POLICY_DEF_KEYS = new Set([
+  "description",
+  "bypassRoles",
+  "onDeny",
+  "enforceOnCreate",
+  "anyOf",
+  "allOf"
+]);
+const ROW_POLICY_CLAUSE_KEYS = new Set([
+  "whenRole",
+  "whenRoles",
+  "field",
+  "op",
+  "principalFrom",
+  "value",
+  "allOf"
+]);
+const ROW_POLICY_PREDICATE_KEYS = new Set(["field", "op", "principalFrom", "value"]);
 const BACKEND_INBOUND_KEYS = new Set(["openapiBindings", "eventBindings", "messageBindings"]);
 const OPENAPI_BINDING_KEYS = new Set([
   "aggregate",
@@ -385,6 +420,15 @@ export function validateBackendModuleStructure(raw: JsonObj): void {
     if (refObj["delta"]) {
       assertAllowedKeys(refObj["delta"], SCHEMA_DELTA_KEYS, `${refLoc}.delta`);
     }
+    if (refObj["hierarchy"]) {
+      assertAllowedKeys(refObj["hierarchy"], HIERARCHY_SPEC_KEYS, `${refLoc}.hierarchy`);
+    }
+    if (refObj["temporal"]) {
+      assertAllowedKeys(refObj["temporal"], TEMPORAL_SPEC_KEYS, `${refLoc}.temporal`);
+    }
+    for (const [relName, relVal] of Object.entries((refObj["relations"] as JsonObj | undefined) ?? {})) {
+      assertAllowedKeys(relVal, AGGREGATE_RELATION_KEYS, `${refLoc}.relations.${relName}`);
+    }
     if (refObj["kafkaReplica"] && typeof refObj["kafkaReplica"] === "object") {
       const kr = refObj["kafkaReplica"] as JsonObj;
       assertAllowedKeys(kr, KAFKA_REPLICA_KEYS, `${refLoc}.kafkaReplica`);
@@ -482,6 +526,24 @@ export function validateBackendModuleStructure(raw: JsonObj): void {
     for (const [rpName, rpVal] of Object.entries((rules["readPolicies"] as JsonObj | undefined) ?? {})) {
       assertAllowedKeys(rpVal, READ_POLICY_DEF_KEYS, `rules.readPolicies.${rpName}`);
     }
+    for (const [rowPolName, rowPolVal] of Object.entries((rules["rowPolicies"] as JsonObj | undefined) ?? {})) {
+      const rpObj = rowPolVal as JsonObj;
+      const rpLoc = `rules.rowPolicies.${rowPolName}`;
+      assertAllowedKeys(rpObj, ROW_POLICY_DEF_KEYS, rpLoc);
+      const anyOfList = (rpObj["anyOf"] as readonly JsonObj[] | undefined) ?? [];
+      for (let i = 0; i < anyOfList.length; i++) {
+        const clause = anyOfList[i]!;
+        assertAllowedKeys(clause, ROW_POLICY_CLAUSE_KEYS, `${rpLoc}.anyOf[${i}]`);
+        const innerAllOf = (clause["allOf"] as readonly JsonObj[] | undefined) ?? [];
+        for (let j = 0; j < innerAllOf.length; j++) {
+          assertAllowedKeys(innerAllOf[j], ROW_POLICY_PREDICATE_KEYS, `${rpLoc}.anyOf[${i}].allOf[${j}]`);
+        }
+      }
+      const topAllOf = (rpObj["allOf"] as readonly JsonObj[] | undefined) ?? [];
+      for (let i = 0; i < topAllOf.length; i++) {
+        assertAllowedKeys(topAllOf[i], ROW_POLICY_PREDICATE_KEYS, `${rpLoc}.allOf[${i}]`);
+      }
+    }
   }
 
   if (raw["inbound"] && typeof raw["inbound"] === "object") {
@@ -549,6 +611,15 @@ export function validateFrontendModuleStructure(raw: JsonObj): void {
     assertAllowedKeys(refObj, REFERENCE_MODEL_KEYS, refLoc);
     if (refObj["delta"]) {
       assertAllowedKeys(refObj["delta"], SCHEMA_DELTA_KEYS, `${refLoc}.delta`);
+    }
+    if (refObj["hierarchy"]) {
+      assertAllowedKeys(refObj["hierarchy"], HIERARCHY_SPEC_KEYS, `${refLoc}.hierarchy`);
+    }
+    if (refObj["temporal"]) {
+      assertAllowedKeys(refObj["temporal"], TEMPORAL_SPEC_KEYS, `${refLoc}.temporal`);
+    }
+    for (const [relName, relVal] of Object.entries((refObj["relations"] as JsonObj | undefined) ?? {})) {
+      assertAllowedKeys(relVal, AGGREGATE_RELATION_KEYS, `${refLoc}.relations.${relName}`);
     }
     if (refObj["kafkaReplica"] && typeof refObj["kafkaReplica"] === "object") {
       const kr = refObj["kafkaReplica"] as JsonObj;
