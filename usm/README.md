@@ -15,17 +15,20 @@ TypeScript / Node.js 24 Referenzimplementierung der in [`../docs/usm-architectur
      * `GenericSqliteJsonStoreAdapter`, `SqliteUnitOfWorkAdapter`, `TransactionalOutboxEffectAdapter`
      * `GenericPostgresJsonbStoreAdapter`, `PostgresUnitOfWorkAdapter`, `PostgresTransactionalOutboxAdapter`, `PostgresOutboxRelayWorker` (`FOR UPDATE SKIP LOCKED`, `information_schema`-Boot-Check, `$n::jsonb` & `@>` JSONB-Suche)
      * `OidcJwksVerifier` & `LocalRs256JwtIssuer` (kryptographische RS256-JWT-Prüfung, `alg: none`-Blockade, `tenantId`-Claim-Durchsetzung & strikte Mandanten-Isolation)
-     * `BackendExternalOpenApiAdapter` & `CompositeBackendEffectAdapter` (synchrone `externalPorts` mit `requestDelta`/`responseDelta` & `Idempotency-Key`)
-     * `GenericOpenApiHttpAdapter` (`ETag`/`If-Match` + RFC 7807 `application/problem+json`)
+     * `BackendExternalOpenApiAdapter` & `CompositeBackendEffectAdapter` (synchrone `externalPorts` mit `requestDelta`/`responseDelta`, `Idempotency-Key` & ausgehender W3C-`traceparent`-Propagierung)
+     * `UsmObservabilityHub` & `InstrumentedMachineDecorator` (W3C Trace Context `traceparent`, strukturierte JSON-Span-Telemetrie, Prometheus RED- & Transition-Metriken `/metrics`, `/healthz`, `/readyz`)
+     * `GenericOpenApiHttpAdapter` (`ETag`/`If-Match` + RFC 7807 `application/problem+json` + Container-Probes)
    * **Frontend & Agenten:**
      * `ReactiveSnapshotStore`, `GenericOpenApiFetchAdapter`, `UrlRouterSyncAdapter`, `SurfaceProjector`
      * `WebDomDesignSystemAdapter` (12-Slot Web-DOM-Renderer mit Fokus-/Cursor-Erhalt & automatischer OpenAPI-Lookup-Auflösung)
+     * `createReactUsmBridge` & `createAngularSignalUsmBridge` (Zero-Dependency 12-Slot-Bridges für React 18/19 `useSyncExternalStore` und Angular 17+/19 Signals)
      * `UsmMcpAgentAdapter` (Headless JSON-RPC 2.0 MCP-Server auf exakt demselben UI-Skeleton & `SurfaceProjector`)
-4. **`src/verifier/` & `src/cli.ts` (Deklarative E2E-Witness-Engine & Developer-CLI):**
-   * `runVerificationSuiteFromFile` — Führt selektorfreie `kind: VerificationSuite`-YAMLs (`orders.e2e.usm.yaml`) über Black-Box-HTTP + OIDC-JWT **und** MCP-JSON-RPC-2.0-Agent-Tools aus.
-   * `SqliteBackendLifecycleEffectAdapter` & `UsmEventAndTimerOrchestrator` — Transaktionale ISO-8601-SLA-Timer (`timers`), automatische Stornierung bei Zustandswechsel und modulübergreifende Event-/Kompensations-Sagas (`inbound.eventBindings`).
-   * Rollenbasierte Feld-Maskierung / PII-Redaction (`rules.readPolicies`) & revisionssichere Änderungs-Timeline (`usm_audit_log` / `kind: history`).
-   * `generateMermaidDiagrams` & `usm`-CLI (`check`, `compile`, `diagram`, `verify`, `serve`).
+4. **`src/studio/`, `src/evolution/`, `src/migration/`, `src/verifier/` & `src/cli.ts`:**
+   * **Browser-Safe Linker & Serverless Live-Studio (`browser-compiler.ts`, `in-browser-runtime.ts`, `/studio`):** 0 `node:*`-Imports — kompiliert und beweist alle 7 Garantien direkt im Browser-Tab und verbindet Frontend- & Backend-`SkeletonMachine` über Loopback-`fetch` komplett im RAM.
+   * **Day-2 Schema- & State-Evolutions-Engine (`migration-engine.ts`, `usm diff`):** Klassifiziert `ADDITIVE` vs. `BREAKING` Änderungen zwischen `v1`- und `v2`-Skeletons, generiert Postgres-/SQLite-`ALTER TABLE`-DDL, erkennt verwaiste Live-Zustände und migriert Bestandsdaten via `executeDeclarativeMigration` (`1:1 + Delta` + JSONLogic State-Splitting + `MIGRATE_V2`-Audit-Trail).
+   * **Portloom v1 → USM v1.0 Konverter (`portloom-v1-converter.ts`, `usm migrate-v1`):** Überführt `x-portloom`-annotierte OpenAPI-Spezifikationen und `ui.portloom.yaml`-Verträge automatisch in sauberes, vendorfreies OpenAPI 3.1 + `BackendModule` + `FrontendModule`.
+   * **Deklarative E2E-Witness-Engine (`verification-runner.ts`, `usm verify`):** Führt selektorfreie `kind: VerificationSuite`-YAMLs (`orders.e2e.usm.yaml`) über Black-Box-HTTP + OIDC-JWT **und** MCP-JSON-RPC-2.0-Agent-Tools aus.
+   * **SLA-Timer, Event-Sagas, RBAC-Maskierung & CLI:** `SqliteBackendLifecycleEffectAdapter`, `UsmEventAndTimerOrchestrator`, `rules.readPolicies`, `usm_audit_log` sowie `usm`-CLI (`check`, `compile`, `diagram`, `diff`, `migrate-v1`, `verify`, `serve`).
 
 ## Build, Tests, CLI & Live-Workbench
 
@@ -34,7 +37,9 @@ npm install
 npm test
 npm run usm -- check ../docs/usm-architecture/examples/*.rules.yaml ../docs/usm-architecture/examples/*.backend.yaml ../docs/usm-architecture/examples/*.frontend.yaml
 npm run usm -- diagram ../docs/usm-architecture/examples/order-cockpit.frontend.yaml
+npm run usm -- diff ../docs/usm-architecture/examples/order.backend.yaml ../docs/usm-architecture/examples/order.backend.yaml
+npm run usm -- migrate-v1 ../portloom-example-orders/src/main/resources/orders.openapi.yaml --ui ../ui/examples/orders-ui/contracts/orders.ui.portloom.yaml
 npm run usm -- verify ../docs/usm-architecture/examples/orders.e2e.usm.yaml --backend ../docs/usm-architecture/examples/customer.backend.yaml --backend ../docs/usm-architecture/examples/order.backend.yaml --frontend ../docs/usm-architecture/examples/order-cockpit.frontend.yaml
-npm start   # Startet Multi-Modul-Backend (SQLite + Outbox + OpenAPI) & 12-Slot Web-DOM-UI auf http://127.0.0.1:4321
+npm start   # Startet SQLite/HTTP-Workbench (http://127.0.0.1:4321) & Serverless In-Browser Live-Studio (http://127.0.0.1:4321/studio)
 ```
 

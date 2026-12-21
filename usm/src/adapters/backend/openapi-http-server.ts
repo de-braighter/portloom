@@ -8,6 +8,12 @@ import type {
 } from "../../kernel/ports.js";
 import type { SkeletonMachine } from "../../kernel/skeleton-machine.js";
 import type { CompiledHttpRoutePlan, JsonObj } from "../../kernel/skeleton-types.js";
+import {
+  InstrumentedMachineDecorator,
+  formatTraceparent,
+  parseOrCreateTraceContext,
+  type UsmObservabilityHub
+} from "./observability.js";
 import { OidcSecurityError, type OidcJwksVerifier } from "./oidc-jwks-security.js";
 import type { NodeBackendContextAdapter } from "./runtime-context.js";
 
@@ -20,16 +26,25 @@ interface CompiledRouteMatcher {
 export class GenericOpenApiHttpAdapter {
   private readonly matchers: readonly CompiledRouteMatcher[];
   private readonly oidcVerifier?: OidcJwksVerifier;
+  private readonly observability?: UsmObservabilityHub;
+  private readonly portTarget: SkeletonMachine | InstrumentedMachineDecorator;
   private server?: Server;
 
   constructor(
     private readonly machine: SkeletonMachine,
     private readonly contextAdapter: NodeBackendContextAdapter,
-    options?: { readonly oidcVerifier?: OidcJwksVerifier }
+    options?: {
+      readonly oidcVerifier?: OidcJwksVerifier;
+      readonly observability?: UsmObservabilityHub;
+    }
   ) {
     const routes = machine.skeleton.adapterPlans.httpRoutes ?? [];
     this.matchers = routes.map((plan) => compilePathMatcher(plan));
     this.oidcVerifier = options?.oidcVerifier;
+    this.observability = options?.observability;
+    this.portTarget = options?.observability
+      ? new InstrumentedMachineDecorator(machine.skeleton.moduleId, machine, options.observability)
+      : machine;
   }
 
   async listen(port = 0, host = "127.0.0.1"): Promise<{ readonly port: number; readonly baseUrl: string }> {
@@ -57,6 +72,31 @@ export class GenericOpenApiHttpAdapter {
     try {
       const method = (req.method ?? "GET").toUpperCase();
       const parsedUrl = new URL(req.url ?? "/", "http://localhost");
+
+      // Operational Probes (/healthz, /readyz, /metrics)
+      if (method === "GET" && parsedUrl.pathname === "/healthz") {
+        this.sendJson(res, 200, { status: "UP", module: this.machine.skeleton.moduleId });
+        return;
+      }
+      if (method === "GET" && parsedUrl.pathname === "/readyz") {
+        const readiness = this.observability
+          ? await this.observability.evaluateReadiness()
+          : { ready: true, checks: [] };
+        this.sendJson(res, readiness.ready ? 200 : 503, {
+          status: readiness.ready ? "READY" : "NOT_READY",
+          checks: readiness.checks
+        });
+        return;
+      }
+      if (method === "GET" && parsedUrl.pathname === "/metrics" && this.observability) {
+        res.writeHead(200, { "Content-Type": "text/plain; version=0.0.4; charset=utf-8" });
+        res.end(this.observability.exportPrometheusText());
+        return;
+      }
+
+      const traceCtx = parseOrCreateTraceContext(req.headers["traceparent"]);
+      res.setHeader("traceparent", formatTraceparent(traceCtx));
+
       const matched = this.matchRoute(method, parsedUrl.pathname);
 
       if (!matched) {
@@ -81,7 +121,7 @@ export class GenericOpenApiHttpAdapter {
         principal = extractPrincipalFromHeaders(req);
       }
 
-      await this.contextAdapter.runWithPrincipal(principal, async () => {
+      const runWork = async (): Promise<void> => {
         const { plan, pathParams } = matched;
         const binding = this.machine.skeleton.bindings[plan.bindingId];
         if (!binding) {
@@ -91,7 +131,7 @@ export class GenericOpenApiHttpAdapter {
 
         if (binding.kind === "history") {
           const targetId = plan.targetIdParam ? pathParams[plan.targetIdParam] : undefined;
-          const result = await this.machine.history({
+          const result = await this.portTarget.history({
             bindingId: plan.bindingId,
             targetId: targetId ?? ""
           });
@@ -105,7 +145,7 @@ export class GenericOpenApiHttpAdapter {
 
         if (binding.kind === "read") {
           const targetId = plan.targetIdParam ? pathParams[plan.targetIdParam] : undefined;
-          const result = await this.machine.read({
+          const result = await this.portTarget.read({
             bindingId: plan.bindingId,
             targetId: targetId ?? ""
           });
@@ -119,7 +159,7 @@ export class GenericOpenApiHttpAdapter {
 
         if (binding.kind === "search") {
           const criteria = buildSearchCriteriaFromQuery(parsedUrl.searchParams);
-          const result = await this.machine.search({
+          const result = await this.portTarget.search({
             bindingId: plan.bindingId,
             criteria
           });
@@ -135,7 +175,7 @@ export class GenericOpenApiHttpAdapter {
         const expectedVersion = parseIfMatchHeader(req.headers["if-match"]);
         const targetId = plan.targetIdParam ? pathParams[plan.targetIdParam] : undefined;
 
-        const result = await this.machine.dispatch({
+        const result = await this.portTarget.dispatch({
           bindingId: plan.bindingId,
           targetId,
           expectedVersion,
@@ -154,7 +194,11 @@ export class GenericOpenApiHttpAdapter {
         }
 
         this.sendJson(res, plan.successStatus, result.data, result.version);
-      });
+      };
+
+      await this.contextAdapter.runWithPrincipal(principal, () =>
+        this.observability ? this.observability.runWithTrace(traceCtx, runWork) : runWork()
+      );
     } catch (err) {
       const msg = err instanceof Error ? err.message : "Internal server error";
       this.sendProblem(res, 500, "INTERNAL_ERROR", msg);

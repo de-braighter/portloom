@@ -1,5 +1,6 @@
 import type { EffectMetadata, EffectOutPort } from "../../kernel/ports.js";
 import type { ApplicationSkeleton, HttpCallPlan, JsonObj } from "../../kernel/skeleton-types.js";
+import type { UsmObservabilityHub } from "./observability.js";
 
 export class BackendExternalOpenApiAdapter implements EffectOutPort {
   private readonly callPlans: Readonly<Record<string, HttpCallPlan>>;
@@ -8,6 +9,7 @@ export class BackendExternalOpenApiAdapter implements EffectOutPort {
     skeleton: ApplicationSkeleton,
     private readonly options: {
       readonly baseUrls: Readonly<Record<string, string>>;
+      readonly observability?: UsmObservabilityHub;
       readonly getHeaders?: (metadata: EffectMetadata) => Readonly<Record<string, string>>;
       readonly fetchImpl?: typeof globalThis.fetch;
     }
@@ -46,9 +48,11 @@ export class BackendExternalOpenApiAdapter implements EffectOutPort {
     }
 
     const idempotencyKey = `${metadata.moduleId}:${metadata.modelId}:${metadata.aggregateId}:v${metadata.version}:${plan.operationId}`;
+    const childTraceparent = this.options.observability?.currentTraceparentHeader();
     const headers: Record<string, string> = {
       Accept: "application/json",
       "Idempotency-Key": idempotencyKey,
+      ...(childTraceparent ? { traceparent: childTraceparent } : {}),
       ...(this.options.getHeaders ? this.options.getHeaders(metadata) : {})
     };
 

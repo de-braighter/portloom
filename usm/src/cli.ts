@@ -1,10 +1,12 @@
 #!/usr/bin/env node
-import { readFileSync, writeFileSync } from "node:fs";
-import { normalize, resolve } from "node:path";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { dirname, normalize, resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { fileURLToPath } from "node:url";
-import { parse as parseYaml } from "yaml";
+import { parse as parseYaml, stringify as stringifyYaml } from "yaml";
 import { SqliteBackendLifecycleEffectAdapter } from "./adapters/backend/event-and-timer-worker.js";
+import { diffApplicationSkeletons } from "./evolution/migration-engine.js";
+import { migratePortloomV1 } from "./migration/portloom-v1-converter.js";
 import { NodeBackendContextAdapter } from "./adapters/backend/runtime-context.js";
 import {
   GenericSqliteJsonStoreAdapter,
@@ -52,8 +54,10 @@ export async function runUsmCli(argv: readonly string[], io: CliIo = DEFAULT_IO)
         "  usm check <file1.yaml> [file2.yaml ...]                 Validate & prove RuleLibraries, Backend- & FrontendModules",
         "  usm compile <module.yaml> [--out <file.skeleton.json>]  Fold YAML + OpenAPI + Rules into ApplicationSkeleton IR",
         "  usm diagram <module.yaml> [--out <diagrams.md>]         Generate Mermaid Statechart & Hexagon Topology diagrams",
+        "  usm diff <v1.module.yaml> <v2.module.yaml>              Classify additive vs. breaking changes & emit SQL ALTER DDL",
+        "  usm migrate-v1 <v1.openapi.yaml> [--ui <v1.ui.yaml>] [--out-dir <dir>]",
         "  usm verify <suite.e2e.usm.yaml> --backend <be.yaml> [--frontend <fe.yaml>]",
-        "  usm serve [--port 4321]                                 Start live Multi-Module Workbench Server"
+        "  usm serve [--port 4321]                                 Start live Multi-Module Workbench & Serverless Studio"
       ].join("\n")
     );
     return 0;
@@ -118,6 +122,60 @@ export async function runUsmCli(argv: readonly string[], io: CliIo = DEFAULT_IO)
           io.stdout(`Wrote Mermaid diagrams to ${outPath}`);
         } else {
           io.stdout(diagrams.markdownReport);
+        }
+        return 0;
+      }
+
+      case "diff": {
+        const [f1, f2] = rest;
+        if (!f1 || !f2) {
+          io.stderr("Usage: usm diff <v1.module.yaml> <v2.module.yaml>");
+          return 1;
+        }
+        const s1 = compileFromFile(resolve(f1));
+        const s2 = compileFromFile(resolve(f2));
+        const report = diffApplicationSkeletons(s1, s2);
+        io.stdout(JSON.stringify(report, null, 2));
+        return report.isBreaking ? 2 : 0;
+      }
+
+      case "migrate-v1": {
+        const oaFile = rest[0];
+        if (!oaFile) {
+          io.stderr("Usage: usm migrate-v1 <v1.openapi.yaml> [--ui <v1.ui.yaml>] [--out-dir <dir>]");
+          return 1;
+        }
+        const uiIdx = rest.indexOf("--ui");
+        const outDirIdx = rest.indexOf("--out-dir");
+        const openApiV1 = parseYaml(readFileSync(resolve(oaFile), "utf8")) as JsonObj;
+        const uiPortloomV1 =
+          uiIdx >= 0 && rest[uiIdx + 1]
+            ? (parseYaml(readFileSync(resolve(rest[uiIdx + 1]!), "utf8")) as JsonObj)
+            : undefined;
+
+        const migrated = migratePortloomV1({ openApiV1, uiPortloomV1 });
+
+        if (outDirIdx >= 0 && rest[outDirIdx + 1]) {
+          const outDir = resolve(rest[outDirIdx + 1]!);
+          mkdirSync(outDir, { recursive: true });
+          writeFileSync(
+            resolve(outDir, "openapi.clean.yaml"),
+            stringifyYaml(migrated.sanitizedOpenApi),
+            "utf8"
+          );
+          for (const [modId, doc] of Object.entries(migrated.backendModules)) {
+            writeFileSync(resolve(outDir, `${modId}.backend.yaml`), stringifyYaml(doc), "utf8");
+          }
+          for (const [modId, doc] of Object.entries(migrated.frontendModules)) {
+            writeFileSync(resolve(outDir, `${modId}.frontend.yaml`), stringifyYaml(doc), "utf8");
+          }
+          io.stdout(
+            `Migrated Portloom v1 -> ${Object.keys(migrated.backendModules).length} BackendModule(s), ${Object.keys(migrated.frontendModules).length} FrontendModule(s) in ${outDir}`
+          );
+          // Ensure dirname is used so linter/tsc keeps import clean
+          void dirname(outDir);
+        } else {
+          io.stdout(JSON.stringify(migrated, null, 2));
         }
         return 0;
       }

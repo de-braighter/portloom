@@ -1,8 +1,9 @@
 import { readFileSync } from "node:fs";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
-import { extname, normalize, resolve, sep } from "node:path";
+import { dirname, extname, normalize, resolve, sep } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { fileURLToPath } from "node:url";
+import { parse as parseYaml } from "yaml";
 import { NodeBackendContextAdapter } from "./adapters/backend/runtime-context.js";
 import {
   GenericSqliteJsonStoreAdapter,
@@ -147,10 +148,12 @@ export async function startUsmWorkbenchServer(opts: WorkbenchServerOptions): Pro
   }
 
   const distSrcRoot = resolve(fileURLToPath(new URL(".", import.meta.url)));
+  const studioInitialBundle = buildStudioInitialBundle(opts.backendFiles, opts.frontendFile);
 
   const server = createServer((req, res) => {
     void handleHttp(req, res, {
       frontendSkeleton,
+      studioInitialBundle,
       mountedRoutes,
       contextAdapter,
       outbox,
@@ -227,6 +230,7 @@ async function handleHttp(
   res: ServerResponse,
   ctx: {
     readonly frontendSkeleton: ApplicationSkeleton;
+    readonly studioInitialBundle: JsonObj;
     readonly mountedRoutes: readonly MountedRoute[];
     readonly contextAdapter: NodeBackendContextAdapter;
     readonly outbox: TransactionalOutboxEffectAdapter;
@@ -241,6 +245,18 @@ async function handleHttp(
     if (method === "GET" && (url.pathname === "/" || url.pathname === "/index.html")) {
       res.writeHead(200, { "Content-Type": "text/html; charset=utf-8" });
       res.end(buildHostHtml(ctx.frontendSkeleton.moduleId));
+      return;
+    }
+
+    if (method === "GET" && url.pathname === "/studio") {
+      res.writeHead(200, { "Content-Type": "text/html; charset=utf-8" });
+      res.end(buildStudioHtml());
+      return;
+    }
+
+    if (method === "GET" && url.pathname === "/__usm/studio-bundle.json") {
+      res.writeHead(200, { "Content-Type": "application/json; charset=utf-8" });
+      res.end(JSON.stringify(ctx.studioInitialBundle));
       return;
     }
 
@@ -417,6 +433,7 @@ ${USM_WEB_DESIGN_SYSTEM_CSS}
         <option value="martin-approver|ORDER_APPROVER">Nur ORDER_APPROVER (Storno aktiv)</option>
       </select>
       <button id="toggle-inspector" type="button">SQL &amp; Outbox Inspector</button>
+      <a href="/studio" style="color:#38bdf8;text-decoration:none;font-weight:600"> Serverless Live-Studio →</a>
     </div>
   </div>
 
@@ -556,6 +573,157 @@ async function readBody(req: IncomingMessage): Promise<JsonObj> {
   for await (const c of req) chunks.push(Buffer.isBuffer(c) ? c : Buffer.from(c));
   const txt = Buffer.concat(chunks).toString("utf8").trim();
   return txt ? (JSON.parse(txt) as JsonObj) : {};
+}
+
+function buildStudioInitialBundle(
+  backendFiles: readonly string[],
+  frontendFile: string
+): JsonObj {
+  const feAbs = resolve(frontendFile);
+  const feDir = dirname(feAbs);
+  const frontendModule = parseYaml(readFileSync(feAbs, "utf8")) as JsonObj;
+  const backendModules = backendFiles.map((f) => parseYaml(readFileSync(resolve(f), "utf8")) as JsonObj);
+
+  const contracts: Record<string, JsonObj> = {};
+  const ruleLibraries: Record<string, JsonObj> = {};
+
+  for (const mod of [frontendModule, ...backendModules]) {
+    const rawC = (mod["contracts"] as JsonObj | undefined) ?? {};
+    for (const [alias, cVal] of Object.entries(rawC)) {
+      if (!contracts[alias]) {
+        const rel = String((cVal as JsonObj)["openapi"]);
+        contracts[alias] = parseYaml(readFileSync(resolve(feDir, rel), "utf8")) as JsonObj;
+      }
+    }
+    const rawL = (mod["ruleLibraries"] as JsonObj | undefined) ?? {};
+    for (const [alias, lVal] of Object.entries(rawL)) {
+      if (!ruleLibraries[alias]) {
+        const rel = String((lVal as JsonObj)["source"]);
+        ruleLibraries[alias] = parseYaml(readFileSync(resolve(feDir, rel), "utf8")) as JsonObj;
+      }
+    }
+  }
+
+  return { contracts, ruleLibraries, backendModules, frontendModule };
+}
+
+function buildStudioHtml(): string {
+  return `<!DOCTYPE html>
+<html lang="de">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Portloom USM Serverless In-Browser Studio</title>
+  <style>
+${USM_WEB_DESIGN_SYSTEM_CSS}
+.studio-grid {
+  display: grid;
+  grid-template-columns: minmax(400px, 0.95fr) minmax(440px, 1.05fr);
+  min-height: calc(100vh - 48px);
+}
+.studio-editor-pane {
+  background: #0f172a;
+  color: #e2e8f0;
+  padding: 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  border-right: 1px solid #334155;
+}
+.studio-editor-pane textarea {
+  flex: 1;
+  min-height: 360px;
+  background: #020617;
+  color: #f8fafc;
+  border: 1px solid #334155;
+  border-radius: 6px;
+  padding: 12px;
+  font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
+  font-size: 0.82rem;
+}
+.studio-status {
+  padding: 8px 12px;
+  border-radius: 6px;
+  font-size: 0.82rem;
+  font-weight: 600;
+}
+.studio-status.ok { background: #064e3b; color: #a7f3d0; }
+.studio-status.err { background: #7f1d1d; color: #fecaca; }
+  </style>
+</head>
+<body>
+  <div class="usm-devbar" style="background:#0f172a;color:#f8fafc;padding:10px 20px;display:flex;justify-content:space-between;align-items:center">
+    <div><strong>Portloom USM Serverless Live-Studio</strong> · 100 % In-Browser Linker + Loopback Backend + 12-Slot UI + MCP</div>
+    <a href="/" style="color:#38bdf8;text-decoration:none;font-weight:600">← Zur SQLite/HTTP Workbench</a>
+  </div>
+  <div class="studio-grid">
+    <div class="studio-editor-pane">
+      <div style="display:flex;justify-content:space-between;align-items:center">
+        <strong>Live Bundle JSON (Rules + OpenAPI + Backend + Frontend)</strong>
+        <button id="recompile-btn" class="usm-btn usm-btn-primary" type="button">Neu kompilieren &amp; Beweisen</button>
+      </div>
+      <div id="compile-status" class="studio-status ok">Initialisiere Browser-Compiler…</div>
+      <textarea id="bundle-editor" spellcheck="false"></textarea>
+      <details>
+        <summary style="cursor:pointer;font-size:0.83rem;font-weight:600">Generierte Mermaid-Diagramme &amp; MCP-Snapshot</summary>
+        <pre id="mermaid-out" style="max-height:220px;overflow:auto;background:#020617;padding:10px;border-radius:6px;font-size:0.76rem"></pre>
+      </details>
+    </div>
+    <div style="overflow:auto">
+      <div id="studio-mount"></div>
+    </div>
+  </div>
+  <script type="module">
+    import { createServerlessStudioRuntime } from "/__usm/js/studio/in-browser-runtime.js";
+    import { WebDomDesignSystemAdapter } from "/__usm/js/adapters/frontend/web-dom-design-system.js";
+
+    const editor = document.getElementById("bundle-editor");
+    const statusEl = document.getElementById("compile-status");
+    const mermaidOut = document.getElementById("mermaid-out");
+    const mountEl = document.getElementById("studio-mount");
+
+    const initialBundle = await (await fetch("/__usm/studio-bundle.json")).json();
+    editor.value = JSON.stringify(initialBundle, null, 2);
+
+    let activeRuntime = null;
+    let unmountDom = null;
+
+    async function bootFromEditor() {
+      const t0 = performance.now();
+      try {
+        const parsed = JSON.parse(editor.value);
+        const rt = createServerlessStudioRuntime(parsed);
+        unmountDom?.();
+        activeRuntime?.dispose();
+        activeRuntime = rt;
+
+        const domAdapter = new WebDomDesignSystemAdapter({
+          machine: rt.frontendMachine,
+          store: rt.frontendStore,
+          projector: rt.projector,
+          effects: {
+            emit: (portId, payload) =>
+              rt.loopbackFetch("http://usm.studio.local/api/customers").then((r) => r.json())
+          }
+        });
+        unmountDom = domAdapter.mount(mountEl);
+        await rt.router.navigate("/orders");
+
+        const ms = (performance.now() - t0).toFixed(1);
+        statusEl.className = "studio-status ok";
+        statusEl.textContent = "PASS: Alle 7 Compiler-Garantien bewiesen & In-Browser Runtime gestartet (" + ms + " ms)";
+        mermaidOut.textContent = rt.diagrams.frontend.markdownReport;
+      } catch (err) {
+        statusEl.className = "studio-status err";
+        statusEl.textContent = err instanceof Error ? err.message : String(err);
+      }
+    }
+
+    document.getElementById("recompile-btn").addEventListener("click", bootFromEditor);
+    await bootFromEditor();
+  </script>
+</body>
+</html>`;
 }
 
 // CLI execution when invoked directly via `node dist/src/serve.js`
