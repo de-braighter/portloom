@@ -150,6 +150,7 @@ export interface StateStorePort {
   ): Promise<number>;
   loadHistory?(model: string, id: string): Promise<readonly AuditHistoryEntry[]>;
   delete?(model: string, id: string, expectedVersion: number | null): Promise<boolean>;
+  upsert?(model: string, id: string, nextData: JsonObj): Promise<number>;
 }
 
 export interface UnitOfWorkPort {

@@ -85,6 +85,13 @@ export function generatePostgresDdl(skeleton: ApplicationSkeleton, schemaName = 
       `CREATE TABLE IF NOT EXISTS ${qSchema}.${quotePgIdent(plan.table)} (${colDefs.join(", ")})`
     );
 
+    for (const idxCol of plan.indexes ?? []) {
+      const idxName = `idx_${plan.table}_${idxCol}`;
+      statements.push(
+        `CREATE INDEX IF NOT EXISTS ${quotePgIdent(idxName)} ON ${qSchema}.${quotePgIdent(plan.table)} (${quotePgIdent(idxCol)})`
+      );
+    }
+
     for (const ct of plan.childTables) {
       const boolSet = new Set(ct.booleanFields);
       const ctDefs: string[] = [
@@ -287,7 +294,10 @@ export class GenericPostgresJsonbStoreAdapter implements StateStorePort {
 
   async load(model: string, id: string): Promise<StoredRecord | null> {
     const plan = this.requirePlan(model);
-    const sql = `SELECT * FROM ${this.qSchema}.${quotePgIdent(plan.table)} WHERE ${quotePgIdent(plan.idColumn)} = $1`;
+    const hasRelations = (plan.relations?.length ?? 0) > 0;
+    const sql = hasRelations
+      ? `${this.buildPgRelationSelectAndFromSql(plan)} WHERE ${quotePgIdent(plan.table)}.${quotePgIdent(plan.idColumn)} = $1`
+      : `SELECT * FROM ${this.qSchema}.${quotePgIdent(plan.table)} WHERE ${quotePgIdent(plan.idColumn)} = $1`;
     const res = await this.runQuery(sql, [id]);
     const row = res.rows[0];
     if (!row) return null;
@@ -300,12 +310,15 @@ export class GenericPostgresJsonbStoreAdapter implements StateStorePort {
 
   async search(model: string, criteria: SearchCriteria): Promise<SearchPage<StoredRecord>> {
     const plan = this.requirePlan(model);
+    const hasRelations = (plan.relations?.length ?? 0) > 0;
     const whereClauses: string[] = [];
     const values: unknown[] = [];
 
     for (const filter of criteria.filters ?? []) {
+      const resolvedRelOrCol = this.resolvePgQueryColumn(plan, filter.field, hasRelations);
+
       // Support dotted JSONB path queries (e.g. "items.sku" -> "items" @> '[{"sku": ...}]'::jsonb or "meta"->>'key' = $n)
-      if (filter.field.includes(".") && !plan.columnByDomainField[filter.field]) {
+      if (!resolvedRelOrCol && filter.field.includes(".") && !plan.columnByDomainField[filter.field]) {
         const [rootField, subKey] = filter.field.split(".") as [string, string];
         const jsonCol = plan.columnByDomainField[rootField];
         if (jsonCol && jsonCol.sqlKind === "JSON") {
@@ -316,26 +329,26 @@ export class GenericPostgresJsonbStoreAdapter implements StateStorePort {
               : String(filter.value ?? "")
           );
           const idx = values.length;
+          const baseQual = hasRelations ? `${quotePgIdent(plan.table)}.` : "";
           if (isArrayField) {
-            whereClauses.push(`${quotePgIdent(jsonCol.columnName)} @> $${idx}::jsonb`);
+            whereClauses.push(`${baseQual}${quotePgIdent(jsonCol.columnName)} @> $${idx}::jsonb`);
           } else {
-            whereClauses.push(`${quotePgIdent(jsonCol.columnName)}->>'${subKey.replace(/[^a-zA-Z0-9_]/g, "")}' = $${idx}`);
+            whereClauses.push(`${baseQual}${quotePgIdent(jsonCol.columnName)}->>'${subKey.replace(/[^a-zA-Z0-9_]/g, "")}' = $${idx}`);
           }
           continue;
         }
       }
 
-      const colPlan = plan.columnByDomainField[filter.field];
-      if (!colPlan) continue;
-      const colSql = quotePgIdent(colPlan.columnName);
+      if (!resolvedRelOrCol) continue;
+      const { colSql, colPlan, ownerModelId } = resolvedRelOrCol;
 
       switch (filter.op) {
         case "eq":
-          values.push(this.serializePgValue(colPlan, filter.value, model));
+          values.push(this.serializePgValue(colPlan, filter.value, ownerModelId));
           whereClauses.push(`${colSql} = $${values.length}`);
           break;
         case "neq":
-          values.push(this.serializePgValue(colPlan, filter.value, model));
+          values.push(this.serializePgValue(colPlan, filter.value, ownerModelId));
           whereClauses.push(`${colSql} != $${values.length}`);
           break;
         case "like":
@@ -360,22 +373,34 @@ export class GenericPostgresJsonbStoreAdapter implements StateStorePort {
           break;
         case "in":
           if (Array.isArray(filter.value)) {
-            values.push(filter.value);
-            whereClauses.push(`${colSql} = ANY($${values.length})`);
+            if (filter.value.length === 0) {
+              whereClauses.push("1 = 0");
+            } else {
+              values.push(filter.value);
+              whereClauses.push(`${colSql} = ANY($${values.length})`);
+            }
           }
           break;
       }
     }
 
     const whereSql = whereClauses.length > 0 ? ` WHERE ${whereClauses.join(" AND ")}` : "";
-    const countSql = `SELECT COUNT(*)::int AS cnt FROM ${this.qSchema}.${quotePgIdent(plan.table)}${whereSql}`;
+    const fromWithJoins = hasRelations
+      ? `${this.qSchema}.${quotePgIdent(plan.table)}${this.buildPgLeftJoinClauses(plan)}`
+      : `${this.qSchema}.${quotePgIdent(plan.table)}`;
+    const countSql = `SELECT COUNT(*)::int AS cnt FROM ${fromWithJoins}${whereSql}`;
     const countRes = await this.runQuery<{ cnt: number }>(countSql, values);
     const totalCount = Number(countRes.rows[0]?.cnt ?? 0);
 
-    const sortCol =
-      (criteria.sortBy ? plan.columnByDomainField[criteria.sortBy]?.columnName : undefined) ??
-      (plan.auditColumns ? "created_at" : plan.idColumn);
     const sortDir = criteria.sortDirection === "DESC" ? "DESC" : "ASC";
+    const resolvedSort = criteria.sortBy
+      ? this.resolvePgQueryColumn(plan, criteria.sortBy, hasRelations)
+      : undefined;
+    const defaultSortCol = plan.auditColumns ? "created_at" : plan.idColumn;
+    const orderBySql = hasRelations
+      ? `${resolvedSort ? resolvedSort.colSql : `${quotePgIdent(plan.table)}.${quotePgIdent(defaultSortCol)}`} ${sortDir}, ${quotePgIdent(plan.table)}.${quotePgIdent(plan.idColumn)} ASC`
+      : `${resolvedSort ? resolvedSort.colSql : quotePgIdent(defaultSortCol)} ${sortDir}`;
+
     const pageNumber = criteria.pageNumber ?? 0;
     const pageSize = criteria.pageSize ?? 20;
     const offset = pageNumber * pageSize;
@@ -383,7 +408,10 @@ export class GenericPostgresJsonbStoreAdapter implements StateStorePort {
     const dataValues = [...values, pageSize, offset];
     const limitParam = `$${values.length + 1}`;
     const offsetParam = `$${values.length + 2}`;
-    const dataSql = `SELECT * FROM ${this.qSchema}.${quotePgIdent(plan.table)}${whereSql} ORDER BY ${quotePgIdent(sortCol)} ${sortDir} LIMIT ${limitParam} OFFSET ${offsetParam}`;
+    const selectHead = hasRelations
+      ? this.buildPgRelationSelectAndFromSql(plan)
+      : `SELECT * FROM ${this.qSchema}.${quotePgIdent(plan.table)}`;
+    const dataSql = `${selectHead}${whereSql} ORDER BY ${orderBySql} LIMIT ${limitParam} OFFSET ${offsetParam}`;
     const rowsRes = await this.runQuery(dataSql, dataValues);
 
     const hydratedList: StoredRecord[] = [];
@@ -683,11 +711,164 @@ export class GenericPostgresJsonbStoreAdapter implements StateStorePort {
       setPathValue(data, col.sourcePath, val);
     }
 
+    for (const rel of plan.relations ?? []) {
+      const targetModelFields = this.models[rel.targetModelId]?.fields ?? {};
+      for (const [srcField, localAlias] of Object.entries(rel.hydrateFields)) {
+        const rawHyd = row[`__hyd__${localAlias}`];
+        if (rawHyd === null || rawHyd === undefined) continue;
+        const tType = targetModelFields[srcField]?.type;
+        data[localAlias] =
+          tType === "boolean"
+            ? Boolean(rawHyd)
+            : (tType === "number" || tType === "integer") && typeof rawHyd === "string"
+              ? Number(rawHyd)
+              : rawHyd;
+      }
+    }
+
     return {
       id: String(row[plan.idColumn]),
       data,
       version: Number(row[plan.optimisticLockColumn] ?? 1)
     };
+  }
+
+  async upsert(model: string, id: string, nextData: JsonObj): Promise<number> {
+    const plan = this.requirePlan(model);
+    const nowIso = new Date().toISOString();
+    const colNames: string[] = [];
+    const values: unknown[] = [];
+    const placeholders: string[] = [];
+    const updateAssignments: string[] = [];
+
+    for (const col of plan.columns) {
+      colNames.push(quotePgIdent(col.columnName));
+      const rawVal = col.columnName === plan.idColumn ? id : getPathValue(nextData, col.sourcePath);
+      values.push(this.serializePgValue(col, rawVal, model));
+      placeholders.push(
+        col.sqlKind === "JSON" ? `$${values.length}::jsonb` : `$${values.length}`
+      );
+      if (col.columnName !== plan.idColumn) {
+        updateAssignments.push(
+          `${quotePgIdent(col.columnName)} = EXCLUDED.${quotePgIdent(col.columnName)}`
+        );
+      }
+    }
+
+    colNames.push(quotePgIdent(plan.optimisticLockColumn));
+    values.push(1);
+    placeholders.push(`$${values.length}`);
+    updateAssignments.push(
+      `${quotePgIdent(plan.optimisticLockColumn)} = ${quotePgIdent(plan.table)}.${quotePgIdent(plan.optimisticLockColumn)} + 1`
+    );
+
+    if (plan.auditColumns) {
+      colNames.push(`"created_at"`, `"updated_at"`);
+      values.push(nowIso, nowIso);
+      placeholders.push(`$${values.length - 1}::timestamptz`, `$${values.length}::timestamptz`);
+      updateAssignments.push(`"updated_at" = EXCLUDED."updated_at"`);
+    }
+
+    const sql = `INSERT INTO ${this.qSchema}.${quotePgIdent(plan.table)} (${colNames.join(", ")}) VALUES (${placeholders.join(", ")}) ON CONFLICT (${quotePgIdent(plan.idColumn)}) DO UPDATE SET ${updateAssignments.join(", ")} RETURNING ${quotePgIdent(plan.optimisticLockColumn)} AS ver`;
+    const res = await this.runQuery<{ ver?: number }>(sql, values);
+    for (const ct of plan.childTables) {
+      await this.replacePgChildRows(ct, id, nextData[ct.domainField]);
+    }
+    return Number(res.rows[0]?.ver ?? 1);
+  }
+
+  private buildPgLeftJoinClauses(plan: StorageTablePlan): string {
+    if (!plan.relations || plan.relations.length === 0) return "";
+    const parts: string[] = [];
+    for (const rel of plan.relations) {
+      const alias = quotePgIdent(`_rel_${rel.relationName}`);
+      const targetPlan = this.plans[rel.targetModelId];
+      let onSql = `${quotePgIdent(plan.table)}.${quotePgIdent(rel.localColumn)} = ${alias}.${quotePgIdent(rel.targetIdColumn)}`;
+      if (plan.tenantColumn && targetPlan?.tenantColumn) {
+        onSql += ` AND ${quotePgIdent(plan.table)}.${quotePgIdent(plan.tenantColumn)} = ${alias}.${quotePgIdent(targetPlan.tenantColumn)}`;
+      }
+      parts.push(
+        ` LEFT JOIN ${this.qSchema}.${quotePgIdent(rel.targetTable)} AS ${alias} ON ${onSql}`
+      );
+    }
+    return parts.join("");
+  }
+
+  private buildPgRelationSelectAndFromSql(plan: StorageTablePlan): string {
+    const selectCols = [`${quotePgIdent(plan.table)}.*`];
+    for (const rel of plan.relations ?? []) {
+      const alias = quotePgIdent(`_rel_${rel.relationName}`);
+      const targetPlan = this.plans[rel.targetModelId];
+      if (!targetPlan) continue;
+      for (const [srcField, localAlias] of Object.entries(rel.hydrateFields)) {
+        const targetCol = targetPlan.columnByDomainField[srcField];
+        if (!targetCol) continue;
+        selectCols.push(
+          `${alias}.${quotePgIdent(targetCol.columnName)} AS ${quotePgIdent(`__hyd__${localAlias}`)}`
+        );
+      }
+    }
+    return `SELECT ${selectCols.join(", ")} FROM ${this.qSchema}.${quotePgIdent(plan.table)}${this.buildPgLeftJoinClauses(plan)}`;
+  }
+
+  private resolvePgQueryColumn(
+    plan: StorageTablePlan,
+    fieldExpr: string,
+    qualifyBaseTable: boolean
+  ):
+    | {
+        readonly colSql: string;
+        readonly colPlan: StorageColumnPlan;
+        readonly ownerModelId: string;
+      }
+    | undefined {
+    const direct = plan.columnByDomainField[fieldExpr];
+    if (direct) {
+      return {
+        colSql: qualifyBaseTable
+          ? `${quotePgIdent(plan.table)}.${quotePgIdent(direct.columnName)}`
+          : quotePgIdent(direct.columnName),
+        colPlan: direct,
+        ownerModelId: plan.modelId
+      };
+    }
+
+    if (!plan.relations || plan.relations.length === 0) return undefined;
+
+    if (fieldExpr.includes(".")) {
+      const dotIdx = fieldExpr.indexOf(".");
+      const relName = fieldExpr.slice(0, dotIdx);
+      const targetField = fieldExpr.slice(dotIdx + 1);
+      const rel = plan.relations.find((r) => r.relationName === relName);
+      const targetPlan = rel ? this.plans[rel.targetModelId] : undefined;
+      const targetCol = targetPlan?.columnByDomainField[targetField];
+      if (rel && targetPlan && targetCol) {
+        return {
+          colSql: `${quotePgIdent(`_rel_${rel.relationName}`)}.${quotePgIdent(targetCol.columnName)}`,
+          colPlan: targetCol,
+          ownerModelId: rel.targetModelId
+        };
+      }
+    }
+
+    for (const rel of plan.relations) {
+      const targetPlan = this.plans[rel.targetModelId];
+      if (!targetPlan) continue;
+      for (const [srcField, localAlias] of Object.entries(rel.hydrateFields)) {
+        if (localAlias === fieldExpr) {
+          const targetCol = targetPlan.columnByDomainField[srcField];
+          if (targetCol) {
+            return {
+              colSql: `${quotePgIdent(`_rel_${rel.relationName}`)}.${quotePgIdent(targetCol.columnName)}`,
+              colPlan: targetCol,
+              ownerModelId: rel.targetModelId
+            };
+          }
+        }
+      }
+    }
+
+    return undefined;
   }
 }
 

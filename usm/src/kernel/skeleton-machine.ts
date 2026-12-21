@@ -61,12 +61,91 @@ export class SkeletonMachine implements DispatchPort, QueryPort {
     }
 
     const machine = this.skeleton.machines[binding.machineId];
-    if (!machine) {
+    if (!machine && binding.kind !== "upsert" && binding.kind !== "delete") {
       return {
         ok: false,
         code: "NOT_FOUND",
         message: `Unknown machine '${binding.machineId}'`
       };
+    }
+
+    if (binding.kind === "upsert") {
+      const principal = this.caps.context.principal();
+      const projected = projectDelta(envelope.payload, binding.requestDelta, this.caps.extensions);
+      const id =
+        envelope.targetId ||
+        (typeof projected["id"] === "string" ? projected["id"] : "") ||
+        (typeof envelope.payload?.["id"] === "string" ? envelope.payload["id"] : "");
+      if (!id) {
+        return { ok: false, code: "INVARIANT_VIOLATION", message: `Missing key/id for replica upsert on '${binding.modelId}'` };
+      }
+      const replicaPlan = this.skeleton.adapterPlans.persistence?.[binding.modelId];
+      const nextReplicaData: JsonObj = {
+        ...projected,
+        id,
+        ...(replicaPlan?.tenantField && principal.tenantId && !projected[replicaPlan.tenantField]
+          ? { [replicaPlan.tenantField]: principal.tenantId }
+          : {})
+      };
+      const violations = this.validateAgainstModel(
+        nextReplicaData,
+        this.skeleton.models[binding.modelId]
+      );
+      if (violations.length > 0) {
+        return {
+          ok: false,
+          code: "INVARIANT_VIOLATION",
+          message: `Replica schema validation failed on '${binding.modelId}'`,
+          violations
+        };
+      }
+      return await this.caps.uow.executeAtomically(async () => {
+        let savedVersion: number;
+        if (this.caps.store.upsert) {
+          savedVersion = await this.caps.store.upsert(binding.modelId, id, nextReplicaData);
+        } else {
+          const existing = await this.caps.store.load(binding.modelId, id);
+          savedVersion = await this.caps.store.save(
+            binding.modelId,
+            id,
+            existing ? existing.version : null,
+            nextReplicaData,
+            nextReplicaData
+          );
+        }
+        return {
+          ok: true,
+          status: "OK",
+          id,
+          version: savedVersion,
+          state: "REPLICA_SYNCED",
+          data: nextReplicaData,
+          diff: nextReplicaData,
+          emittedEffects: []
+        };
+      });
+    }
+
+    if (!machine) {
+      // Tombstone delete on a machine-less read-only referenceModel replica!
+      return await this.caps.uow.executeAtomically(async () => {
+        if (!envelope.targetId) {
+          return { ok: false, code: "NOT_FOUND", message: "Missing targetId for replica tombstone delete" };
+        }
+        if (this.caps.store.delete) {
+          await this.caps.store.delete(binding.modelId, envelope.targetId, null);
+        }
+        return {
+          ok: true,
+          status: "OK",
+          id: envelope.targetId,
+          version: 0,
+          state: "DELETED",
+          data: {},
+          diff: {},
+          emittedEffects: []
+        };
+      });
     }
 
     if (machine.singletonId) {
@@ -748,11 +827,20 @@ export class SkeletonMachine implements DispatchPort, QueryPort {
           }
         }
 
-        // Stroke 7c: Compute HATEOAS-light Affordances & Project Response
+        // Stroke 7c: Re-hydrate joined relation fields if configured & Project Response
+        const tablePlan = this.skeleton.adapterPlans.persistence?.[binding.modelId];
+        let responseEntitySource = nextData;
+        if ((tablePlan?.relations?.length ?? 0) > 0) {
+          const reloadedWithJoins = await this.caps.store.load(binding.modelId, id);
+          if (reloadedWithJoins) {
+            responseEntitySource = { ...nextData, ...reloadedWithJoins.data };
+          }
+        }
+
         const responseData = this.decorateAndProjectResponse(
           binding.modelId,
           machine.id,
-          nextData,
+          responseEntitySource,
           savedVersion,
           binding.responseDelta,
           binding.affordanceField,

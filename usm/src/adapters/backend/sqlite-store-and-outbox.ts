@@ -50,6 +50,13 @@ export function generateSchemaDdl(skeleton: ApplicationSkeleton): string[] {
     }
     statements.push(`CREATE TABLE IF NOT EXISTS ${quoteIdent(plan.table)} (${colDefs.join(", ")})`);
 
+    for (const idxCol of plan.indexes ?? []) {
+      const idxName = `idx_${plan.table}_${idxCol}`;
+      statements.push(
+        `CREATE INDEX IF NOT EXISTS ${quoteIdent(idxName)} ON ${quoteIdent(plan.table)} (${quoteIdent(idxCol)})`
+      );
+    }
+
     for (const ct of plan.childTables) {
       const ctDefs: string[] = [
         `${quoteIdent(ct.foreignKey)} TEXT NOT NULL`,
@@ -241,7 +248,10 @@ export class GenericSqliteJsonStoreAdapter implements StateStorePort {
 
   async load(model: string, id: string): Promise<StoredRecord | null> {
     const plan = this.requirePlan(model);
-    const sql = `SELECT * FROM ${quoteIdent(plan.table)} WHERE ${quoteIdent(plan.idColumn)} = ?`;
+    const hasRelations = (plan.relations?.length ?? 0) > 0;
+    const sql = hasRelations
+      ? `${this.buildRelationSelectAndFromSql(plan)} WHERE ${quoteIdent(plan.table)}.${quoteIdent(plan.idColumn)} = ?`
+      : `SELECT * FROM ${quoteIdent(plan.table)} WHERE ${quoteIdent(plan.idColumn)} = ?`;
     this.executedSqlLog.push(sql);
     const row = this.db.prepare(sql).get(id) as Record<string, unknown> | undefined;
     if (!row) return null;
@@ -250,22 +260,23 @@ export class GenericSqliteJsonStoreAdapter implements StateStorePort {
 
   async search(model: string, criteria: SearchCriteria): Promise<SearchPage<StoredRecord>> {
     const plan = this.requirePlan(model);
+    const hasRelations = (plan.relations?.length ?? 0) > 0;
     const whereClauses: string[] = [];
     const params: SQLInputValue[] = [];
 
     for (const filter of criteria.filters ?? []) {
-      const colPlan = plan.columnByDomainField[filter.field];
-      if (!colPlan) continue;
-      const colSql = quoteIdent(colPlan.columnName);
+      const resolved = this.resolveQueryColumn(plan, filter.field, hasRelations);
+      if (!resolved) continue;
+      const { colSql, colPlan, ownerModelId } = resolved;
 
       switch (filter.op) {
         case "eq":
           whereClauses.push(`${colSql} = ?`);
-          params.push(this.serializeSqlValue(colPlan, filter.value, model));
+          params.push(this.serializeSqlValue(colPlan, filter.value, ownerModelId));
           break;
         case "neq":
           whereClauses.push(`${colSql} != ?`);
-          params.push(this.serializeSqlValue(colPlan, filter.value, model));
+          params.push(this.serializeSqlValue(colPlan, filter.value, ownerModelId));
           break;
         case "like":
           whereClauses.push(`LOWER(${colSql}) LIKE ?`);
@@ -295,7 +306,7 @@ export class GenericSqliteJsonStoreAdapter implements StateStorePort {
               const placeholders = filter.value.map(() => "?").join(", ");
               whereClauses.push(`${colSql} IN (${placeholders})`);
               for (const item of filter.value) {
-                params.push(this.serializeSqlValue(colPlan, item, model));
+                params.push(this.serializeSqlValue(colPlan, item, ownerModelId));
               }
             }
           }
@@ -304,20 +315,31 @@ export class GenericSqliteJsonStoreAdapter implements StateStorePort {
     }
 
     const whereSql = whereClauses.length > 0 ? ` WHERE ${whereClauses.join(" AND ")}` : "";
-    const countSql = `SELECT COUNT(*) AS cnt FROM ${quoteIdent(plan.table)}${whereSql}`;
+    const fromWithJoins = hasRelations
+      ? `${quoteIdent(plan.table)}${this.buildLeftJoinClauses(plan)}`
+      : quoteIdent(plan.table);
+    const countSql = `SELECT COUNT(*) AS cnt FROM ${fromWithJoins}${whereSql}`;
     this.executedSqlLog.push(countSql);
     const countRow = this.db.prepare(countSql).get(...params) as { cnt: number };
     const totalCount = Number(countRow.cnt ?? 0);
 
-    const sortCol =
-      (criteria.sortBy ? plan.columnByDomainField[criteria.sortBy]?.columnName : undefined) ??
-      (plan.auditColumns ? "created_at" : plan.idColumn);
     const sortDir = criteria.sortDirection === "DESC" ? "DESC" : "ASC";
+    const resolvedSort = criteria.sortBy
+      ? this.resolveQueryColumn(plan, criteria.sortBy, hasRelations)
+      : undefined;
+    const defaultSortCol = plan.auditColumns ? "created_at" : plan.idColumn;
+    const orderBySql = hasRelations
+      ? `${resolvedSort ? resolvedSort.colSql : `${quoteIdent(plan.table)}.${quoteIdent(defaultSortCol)}`} ${sortDir}, ${quoteIdent(plan.table)}.${quoteIdent(plan.idColumn)} ASC`
+      : `${resolvedSort ? resolvedSort.colSql : quoteIdent(defaultSortCol)} ${sortDir}`;
+
     const pageNumber = criteria.pageNumber ?? 0;
     const pageSize = criteria.pageSize ?? 20;
     const offset = pageNumber * pageSize;
 
-    const dataSql = `SELECT * FROM ${quoteIdent(plan.table)}${whereSql} ORDER BY ${quoteIdent(sortCol)} ${sortDir} LIMIT ? OFFSET ?`;
+    const selectHead = hasRelations
+      ? this.buildRelationSelectAndFromSql(plan)
+      : `SELECT * FROM ${quoteIdent(plan.table)}`;
+    const dataSql = `${selectHead}${whereSql} ORDER BY ${orderBySql} LIMIT ? OFFSET ?`;
     this.executedSqlLog.push(dataSql);
     const rawRows = this.db.prepare(dataSql).all(...params, pageSize, offset) as Record<
       string,
@@ -466,6 +488,139 @@ export class GenericSqliteJsonStoreAdapter implements StateStorePort {
     return false;
   }
 
+  async upsert(model: string, id: string, nextData: JsonObj): Promise<number> {
+    const plan = this.requirePlan(model);
+    const nowIso = new Date().toISOString();
+    const colNames: string[] = [];
+    const values: SQLInputValue[] = [];
+    const updateAssignments: string[] = [];
+
+    for (const col of plan.columns) {
+      colNames.push(quoteIdent(col.columnName));
+      const rawVal = col.columnName === plan.idColumn ? id : getPathValue(nextData, col.sourcePath);
+      values.push(this.serializeSqlValue(col, rawVal, model));
+      if (col.columnName !== plan.idColumn) {
+        updateAssignments.push(
+          `${quoteIdent(col.columnName)} = excluded.${quoteIdent(col.columnName)}`
+        );
+      }
+    }
+    colNames.push(quoteIdent(plan.optimisticLockColumn));
+    values.push(1);
+    updateAssignments.push(
+      `${quoteIdent(plan.optimisticLockColumn)} = ${quoteIdent(plan.table)}.${quoteIdent(plan.optimisticLockColumn)} + 1`
+    );
+
+    if (plan.auditColumns) {
+      colNames.push(`"created_at"`, `"updated_at"`);
+      values.push(nowIso, nowIso);
+      updateAssignments.push(`"updated_at" = excluded."updated_at"`);
+    }
+
+    const placeholders = colNames.map(() => "?").join(", ");
+    const sql = `INSERT INTO ${quoteIdent(plan.table)} (${colNames.join(", ")}) VALUES (${placeholders}) ON CONFLICT (${quoteIdent(plan.idColumn)}) DO UPDATE SET ${updateAssignments.join(", ")} RETURNING ${quoteIdent(plan.optimisticLockColumn)} AS ver`;
+    this.executedSqlLog.push(sql);
+    const row = this.db.prepare(sql).get(...values) as { readonly ver?: number } | undefined;
+    for (const ct of plan.childTables) {
+      this.replaceChildRows(ct, id, nextData[ct.domainField]);
+    }
+    return Number(row?.ver ?? 1);
+  }
+
+  private buildLeftJoinClauses(plan: StorageTablePlan): string {
+    if (!plan.relations || plan.relations.length === 0) return "";
+    const parts: string[] = [];
+    for (const rel of plan.relations) {
+      const alias = quoteIdent(`_rel_${rel.relationName}`);
+      const targetPlan = this.plans[rel.targetModelId];
+      let onSql = `${quoteIdent(plan.table)}.${quoteIdent(rel.localColumn)} = ${alias}.${quoteIdent(rel.targetIdColumn)}`;
+      if (plan.tenantColumn && targetPlan?.tenantColumn) {
+        onSql += ` AND ${quoteIdent(plan.table)}.${quoteIdent(plan.tenantColumn)} = ${alias}.${quoteIdent(targetPlan.tenantColumn)}`;
+      }
+      parts.push(` LEFT JOIN ${quoteIdent(rel.targetTable)} AS ${alias} ON ${onSql}`);
+    }
+    return parts.join("");
+  }
+
+  private buildRelationSelectAndFromSql(plan: StorageTablePlan): string {
+    const selectCols = [`${quoteIdent(plan.table)}.*`];
+    for (const rel of plan.relations ?? []) {
+      const alias = quoteIdent(`_rel_${rel.relationName}`);
+      const targetPlan = this.plans[rel.targetModelId];
+      if (!targetPlan) continue;
+      for (const [srcField, localAlias] of Object.entries(rel.hydrateFields)) {
+        const targetCol = targetPlan.columnByDomainField[srcField];
+        if (!targetCol) continue;
+        selectCols.push(
+          `${alias}.${quoteIdent(targetCol.columnName)} AS ${quoteIdent(`__hyd__${localAlias}`)}`
+        );
+      }
+    }
+    return `SELECT ${selectCols.join(", ")} FROM ${quoteIdent(plan.table)}${this.buildLeftJoinClauses(plan)}`;
+  }
+
+  private resolveQueryColumn(
+    plan: StorageTablePlan,
+    fieldExpr: string,
+    qualifyBaseTable: boolean
+  ):
+    | {
+        readonly colSql: string;
+        readonly colPlan: StorageColumnPlan;
+        readonly ownerModelId: string;
+      }
+    | undefined {
+    const direct = plan.columnByDomainField[fieldExpr];
+    if (direct) {
+      return {
+        colSql: qualifyBaseTable
+          ? `${quoteIdent(plan.table)}.${quoteIdent(direct.columnName)}`
+          : quoteIdent(direct.columnName),
+        colPlan: direct,
+        ownerModelId: plan.modelId
+      };
+    }
+
+    if (!plan.relations || plan.relations.length === 0) return undefined;
+
+    // 1. Relation dotted path: "<relationName>.<targetField>"
+    if (fieldExpr.includes(".")) {
+      const dotIdx = fieldExpr.indexOf(".");
+      const relName = fieldExpr.slice(0, dotIdx);
+      const targetField = fieldExpr.slice(dotIdx + 1);
+      const rel = plan.relations.find((r) => r.relationName === relName);
+      const targetPlan = rel ? this.plans[rel.targetModelId] : undefined;
+      const targetCol = targetPlan?.columnByDomainField[targetField];
+      if (rel && targetPlan && targetCol) {
+        return {
+          colSql: `${quoteIdent(`_rel_${rel.relationName}`)}.${quoteIdent(targetCol.columnName)}`,
+          colPlan: targetCol,
+          ownerModelId: rel.targetModelId
+        };
+      }
+    }
+
+    // 2. Hydrated alias field (e.g. "assigneeTeamId" or "assigneeName")
+    for (const rel of plan.relations) {
+      const targetPlan = this.plans[rel.targetModelId];
+      if (!targetPlan) continue;
+      for (const [srcField, localAlias] of Object.entries(rel.hydrateFields)) {
+        if (localAlias === fieldExpr) {
+          const targetCol = targetPlan.columnByDomainField[srcField];
+          if (targetCol) {
+            return {
+              colSql: `${quoteIdent(`_rel_${rel.relationName}`)}.${quoteIdent(targetCol.columnName)}`,
+              colPlan: targetCol,
+              ownerModelId: rel.targetModelId
+            };
+          }
+        }
+      }
+    }
+
+    return undefined;
+  }
+
   private appendAuditEntry(
     model: string,
     id: string,
@@ -537,6 +692,15 @@ export class GenericSqliteJsonStoreAdapter implements StateStorePort {
     const version = Number(row[plan.optimisticLockColumn] ?? 1);
     for (const ct of plan.childTables) {
       data[ct.domainField] = this.loadChildRows(ct, id);
+    }
+    for (const rel of plan.relations ?? []) {
+      const targetModelFields = this.models[rel.targetModelId]?.fields ?? {};
+      for (const [srcField, localAlias] of Object.entries(rel.hydrateFields)) {
+        const rawHyd = row[`__hyd__${localAlias}`];
+        if (rawHyd === null || rawHyd === undefined) continue;
+        data[localAlias] =
+          targetModelFields[srcField]?.type === "boolean" ? Number(rawHyd) !== 0 : rawHyd;
+      }
     }
     return { id, data, version };
   }

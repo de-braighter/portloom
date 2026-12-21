@@ -94,6 +94,7 @@ export function createServerlessStudioRuntime(
   }[] = [];
 
   for (const skel of backendSkeletons) {
+    beStore.registerSkeleton(skel);
     const machine = new SkeletonMachine(skel, {
       store: beStore,
       uow: beUow,

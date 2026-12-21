@@ -200,7 +200,7 @@ export interface CompiledBindingPlan {
   readonly bindingId: string;
   readonly machineId: string;
   readonly modelId: string;
-  readonly kind: "create" | "read" | "search" | "transition" | "delete" | "history";
+  readonly kind: "create" | "read" | "search" | "transition" | "delete" | "history" | "upsert";
   readonly transitionIntent?: string;
   readonly systemBypassAccess?: boolean;
   readonly requestDelta: CompiledDeltaPlan;
@@ -231,6 +231,7 @@ export interface CompiledKafkaInboundPlan {
   readonly topic: string;
   readonly consumerGroup?: string;
   readonly bindingId: string;
+  readonly tombstoneBindingId?: string;
   readonly messageModelId?: string;
   readonly targetIdPath?: string;
   readonly deadLetterTopic: string;
@@ -271,6 +272,16 @@ export interface StorageChildTablePlan {
   readonly delta: CompiledDeltaPlan;
 }
 
+export interface StorageRelationJoinPlan {
+  readonly relationName: string;
+  readonly localField: string;
+  readonly localColumn: string;
+  readonly targetModelId: string;
+  readonly targetTable: string;
+  readonly targetIdColumn: string;
+  readonly hydrateFields: Readonly<Record<string, string>>;
+}
+
 export interface StorageTablePlan {
   readonly modelId: string;
   readonly table: string;
@@ -281,6 +292,9 @@ export interface StorageTablePlan {
   readonly optimisticLockColumn: string;
   readonly auditColumns: boolean;
   readonly auditTrail: boolean;
+  readonly isReadOnlyReplica?: boolean;
+  readonly indexes?: readonly string[];
+  readonly relations?: readonly StorageRelationJoinPlan[];
   readonly columns: readonly StorageColumnPlan[];
   readonly columnByDomainField: Readonly<Record<string, StorageColumnPlan>>;
   readonly jsonColumns: readonly string[];

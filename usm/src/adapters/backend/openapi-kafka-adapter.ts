@@ -577,6 +577,63 @@ export class GenericOpenApiKafkaConsumerAdapter {
       return { status: "DUPLICATE_SKIPPED", subscriptionId: plan.subscriptionId };
     }
 
+    // 1b. Kafka Compacted-Topic Tombstone Handling (empty / null payload deletes retired replica row!)
+    const trimmedWire = record.value.trim();
+    if (plan.tombstoneBindingId && (trimmedWire === "" || trimmedWire === "null")) {
+      const tombstoneId = record.key?.trim() ?? "";
+      if (!tombstoneId) {
+        return this.routeToDeadLetter(
+          record,
+          plan,
+          undefined,
+          "MISSING_TOMBSTONE_KEY",
+          `Kafka tombstone on '${record.topic}' requires a non-empty record key`,
+          1
+        );
+      }
+
+      const tenantId = record.headers["tenant-id"] || undefined;
+      const principal: PrincipalContext = {
+        subject: `system:kafka-tombstone:${record.topic}`,
+        roles: ["SYSTEM_KAFKA", "SYSTEM_EVENT"],
+        ...(tenantId ? { tenantId } : {}),
+        claims: tenantId ? { tenantId } : {}
+      };
+
+      const delRes = await this.contextAdapter.runWithPrincipal(principal, () =>
+        this.portTarget.dispatch({
+          bindingId: plan.tombstoneBindingId!,
+          targetId: tombstoneId,
+          payload: {}
+        })
+      );
+
+      if (!delRes.ok) {
+        return this.routeToDeadLetter(
+          record,
+          plan,
+          undefined,
+          delRes.code,
+          delRes.message,
+          1
+        );
+      }
+
+      await this.ledger.recordProcessedEvent({
+        dedupKey,
+        outboxId: messageUid,
+        targetModule: moduleId,
+        bindingId: plan.tombstoneBindingId,
+        processedAt: new Date().toISOString()
+      });
+
+      return {
+        status: "PROCESSED",
+        subscriptionId: plan.subscriptionId,
+        result: delRes
+      };
+    }
+
     // 2. JSON Parse & OpenAPI 3.1 Message Contract Gate (Immediate DLT on malformed wire contract!)
     let parsedPayload: unknown;
     try {
@@ -634,7 +691,7 @@ export class GenericOpenApiKafkaConsumerAdapter {
       plan.targetIdPath === "$key"
         ? record.key ?? undefined
         : plan.targetIdPath
-          ? String(getPathValue(mergedPayload, plan.targetIdPath) ?? "")
+          ? String(getPathValue(mergedPayload, plan.targetIdPath) ?? record.key ?? "") || undefined
           : undefined;
 
     const tenantId =

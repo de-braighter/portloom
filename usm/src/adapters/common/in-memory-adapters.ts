@@ -15,32 +15,52 @@ import {
   type StoredRecord,
   type UnitOfWorkPort
 } from "../../kernel/ports.js";
-import type { JsonObj } from "../../kernel/skeleton-types.js";
+import type { ApplicationSkeleton, JsonObj } from "../../kernel/skeleton-types.js";
 
 export class InMemoryStateStoreAdapter implements StateStorePort {
   private readonly tables = new Map<string, Map<string, StoredRecord>>();
   private readonly histories = new Map<string, AuditHistoryEntry[]>();
+  private readonly persistencePlans = new Map<string, NonNullable<ApplicationSkeleton["adapterPlans"]["persistence"]>[string]>();
+
+  constructor(skeleton?: ApplicationSkeleton) {
+    if (skeleton) this.registerSkeleton(skeleton);
+  }
+
+  registerSkeleton(skeleton: ApplicationSkeleton): void {
+    for (const [mId, plan] of Object.entries(skeleton.adapterPlans.persistence ?? {})) {
+      this.persistencePlans.set(mId, plan);
+    }
+  }
 
   async load(model: string, id: string): Promise<StoredRecord | null> {
     const rec = this.tables.get(model)?.get(id);
-    return rec ? structuredClone(rec) : null;
+    if (!rec) return null;
+    const cloned = structuredClone(rec);
+    this.hydrateInMemoryRelations(model, cloned.data);
+    return cloned;
   }
 
   async search(model: string, criteria: SearchCriteria): Promise<SearchPage<StoredRecord>> {
     const table = this.tables.get(model);
-    let rows = table ? [...table.values()].map((r) => structuredClone(r)) : [];
+    let rows = table
+      ? [...table.values()].map((r) => {
+          const c = structuredClone(r);
+          this.hydrateInMemoryRelations(model, c.data);
+          return c;
+        })
+      : [];
 
     for (const f of criteria.filters ?? []) {
-      rows = rows.filter((r) => matchesPredicate(r.data, f));
+      rows = rows.filter((r) => matchesPredicate(this.resolveFilterValue(model, r.data, f.field), f));
     }
 
     if (criteria.sortBy) {
       const dir = criteria.sortDirection === "DESC" ? -1 : 1;
       const field = criteria.sortBy;
       rows.sort((a, b) => {
-        const va = getPathValue(a.data, field);
-        const vb = getPathValue(b.data, field);
-        if (va === vb) return 0;
+        const va = this.resolveFilterValue(model, a.data, field);
+        const vb = this.resolveFilterValue(model, b.data, field);
+        if (va === vb) return a.id.localeCompare(b.id);
         return (va ?? "") < (vb ?? "") ? -1 * dir : 1 * dir;
       });
     }
@@ -55,6 +75,51 @@ export class InMemoryStateStoreAdapter implements StateStorePort {
       totalCount,
       data: rows.slice(start, start + pageSize)
     };
+  }
+
+  private hydrateInMemoryRelations(model: string, data: JsonObj): void {
+    const plan = this.persistencePlans.get(model);
+    if (!plan?.relations) return;
+    for (const rel of plan.relations) {
+      const fkVal = data[rel.localField];
+      if (fkVal === undefined || fkVal === null || fkVal === "") continue;
+      const targetRec = this.tables.get(rel.targetModelId)?.get(String(fkVal));
+      if (!targetRec) continue;
+      if (
+        plan.tenantField &&
+        data[plan.tenantField] !== undefined &&
+        targetRec.data[plan.tenantField] !== undefined &&
+        data[plan.tenantField] !== targetRec.data[plan.tenantField]
+      ) {
+        continue;
+      }
+      for (const [srcField, localAlias] of Object.entries(rel.hydrateFields)) {
+        if (targetRec.data[srcField] !== undefined) {
+          data[localAlias] = structuredClone(targetRec.data[srcField]);
+        }
+      }
+    }
+  }
+
+  private resolveFilterValue(model: string, data: JsonObj, fieldExpr: string): unknown {
+    const direct = getPathValue(data, fieldExpr);
+    if (direct !== undefined) return direct;
+    const plan = this.persistencePlans.get(model);
+    if (!plan?.relations) return undefined;
+    if (fieldExpr.includes(".")) {
+      const dotIdx = fieldExpr.indexOf(".");
+      const relName = fieldExpr.slice(0, dotIdx);
+      const targetPath = fieldExpr.slice(dotIdx + 1);
+      const rel = plan.relations.find((r) => r.relationName === relName);
+      if (rel) {
+        const fkVal = data[rel.localField];
+        if (fkVal === undefined || fkVal === null) return undefined;
+        const targetRec = this.tables.get(rel.targetModelId)?.get(String(fkVal));
+        if (!targetRec) return undefined;
+        return getPathValue(targetRec.data, targetPath);
+      }
+    }
+    return undefined;
   }
 
   async save(
@@ -113,10 +178,25 @@ export class InMemoryStateStoreAdapter implements StateStorePort {
     }
     return table!.delete(id);
   }
+
+  async upsert(model: string, id: string, nextData: JsonObj): Promise<number> {
+    let table = this.tables.get(model);
+    if (!table) {
+      table = new Map();
+      this.tables.set(model, table);
+    }
+    const existing = table.get(id);
+    const nextVersion = (existing?.version ?? 0) + 1;
+    table.set(id, {
+      id,
+      data: structuredClone(nextData),
+      version: nextVersion
+    });
+    return nextVersion;
+  }
 }
 
-function matchesPredicate(data: JsonObj, pred: SearchFilterPredicate): boolean {
-  const actual = getPathValue(data, pred.field);
+function matchesPredicate(actual: unknown, pred: SearchFilterPredicate): boolean {
   switch (pred.op) {
     case "eq":
       return actual === pred.value;

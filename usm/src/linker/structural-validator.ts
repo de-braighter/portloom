@@ -94,10 +94,39 @@ const BACKEND_ROOT_KEYS = new Set([
   "description",
   "ruleLibraries",
   "contracts",
+  "referenceModels",
   "domain",
   "rules",
   "inbound",
   "outbound"
+]);
+
+const REFERENCE_MODEL_KEYS = new Set([
+  "description",
+  "$fromSchema",
+  "$fromOperation",
+  "properties",
+  "delta",
+  "kafkaReplica"
+]);
+
+const KAFKA_REPLICA_KEYS = new Set([
+  "topic",
+  "consumerGroup",
+  "deadLetterTopic",
+  "table",
+  "keyFrom",
+  "tenantField",
+  "camelToSnake",
+  "optimisticLockColumn",
+  "indexes",
+  "requestDelta"
+]);
+
+const AGGREGATE_RELATION_KEYS = new Set([
+  "localField",
+  "targetModel",
+  "hydrateFields"
 ]);
 
 const CONTRACT_IMPORT_KEYS = new Set(["openapi", "affordanceField", "versionField"]);
@@ -113,7 +142,13 @@ const PORT_DELTA_KEYS = new Set([
   "customMapper"
 ]);
 
-const BACKEND_AGGREGATE_KEYS = new Set(["description", "schema", "commands", "stateMachine"]);
+const BACKEND_AGGREGATE_KEYS = new Set([
+  "description",
+  "schema",
+  "relations",
+  "commands",
+  "stateMachine"
+]);
 const BACKEND_COMMAND_KEYS = new Set(["$fromOperation", "schema", "delta"]);
 const BACKEND_SM_KEYS = new Set(["stateField", "initial", "createCommand", "states"]);
 const BACKEND_CREATE_CMD_KEYS = new Set([
@@ -343,6 +378,22 @@ export function validateBackendModuleStructure(raw: JsonObj): void {
     assertAllowedKeys(cVal, CONTRACT_IMPORT_KEYS, `contracts.${alias}`);
   }
 
+  for (const [refName, refVal] of Object.entries((raw["referenceModels"] as JsonObj | undefined) ?? {})) {
+    const refObj = refVal as JsonObj;
+    const refLoc = `referenceModels.${refName}`;
+    assertAllowedKeys(refObj, REFERENCE_MODEL_KEYS, refLoc);
+    if (refObj["delta"]) {
+      assertAllowedKeys(refObj["delta"], SCHEMA_DELTA_KEYS, `${refLoc}.delta`);
+    }
+    if (refObj["kafkaReplica"] && typeof refObj["kafkaReplica"] === "object") {
+      const kr = refObj["kafkaReplica"] as JsonObj;
+      assertAllowedKeys(kr, KAFKA_REPLICA_KEYS, `${refLoc}.kafkaReplica`);
+      if (kr["requestDelta"]) {
+        assertAllowedKeys(kr["requestDelta"], PORT_DELTA_KEYS, `${refLoc}.kafkaReplica.requestDelta`);
+      }
+    }
+  }
+
   const domain = (raw["domain"] as JsonObj | undefined) ?? {};
   assertAllowedKeys(domain, new Set(["aggregates"]), "domain");
   for (const [aggName, aggVal] of Object.entries((domain["aggregates"] as JsonObj | undefined) ?? {})) {
@@ -356,6 +407,10 @@ export function validateBackendModuleStructure(raw: JsonObj): void {
       if (schemaSpec["delta"]) {
         assertAllowedKeys(schemaSpec["delta"], SCHEMA_DELTA_KEYS, `${aggLoc}.schema.delta`);
       }
+    }
+
+    for (const [relName, relVal] of Object.entries((agg["relations"] as JsonObj | undefined) ?? {})) {
+      assertAllowedKeys(relVal, AGGREGATE_RELATION_KEYS, `${aggLoc}.relations.${relName}`);
     }
 
     for (const [cmdName, cmdVal] of Object.entries((agg["commands"] as JsonObj | undefined) ?? {})) {
@@ -486,6 +541,22 @@ export function validateFrontendModuleStructure(raw: JsonObj): void {
   }
   for (const [alias, cVal] of Object.entries((raw["contracts"] as JsonObj | undefined) ?? {})) {
     assertAllowedKeys(cVal, CONTRACT_IMPORT_KEYS, `contracts.${alias}`);
+  }
+
+  for (const [refName, refVal] of Object.entries((raw["referenceModels"] as JsonObj | undefined) ?? {})) {
+    const refObj = refVal as JsonObj;
+    const refLoc = `referenceModels.${refName}`;
+    assertAllowedKeys(refObj, REFERENCE_MODEL_KEYS, refLoc);
+    if (refObj["delta"]) {
+      assertAllowedKeys(refObj["delta"], SCHEMA_DELTA_KEYS, `${refLoc}.delta`);
+    }
+    if (refObj["kafkaReplica"] && typeof refObj["kafkaReplica"] === "object") {
+      const kr = refObj["kafkaReplica"] as JsonObj;
+      assertAllowedKeys(kr, KAFKA_REPLICA_KEYS, `${refLoc}.kafkaReplica`);
+      if (kr["requestDelta"]) {
+        assertAllowedKeys(kr["requestDelta"], PORT_DELTA_KEYS, `${refLoc}.kafkaReplica.requestDelta`);
+      }
+    }
   }
   for (const [mName, mVal] of Object.entries((raw["models"] as JsonObj | undefined) ?? {})) {
     const mObj = mVal as JsonObj;
