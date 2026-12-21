@@ -1537,6 +1537,20 @@ export class SkeletonMachine implements DispatchPort, QueryPort {
         ? { entity: entitySlice, diff: diffSlice }
         : entitySlice;
 
+      if (eff.outputModel && !eff.includeDiff) {
+        const msgViolations = this.validateAgainstModel(
+          payload,
+          this.skeleton.models[eff.outputModel]
+        );
+        if (msgViolations.length > 0) {
+          throw new Error(
+            `Outbound OpenAPI message '${eff.effectId}' violated contract schema '${eff.outputModel}': ${msgViolations
+              .map((v) => v.errorKey)
+              .join(", ")}`
+          );
+        }
+      }
+
       await this.caps.effects.emit(eff.portId, payload, {
         moduleId: this.skeleton.moduleId,
         modelId,

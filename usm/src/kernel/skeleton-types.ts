@@ -206,6 +206,26 @@ export interface CompiledEventTriggerPlan {
   readonly targetIdPath?: string;
 }
 
+export interface CompiledKafkaOutboundPlan {
+  readonly eventId: string;
+  readonly portId: string;
+  readonly topic: string;
+  readonly messageModelId?: string;
+  readonly keyPath: string;
+  readonly staticHeaders: Readonly<Record<string, string>>;
+  readonly includeDiff: boolean;
+}
+
+export interface CompiledKafkaInboundPlan {
+  readonly subscriptionId: string;
+  readonly topic: string;
+  readonly consumerGroup?: string;
+  readonly bindingId: string;
+  readonly messageModelId?: string;
+  readonly targetIdPath?: string;
+  readonly deadLetterTopic: string;
+}
+
 export interface CompiledReadPolicyPlan {
   readonly modelId: string;
   readonly fieldName: string;
@@ -358,6 +378,8 @@ export interface ApplicationSkeleton {
   readonly adapterPlans: {
     readonly httpRoutes?: readonly CompiledHttpRoutePlan[];
     readonly eventTriggers?: readonly CompiledEventTriggerPlan[];
+    readonly kafkaProducers?: Readonly<Record<string, CompiledKafkaOutboundPlan>>;
+    readonly kafkaConsumers?: readonly CompiledKafkaInboundPlan[];
     readonly persistence?: Readonly<Record<string, StorageTablePlan>>;
     readonly openapiCalls?: Readonly<Record<string, HttpCallPlan>>;
     readonly urlRoutes?: readonly CompiledUrlRoutePlan[];

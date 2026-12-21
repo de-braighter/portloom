@@ -15,9 +15,11 @@ export interface ParsedOpenApiOperation {
   readonly pathTemplate: string;
   readonly pathParams: Readonly<Record<string, CompiledFieldDescriptor>>;
   readonly queryParams: Readonly<Record<string, CompiledFieldDescriptor>>;
+  readonly headerParams?: Readonly<Record<string, CompiledFieldDescriptor>>;
   readonly requestSchema?: Readonly<Record<string, CompiledFieldDescriptor>>;
   readonly responseSchema?: Readonly<Record<string, CompiledFieldDescriptor>>;
   readonly successStatus: number;
+  readonly isWebhook?: boolean;
 }
 
 export interface ParsedOpenApiContract {
@@ -50,70 +52,86 @@ export function parseOpenApiContract(
 
   const operations: Record<string, ParsedOpenApiOperation> = {};
   const paths = (rawDoc["paths"] as JsonObj | undefined) ?? {};
+  const webhooks = (rawDoc["webhooks"] as JsonObj | undefined) ?? {};
 
-  for (const [pathTemplate, pathItemRaw] of Object.entries(paths)) {
-    const pathItem = pathItemRaw as JsonObj;
-    const sharedParams = (pathItem["parameters"] as readonly JsonObj[] | undefined) ?? [];
+  const collectOperationsFromMap = (mapObj: JsonObj, isWebhook: boolean): void => {
+    for (const [keyName, itemRaw] of Object.entries(mapObj)) {
+      const pathTemplate = isWebhook ? `webhook:${keyName}` : keyName;
+      const pathItem = itemRaw as JsonObj;
+      const sharedParams = (pathItem["parameters"] as readonly JsonObj[] | undefined) ?? [];
 
-    for (const methodLower of HTTP_METHODS) {
-      const opRaw = pathItem[methodLower] as JsonObj | undefined;
-      if (!opRaw) continue;
-      const operationId = typeof opRaw["operationId"] === "string" ? opRaw["operationId"] : undefined;
-      if (!operationId) continue;
+      for (const methodLower of HTTP_METHODS) {
+        const opRaw = pathItem[methodLower] as JsonObj | undefined;
+        if (!opRaw) continue;
+        const operationId =
+          typeof opRaw["operationId"] === "string"
+            ? opRaw["operationId"]
+            : isWebhook
+              ? keyName
+              : undefined;
+        if (!operationId) continue;
 
-      const allParams = [...sharedParams, ...((opRaw["parameters"] as readonly JsonObj[] | undefined) ?? [])];
-      const pathParams: Record<string, CompiledFieldDescriptor> = {};
-      const queryParams: Record<string, CompiledFieldDescriptor> = {};
+        const allParams = [...sharedParams, ...((opRaw["parameters"] as readonly JsonObj[] | undefined) ?? [])];
+        const pathParams: Record<string, CompiledFieldDescriptor> = {};
+        const queryParams: Record<string, CompiledFieldDescriptor> = {};
+        const headerParams: Record<string, CompiledFieldDescriptor> = {};
 
-      for (const param of allParams) {
-        const pName = String(param["name"] ?? "");
-        const pIn = String(param["in"] ?? "query");
-        const pRequired = Boolean(param["required"]);
-        const pSchemaRaw = (param["schema"] as JsonObj | undefined) ?? { type: "string" };
-        const desc = buildFieldFromSchemaNode(rawDoc, pName, pSchemaRaw, pRequired);
-        if (pIn === "path") pathParams[pName] = desc;
-        else if (pIn === "query") queryParams[pName] = desc;
-      }
-
-      let requestSchema: Readonly<Record<string, CompiledFieldDescriptor>> | undefined;
-      const reqBody = opRaw["requestBody"] as JsonObj | undefined;
-      const reqJsonSchema = ((reqBody?.["content"] as JsonObj | undefined)?.["application/json"] as JsonObj | undefined)?.[
-        "schema"
-      ] as JsonObj | undefined;
-      if (reqJsonSchema) {
-        requestSchema = resolveOpenApiSchemaNode(rawDoc, reqJsonSchema).properties;
-      }
-
-      let responseSchema: Readonly<Record<string, CompiledFieldDescriptor>> | undefined;
-      let successStatus = methodLower === "post" ? 201 : 200;
-      const responses = (opRaw["responses"] as JsonObj | undefined) ?? {};
-      for (const code of ["200", "201", "202", "204"]) {
-        if (Object.hasOwn(responses, code)) {
-          successStatus = Number(code);
-          const respObj = responses[code] as JsonObj;
-          const respJsonSchema = ((respObj["content"] as JsonObj | undefined)?.["application/json"] as JsonObj | undefined)?.[
-            "schema"
-          ] as JsonObj | undefined;
-          if (respJsonSchema) {
-            responseSchema = resolveOpenApiSchemaNode(rawDoc, respJsonSchema).properties;
-          }
-          break;
+        for (const param of allParams) {
+          const pName = String(param["name"] ?? "");
+          const pIn = String(param["in"] ?? "query");
+          const pRequired = Boolean(param["required"]);
+          const pSchemaRaw = (param["schema"] as JsonObj | undefined) ?? { type: "string" };
+          const desc = buildFieldFromSchemaNode(rawDoc, pName, pSchemaRaw, pRequired);
+          if (pIn === "path") pathParams[pName] = desc;
+          else if (pIn === "query") queryParams[pName] = desc;
+          else if (pIn === "header") headerParams[pName] = desc;
         }
-      }
 
-      operations[operationId] = {
-        contractAlias: alias,
-        operationId,
-        method: methodLower.toUpperCase() as ParsedOpenApiOperation["method"],
-        pathTemplate,
-        pathParams,
-        queryParams,
-        requestSchema,
-        responseSchema,
-        successStatus
-      };
+        let requestSchema: Readonly<Record<string, CompiledFieldDescriptor>> | undefined;
+        const reqBody = opRaw["requestBody"] as JsonObj | undefined;
+        const reqJsonSchema = ((reqBody?.["content"] as JsonObj | undefined)?.["application/json"] as JsonObj | undefined)?.[
+          "schema"
+        ] as JsonObj | undefined;
+        if (reqJsonSchema) {
+          requestSchema = resolveOpenApiSchemaNode(rawDoc, reqJsonSchema).properties;
+        }
+
+        let responseSchema: Readonly<Record<string, CompiledFieldDescriptor>> | undefined;
+        let successStatus = methodLower === "post" ? 201 : 200;
+        const responses = (opRaw["responses"] as JsonObj | undefined) ?? {};
+        for (const code of ["200", "201", "202", "204"]) {
+          if (Object.hasOwn(responses, code)) {
+            successStatus = Number(code);
+            const respObj = responses[code] as JsonObj;
+            const respJsonSchema = ((respObj["content"] as JsonObj | undefined)?.["application/json"] as JsonObj | undefined)?.[
+              "schema"
+            ] as JsonObj | undefined;
+            if (respJsonSchema) {
+              responseSchema = resolveOpenApiSchemaNode(rawDoc, respJsonSchema).properties;
+            }
+            break;
+          }
+        }
+
+        operations[operationId] = {
+          contractAlias: alias,
+          operationId,
+          method: methodLower.toUpperCase() as ParsedOpenApiOperation["method"],
+          pathTemplate,
+          pathParams,
+          queryParams,
+          headerParams,
+          requestSchema,
+          responseSchema,
+          successStatus,
+          ...(isWebhook ? { isWebhook: true } : {})
+        };
+      }
     }
-  }
+  };
+
+  collectOperationsFromMap(paths, false);
+  collectOperationsFromMap(webhooks, true);
 
   return {
     alias,
@@ -430,6 +448,43 @@ export function resolveContractOperation(
     );
   }
   return { contract, operation };
+}
+
+export function resolveOpenApiMessageSchemaFields(
+  contracts: Readonly<Record<string, ParsedOpenApiContract>>,
+  specObj: JsonObj,
+  location: string
+): Readonly<Record<string, CompiledFieldDescriptor>> | undefined {
+  const schemaRef =
+    typeof specObj["$fromSchema"] === "string"
+      ? specObj["$fromSchema"]
+      : typeof specObj["schema"] === "string"
+        ? specObj["schema"]
+        : undefined;
+  if (schemaRef) {
+    return resolveSchemaRefFields(schemaRef, contracts, `${location}.$fromSchema`);
+  }
+
+  const opRef =
+    typeof specObj["$fromOperation"] === "string"
+      ? specObj["$fromOperation"]
+      : typeof specObj["operation"] === "string"
+        ? specObj["operation"]
+        : undefined;
+  if (opRef) {
+    const { operation } = resolveContractOperation(contracts, opRef, `${location}.$fromOperation`);
+    const fields = operation.requestSchema ?? operation.responseSchema;
+    if (!fields) {
+      throw new SkeletonCompileError(
+        "UNKNOWN_CONTRACT_OR_OPERATION",
+        `OpenAPI message operation '${opRef}' has neither a JSON requestBody nor a JSON response schema`,
+        location
+      );
+    }
+    return fields;
+  }
+
+  return undefined;
 }
 
 export function compilePortDeltaPlan(

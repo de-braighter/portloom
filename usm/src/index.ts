@@ -10,6 +10,7 @@ export * from "./adapters/backend/postgres-jsonb-store.js";
 export * from "./adapters/backend/observability.js";
 export * from "./adapters/backend/oidc-jwks-security.js";
 export * from "./adapters/backend/external-openapi-adapter.js";
+export * from "./adapters/backend/openapi-kafka-adapter.js";
 export * from "./adapters/backend/sse-live-push.js";
 export * from "./adapters/backend/openapi-http-server.js";
 export * from "./adapters/frontend/reactive-snapshot-store.js";

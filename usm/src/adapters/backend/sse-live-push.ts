@@ -9,7 +9,7 @@ export interface UsmLiveMutationEvent {
   readonly aggregateId: string;
   readonly version: number;
   readonly state?: string;
-  readonly source: "http" | "timer" | "saga" | "replay";
+  readonly source: "http" | "timer" | "saga" | "replay" | "kafka";
   readonly timestamp: string;
 }
 

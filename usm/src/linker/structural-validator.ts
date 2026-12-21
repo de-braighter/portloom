@@ -169,7 +169,7 @@ const BACKEND_RULES_KEYS = new Set([
 ]);
 const INVARIANT_DEF_KEYS = new Set(["assert", "errorKey", "field", "description"]);
 const READ_POLICY_DEF_KEYS = new Set(["visibleWhen", "mask"]);
-const BACKEND_INBOUND_KEYS = new Set(["openapiBindings", "eventBindings"]);
+const BACKEND_INBOUND_KEYS = new Set(["openapiBindings", "eventBindings", "messageBindings"]);
 const OPENAPI_BINDING_KEYS = new Set([
   "aggregate",
   "kind",
@@ -179,6 +179,13 @@ const OPENAPI_BINDING_KEYS = new Set([
   "customService"
 ]);
 const EVENT_BINDING_KEYS = new Set([
+  "topic",
+  "consumerGroup",
+  "deadLetterTopic",
+  "$fromSchema",
+  "schema",
+  "$fromOperation",
+  "operation",
   "aggregate",
   "kind",
   "transitionIntent",
@@ -201,7 +208,17 @@ const PERSISTENCE_PLAN_KEYS = new Set([
   "customAdapter"
 ]);
 const CHILD_TABLE_KEYS = new Set(["table", "foreignKey", "delta"]);
-const OUTBOX_EVENT_KEYS = new Set(["topic", "includeDiff", "delta"]);
+const OUTBOX_EVENT_KEYS = new Set([
+  "topic",
+  "$fromSchema",
+  "schema",
+  "$fromOperation",
+  "operation",
+  "keyFrom",
+  "headers",
+  "includeDiff",
+  "delta"
+]);
 const EXTERNAL_PORT_KEYS = new Set(["operation", "requestDelta", "responseDelta"]);
 
 const FRONTEND_ROOT_KEYS = new Set([
@@ -412,6 +429,11 @@ export function validateBackendModuleStructure(raw: JsonObj): void {
       const eObj = eVal as JsonObj;
       assertAllowedKeys(eObj, EVENT_BINDING_KEYS, `inbound.eventBindings.${eName}`);
       if (eObj["requestDelta"]) assertAllowedKeys(eObj["requestDelta"], PORT_DELTA_KEYS, `inbound.eventBindings.${eName}.requestDelta`);
+    }
+    for (const [mName, mVal] of Object.entries((inbound["messageBindings"] as JsonObj | undefined) ?? {})) {
+      const mObj = mVal as JsonObj;
+      assertAllowedKeys(mObj, EVENT_BINDING_KEYS, `inbound.messageBindings.${mName}`);
+      if (mObj["requestDelta"]) assertAllowedKeys(mObj["requestDelta"], PORT_DELTA_KEYS, `inbound.messageBindings.${mName}.requestDelta`);
     }
   }
 

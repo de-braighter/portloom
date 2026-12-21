@@ -10,6 +10,8 @@ import type {
   CompiledFieldDescriptor,
   CompiledHttpRoutePlan,
   CompiledInvariant,
+  CompiledKafkaInboundPlan,
+  CompiledKafkaOutboundPlan,
   CompiledMachinePlan,
   CompiledModelPlan,
   CompiledReadPolicyPlan,
@@ -38,6 +40,7 @@ import {
   compilePortDeltaPlan,
   foldModelFields,
   resolveContractOperation,
+  resolveOpenApiMessageSchemaFields,
   resolveSchemaRefFields,
   toHttpCallPlan,
   type ParsedOpenApiContract
@@ -68,6 +71,8 @@ export function compileBackendModule(
   const readPolicies: Record<string, CompiledReadPolicyPlan> = {};
   const httpRoutes: CompiledHttpRoutePlan[] = [];
   const eventTriggers: CompiledEventTriggerPlan[] = [];
+  const kafkaProducers: Record<string, CompiledKafkaOutboundPlan> = {};
+  const kafkaConsumers: CompiledKafkaInboundPlan[] = [];
   const openapiCalls: Record<string, HttpCallPlan> = {};
   const persistencePlans: Record<string, StorageTablePlan> = {};
 
@@ -84,10 +89,56 @@ export function compileBackendModule(
   const rawInboundSection = (raw["inbound"] as JsonObj | undefined) ?? {};
   const rawInbound = (rawInboundSection["openapiBindings"] as JsonObj | undefined) ?? {};
   const rawEventBindings = (rawInboundSection["eventBindings"] as JsonObj | undefined) ?? {};
+  const rawMessageBindings = (rawInboundSection["messageBindings"] as JsonObj | undefined) ?? {};
   const rawOutbound = (raw["outbound"] as JsonObj | undefined) ?? {};
   const rawPersistence = (rawOutbound["persistence"] as JsonObj | undefined) ?? {};
   const rawOutbox = (rawOutbound["outboxEvents"] as JsonObj | undefined) ?? {};
   const rawExtPorts = (rawOutbound["externalPorts"] as JsonObj | undefined) ?? {};
+
+  // Pre-resolve outbound OpenAPI Message contracts on outboxEvents (Kafka Out)
+  const outboxMessageModels = new Map<string, CompiledModelPlan>();
+  for (const [evId, evRawVal] of Object.entries(rawOutbox)) {
+    const evSpec = evRawVal as JsonObj;
+    const loc = `outbound.outboxEvents.${evId}`;
+    const msgFields = resolveOpenApiMessageSchemaFields(contracts, evSpec, loc);
+    let messageModelId: string | undefined;
+    if (msgFields) {
+      messageModelId = `msg.out::${evId}`;
+      const msgModel: CompiledModelPlan = {
+        id: messageModelId,
+        ephemeral: true,
+        fields: msgFields,
+        derivations: {},
+        derivationOrder: []
+      };
+      models[messageModelId] = msgModel;
+      outboxMessageModels.set(evId, msgModel);
+    }
+
+    const includeDiff =
+      typeof evSpec["includeDiff"] === "boolean"
+        ? evSpec["includeDiff"]
+        : msgFields
+          ? false
+          : true;
+
+    if (typeof evSpec["topic"] === "string" && evSpec["topic"].trim().length > 0) {
+      const rawHdrs = (evSpec["headers"] as JsonObj | undefined) ?? {};
+      const staticHeaders: Record<string, string> = {};
+      for (const [hk, hv] of Object.entries(rawHdrs)) {
+        staticHeaders[hk] = String(hv);
+      }
+      kafkaProducers[evId] = {
+        eventId: evId,
+        portId: `outbox.${evId}`,
+        topic: evSpec["topic"].trim(),
+        ...(messageModelId ? { messageModelId } : {}),
+        keyPath: typeof evSpec["keyFrom"] === "string" ? evSpec["keyFrom"] : "id",
+        staticHeaders,
+        includeDiff
+      };
+    }
+  }
 
   // Pre-resolve externalPorts declarations
   const extPortDefs = new Map<
@@ -369,17 +420,65 @@ export function compileBackendModule(
         }
         const portId = `outbox.${emitEventName}`;
         requiredEffectPorts.add(portId);
+
+        const msgModel = outboxMessageModels.get(emitEventName);
+        const includeDiff =
+          typeof obxSpec["includeDiff"] === "boolean"
+            ? obxSpec["includeDiff"]
+            : msgModel
+              ? false
+              : true;
+
+        const targetFieldNames = msgModel ? Object.keys(msgModel.fields) : Object.keys(aggFields);
+        const delta = compilePortDeltaPlan(
+          targetFieldNames,
+          obxSpec["delta"] as JsonObj | undefined,
+          requiredExtensions
+        );
+
+        // Compile-time OpenAPI Message Producer Contract Proof!
+        if (msgModel && !includeDiff && !delta.customMapper) {
+          const reverseRenamedTargets = new Set<string>();
+          for (const [srcPath, dstPath] of Object.entries(delta.renames)) {
+            const srcRoot = srcPath.split(".")[0]!;
+            const dstRoot = dstPath.split(".")[0]!;
+            if (!Object.hasOwn(aggFields, srcRoot)) {
+              throw new SkeletonCompileError(
+                "UNKNOWN_VAR_PATH",
+                `outboxEvents.${emitEventName}.delta.rename source '${srcPath}' does not exist on aggregate '${aggName}'`,
+                loc
+              );
+            }
+            reverseRenamedTargets.add(dstRoot);
+          }
+
+          const whitelistSet = new Set(delta.targetWhitelist);
+          for (const [reqName, reqField] of Object.entries(msgModel.fields)) {
+            if (!reqField.required || reqField.readOnly) continue;
+            const provided =
+              whitelistSet.has(reqName) &&
+              (Object.hasOwn(aggFields, reqName) ||
+                reverseRenamedTargets.has(reqName) ||
+                Object.hasOwn(delta.defaults, reqName) ||
+                Object.hasOwn(delta.constants, reqName));
+            if (!provided) {
+              throw new SkeletonCompileError(
+                "PORT_CONTRACT_MISMATCH",
+                `Outbound OpenAPI message '${emitEventName}' requires field '${reqName}', which is not supplied by aggregate '${aggName}' or delta (rename/defaults/constants)`,
+                loc
+              );
+            }
+          }
+        }
+
         return [
           {
             effectId: emitEventName,
             portId,
             kind: "outbox",
-            includeDiff: obxSpec["includeDiff"] !== false,
-            delta: compilePortDeltaPlan(
-              Object.keys(aggFields),
-              obxSpec["delta"] as JsonObj | undefined,
-              requiredExtensions
-            )
+            includeDiff,
+            ...(msgModel ? { outputModel: msgModel.id } : {}),
+            delta
           }
         ];
       };
@@ -1047,32 +1146,123 @@ export function compileBackendModule(
   }
 
   // Pass 5c: Compile Asynchronous Inbound Event Bindings (Saga / Choreography triggers)
-  for (const [eventName, evRawVal] of Object.entries(rawEventBindings)) {
-    const evRaw = evRawVal as JsonObj;
+  const combinedInboundMessages: Array<{
+    readonly subName: string;
+    readonly evRaw: JsonObj;
+    readonly sectionLoc: string;
+    readonly isKafkaMessageSection: boolean;
+  }> = [
+    ...Object.entries(rawEventBindings).map(([subName, val]) => ({
+      subName,
+      evRaw: val as JsonObj,
+      sectionLoc: `inbound.eventBindings.${subName}`,
+      isKafkaMessageSection: false
+    })),
+    ...Object.entries(rawMessageBindings).map(([subName, val]) => ({
+      subName,
+      evRaw: val as JsonObj,
+      sectionLoc: `inbound.messageBindings.${subName}`,
+      isKafkaMessageSection: true
+    }))
+  ];
+
+  for (const { subName: eventName, evRaw, sectionLoc, isKafkaMessageSection } of combinedInboundMessages) {
     const aggName = String(evRaw["aggregate"] ?? "");
     const aggModel = models[aggName];
     const machine = machines[aggName];
     if (!aggModel || !machine) {
       throw new SkeletonCompileError(
         "PORT_CONTRACT_MISMATCH",
-        `inbound.eventBindings.${eventName} references unknown aggregate '${aggName}'`,
-        `inbound.eventBindings.${eventName}`
+        `${sectionLoc} references unknown aggregate '${aggName}'`,
+        sectionLoc
       );
     }
-    const kind = evRaw["kind"] as "create" | "transition";
+    const kind = evRaw["kind"] as "create" | "transition" | "delete";
     const transitionIntent =
       typeof evRaw["transitionIntent"] === "string" ? evRaw["transitionIntent"] : undefined;
-    const bindingId = `event::${eventName}`;
+    const bindingId = isKafkaMessageSection ? `message::${eventName}` : `event::${eventName}`;
+
+    // Resolve optional OpenAPI Message schema for inbound Kafka/Event contract verification
+    const inMsgFields = resolveOpenApiMessageSchemaFields(contracts, evRaw, sectionLoc);
+    let inMessageModelId: string | undefined;
+    if (inMsgFields) {
+      inMessageModelId = `msg.in::${eventName}`;
+      models[inMessageModelId] = {
+        id: inMessageModelId,
+        ephemeral: true,
+        fields: inMsgFields,
+        derivations: {},
+        derivationOrder: []
+      };
+    }
+
+    const targetIdPath =
+      typeof evRaw["targetIdFrom"] === "string" ? evRaw["targetIdFrom"] : undefined;
+
+    if (inMsgFields && targetIdPath && targetIdPath !== "$key") {
+      const idRoot = targetIdPath.split(".")[0]!;
+      if (!Object.hasOwn(inMsgFields, idRoot)) {
+        throw new SkeletonCompileError(
+          "UNKNOWN_VAR_PATH",
+          `${sectionLoc}.targetIdFrom '${targetIdPath}' does not exist in the declared OpenAPI message schema`,
+          `${sectionLoc}.targetIdFrom`
+        );
+      }
+    }
 
     const targetTransition =
       kind === "create"
         ? machine.createTransition
-        : Object.values(machine.states)
-            .map((s) => (transitionIntent ? s.transitions[transitionIntent] : undefined))
-            .find(Boolean);
-    const cmdFields = targetTransition?.commandModelId
-      ? Object.keys(models[targetTransition.commandModelId]?.fields ?? {})
-      : Object.keys(aggModel.fields);
+        : kind === "transition"
+          ? Object.values(machine.states)
+              .map((s) => (transitionIntent ? s.transitions[transitionIntent] : undefined))
+              .find(Boolean)
+          : undefined;
+    const cmdModel = targetTransition?.commandModelId
+      ? models[targetTransition.commandModelId]
+      : undefined;
+    const cmdFields = cmdModel ? Object.keys(cmdModel.fields) : Object.keys(aggModel.fields);
+
+    const reqDelta = compilePortDeltaPlan(
+      cmdFields,
+      evRaw["requestDelta"] as JsonObj | undefined,
+      requiredExtensions
+    );
+
+    // Compile-time OpenAPI Message Consumer -> Domain Command Contract Proof!
+    if (inMsgFields && cmdModel && !reqDelta.customMapper) {
+      const renamedTargets = new Set<string>();
+      for (const [srcPath, dstPath] of Object.entries(reqDelta.renames)) {
+        const srcRoot = srcPath.split(".")[0]!;
+        const dstRoot = dstPath.split(".")[0]!;
+        if (!Object.hasOwn(inMsgFields, srcRoot)) {
+          throw new SkeletonCompileError(
+            "UNKNOWN_VAR_PATH",
+            `${sectionLoc}.requestDelta.rename source '${srcPath}' does not exist on OpenAPI message schema`,
+            `${sectionLoc}.requestDelta`
+          );
+        }
+        renamedTargets.add(dstRoot);
+      }
+
+      const whitelistSet = new Set(reqDelta.targetWhitelist);
+      for (const [cmdFieldName, cmdField] of Object.entries(cmdModel.fields)) {
+        if (!cmdField.required || cmdField.readOnly) continue;
+        const supplied =
+          whitelistSet.has(cmdFieldName) &&
+          (Object.hasOwn(inMsgFields, cmdFieldName) ||
+            renamedTargets.has(cmdFieldName) ||
+            Object.hasOwn(reqDelta.defaults, cmdFieldName) ||
+            Object.hasOwn(reqDelta.constants, cmdFieldName));
+        if (!supplied) {
+          throw new SkeletonCompileError(
+            "PORT_CONTRACT_MISMATCH",
+            `Inbound OpenAPI message '${eventName}' does not supply required command field '${cmdFieldName}' on '${cmdModel.id}'`,
+            sectionLoc
+          );
+        }
+      }
+    }
 
     bindings[bindingId] = {
       bindingId,
@@ -1081,19 +1271,39 @@ export function compileBackendModule(
       kind,
       transitionIntent,
       systemBypassAccess: true,
-      requestDelta: compilePortDeltaPlan(
-        cmdFields,
-        evRaw["requestDelta"] as JsonObj | undefined,
-        requiredExtensions
-      ),
+      requestDelta: reqDelta,
       responseDelta: compilePortDeltaPlan(Object.keys(aggModel.fields), undefined, requiredExtensions)
     };
 
     eventTriggers.push({
       eventName,
       bindingId,
-      targetIdPath: typeof evRaw["targetIdFrom"] === "string" ? evRaw["targetIdFrom"] : undefined
+      targetIdPath
     });
+
+    const explicitTopic =
+      typeof evRaw["topic"] === "string" && evRaw["topic"].trim().length > 0
+        ? evRaw["topic"].trim()
+        : isKafkaMessageSection
+          ? eventName
+          : undefined;
+
+    if (explicitTopic) {
+      kafkaConsumers.push({
+        subscriptionId: eventName,
+        topic: explicitTopic,
+        ...(typeof evRaw["consumerGroup"] === "string"
+          ? { consumerGroup: evRaw["consumerGroup"] }
+          : {}),
+        bindingId,
+        ...(inMessageModelId ? { messageModelId: inMessageModelId } : {}),
+        ...(targetIdPath ? { targetIdPath } : {}),
+        deadLetterTopic:
+          typeof evRaw["deadLetterTopic"] === "string"
+            ? evRaw["deadLetterTopic"]
+            : `${explicitTopic}.DLT`
+      });
+    }
   }
 
   // External outbound ports were pre-compiled above
@@ -1116,6 +1326,8 @@ export function compileBackendModule(
     adapterPlans: {
       httpRoutes,
       eventTriggers,
+      ...(Object.keys(kafkaProducers).length > 0 ? { kafkaProducers } : {}),
+      ...(kafkaConsumers.length > 0 ? { kafkaConsumers } : {}),
       persistence: persistencePlans,
       openapiCalls
     }

@@ -31,7 +31,7 @@ export interface StoredTimerRecord {
 
 export interface DeadLetterRecord {
   readonly id: string;
-  readonly sourceKind: "timer" | "outbox";
+  readonly sourceKind: "timer" | "outbox" | "kafka";
   readonly sourceId: string;
   readonly moduleId: string;
   readonly bindingId: string;
@@ -384,7 +384,7 @@ export class UsmEventAndTimerOrchestrator {
     const rows = this.db.prepare(sql).all() as Record<string, unknown>[];
     return rows.map((r) => ({
       id: String(r["id"]),
-      sourceKind: String(r["source_kind"]) as "timer" | "outbox",
+      sourceKind: String(r["source_kind"]) as "timer" | "outbox" | "kafka",
       sourceId: String(r["source_id"]),
       moduleId: String(r["module_id"]),
       bindingId: String(r["binding_id"]),
@@ -423,7 +423,7 @@ export class UsmEventAndTimerOrchestrator {
         ? String(row["target_id"])
         : undefined;
     const payload = JSON.parse(String(row["payload_json"])) as JsonObj;
-    const sourceKind = String(row["source_kind"]) as "timer" | "outbox";
+    const sourceKind = String(row["source_kind"]) as "timer" | "outbox" | "kafka";
     const sourceId = String(row["source_id"]);
 
     const participant = this.participants.get(moduleId);
@@ -465,6 +465,15 @@ export class UsmEventAndTimerOrchestrator {
             WHERE "id" = ?`
         )
         .run(replayedAt, sourceId);
+    } else if (sourceKind === "kafka") {
+      const dedupKey = `kafka::${sourceId}::${moduleId}::${bindingId}`;
+      this.db
+        .prepare(
+          `INSERT OR IGNORE INTO "usm_processed_events" (
+            "dedup_key", "outbox_id", "target_module", "binding_id", "processed_at"
+          ) VALUES (?, ?, ?, ?, ?)`
+        )
+        .run(dedupKey, sourceId, moduleId, bindingId, replayedAt);
     } else {
       const dedupKey = `${sourceId}::${moduleId}::${bindingId}`;
       this.db
