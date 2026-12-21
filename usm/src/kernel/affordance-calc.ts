@@ -18,6 +18,7 @@ export function computeAllowedActions(
 
   const scope: JsonObj = {
     entity: entityData,
+    state: currentState,
     principal: context.principal,
     now: context.now
   };

@@ -1,6 +1,8 @@
 import type {
   ApplicationSkeleton,
+  CompiledAlwaysTransitionPlan,
   CompiledBindingPlan,
+  CompiledDecisionBranchPlan,
   CompiledEffectPlan,
   CompiledFieldDescriptor,
   CompiledFieldPolicyPlan,
@@ -9,6 +11,7 @@ import type {
   CompiledStateNodePlan,
   CompiledSurfaceNode,
   CompiledSurfaceTree,
+  CompiledTransitionDecidePlan,
   CompiledTransitionPlan,
   CompiledUrlRoutePlan,
   HttpCallPlan,
@@ -19,7 +22,9 @@ import { SkeletonCompileError } from "./errors.js";
 import {
   compileModuleDecisionTables,
   inlineAndTypecheckRule,
+  resolveAndBindDecisionTableRef,
   sortDerivationsTopologically,
+  verifyStateLiteralsInAst,
   type ScopeModelsMap
 } from "./rule-inliner.js";
 import type { ValidatedRuleLibrary } from "./rule-library.js";
@@ -282,6 +287,112 @@ export function compileFrontendModule(
     return rootCanonical;
   };
 
+  const compileUiDecideBlock = (
+    rawDecide: JsonObj,
+    currentChain: readonly string[],
+    loc: string
+  ): { readonly decidePlan: CompiledTransitionDecidePlan; readonly fallbackTargetState: string } => {
+    let decisionTableId: string | undefined;
+    let referencedTable = undefined;
+    let expressionAst: JsonLogicAst | undefined;
+
+    if (typeof rawDecide["table"] === "string") {
+      const tName = rawDecide["table"];
+      const existing = compiledDecisionTables[tName];
+      if (!existing) {
+        throw new SkeletonCompileError(
+          "UNKNOWN_RULE_REFERENCE",
+          `Unknown UI decisionTable '${tName}' in decide.table`,
+          `${loc}.table`
+        );
+      }
+      decisionTableId = tName;
+      referencedTable = existing;
+    } else if (typeof rawDecide["$useDecision"] === "string") {
+      const syntheticId = `${loc}::$useDecision`;
+      const bound = resolveAndBindDecisionTableRef(
+        rawDecide["$useDecision"],
+        (rawDecide["with"] as JsonObj | undefined) ?? {},
+        libraries,
+        compiledDecisionTables,
+        scopeModels,
+        requiredExtensions,
+        loc
+      );
+      compiledDecisionTables[syntheticId] = { ...bound, id: rawDecide["$useDecision"] };
+      decisionTableId = syntheticId;
+      referencedTable = compiledDecisionTables[syntheticId];
+    } else if (rawDecide["expr"] !== undefined) {
+      expressionAst = inlineAndTypecheckRule(
+        rawDecide["expr"],
+        libraries,
+        scopeModels,
+        requiredExtensions,
+        `${loc}.expr`,
+        compiledDecisionTables
+      ).ast;
+    } else {
+      throw new SkeletonCompileError(
+        "INVALID_DECISION_CELL",
+        `UI decide block must specify 'table', '$useDecision', or 'expr'`,
+        loc
+      );
+    }
+
+    const rawBranches = (rawDecide["branches"] as JsonObj | undefined) ?? {};
+    const entries = Object.entries(rawBranches);
+    if (entries.length === 0) {
+      throw new SkeletonCompileError(
+        "DECISION_BRANCH_MISMATCH",
+        `UI decide block at '${loc}' must declare at least one branch`,
+        `${loc}.branches`
+      );
+    }
+
+    const branches: Record<string, CompiledDecisionBranchPlan> = {};
+    let firstBranchTarget = currentChain.join(".");
+
+    for (const [outcomeKey, brVal] of entries) {
+      const brRaw = brVal as JsonObj;
+      const resolvedTarget = resolveStateTarget(
+        String(brRaw["target"] ?? ""),
+        currentChain,
+        `${loc}.branches.${outcomeKey}`
+      );
+      if (Object.keys(branches).length === 0) {
+        firstBranchTarget = resolvedTarget;
+      }
+      branches[outcomeKey] = {
+        outcomeKey,
+        targetState: resolvedTarget,
+        computed: {},
+        computedOrder: [],
+        effects: []
+      };
+    }
+
+    if (referencedTable?.staticLiteralOutcomes) {
+      for (const possible of referencedTable.staticLiteralOutcomes) {
+        if (!Object.hasOwn(branches, possible)) {
+          throw new SkeletonCompileError(
+            "DECISION_BRANCH_MISMATCH",
+            `UI DecisionTable '${referencedTable.id}' can return '${possible}', which has no matching branch in '${loc}.branches'`,
+            `${loc}.branches`
+          );
+        }
+      }
+    }
+
+    return {
+      decidePlan: {
+        decisionTableId,
+        expressionAst,
+        branches
+      },
+      fallbackTargetState: firstBranchTarget
+    };
+  };
+
   const compileUiInvokeEffect = (
     effRaw: JsonObj,
     currentChain: readonly string[],
@@ -348,6 +459,10 @@ export function compileFrontendModule(
     }
 
     const onSuccess = effRaw["onSuccess"] as JsonObj | undefined;
+    const onSuccessDecide =
+      onSuccess?.["decide"] && typeof onSuccess["decide"] === "object"
+        ? compileUiDecideBlock(onSuccess["decide"] as JsonObj, currentChain, `${loc}.onSuccess.decide`)
+        : undefined;
     const onSuccessTargetState =
       typeof onSuccess?.["target"] === "string"
         ? resolveStateTarget(onSuccess["target"], currentChain, `${loc}.onSuccess.target`)
@@ -373,6 +488,7 @@ export function compileFrontendModule(
       paramBindings,
       delta,
       onSuccessTargetState,
+      onSuccessDecide: onSuccessDecide?.decidePlan,
       onSuccessNotify
     };
   };
@@ -382,6 +498,9 @@ export function compileFrontendModule(
 
   for (const [stateId, meta] of allStateMeta.entries()) {
     const entryEffects: CompiledEffectPlan[] = [];
+    const exitResetModels: { readonly modelId: string; readonly ownerState: string }[] = [];
+    const alwaysTransitions: CompiledAlwaysTransitionPlan[] = [];
+
     for (const anc of meta.chainNodes) {
       const entries = (anc.raw["entry"] as readonly JsonObj[] | undefined) ?? [];
       const ownerState = anc.chain.join(".");
@@ -389,6 +508,63 @@ export function compileFrontendModule(
         entryEffects.push({
           ...compileUiInvokeEffect(entries[i]!, anc.chain, `stateMachine.${stateId}.entry[${i}]`),
           ownerState
+        });
+      }
+
+      const rawExit = anc.raw["exit"] as JsonObj | undefined;
+      const exitResets = (rawExit?.["resetModels"] as readonly string[] | undefined) ?? [];
+      for (const mName of exitResets) {
+        if (!models[mName]) {
+          throw new SkeletonCompileError(
+            "UNKNOWN_VAR_PATH",
+            `exit.resetModels in '${ownerState}' references unknown UIModel '${mName}'`,
+            `stateMachine.${ownerState}.exit.resetModels`
+          );
+        }
+        exitResetModels.push({ modelId: mName, ownerState });
+      }
+
+      const rawAlways = (anc.raw["always"] as readonly JsonObj[] | undefined) ?? [];
+      for (let i = 0; i < rawAlways.length; i++) {
+        const alwRaw = rawAlways[i]!;
+        const alwLoc = `stateMachine.${ownerState}.always[${i}]`;
+        const alwTarget = resolveStateTarget(String(alwRaw["target"] ?? ""), anc.chain, alwLoc);
+        if (alwTarget === stateId) {
+          throw new SkeletonCompileError(
+            "INVALID_DECISION_CELL",
+            `UI always transition in '${stateId}' cannot self-loop to '${stateId}'`,
+            alwLoc
+          );
+        }
+        let alwGuardAst: JsonLogicAst;
+        if (typeof alwRaw["guard"] === "string") {
+          const gName = alwRaw["guard"];
+          if (!Object.hasOwn(compiledGuards, gName)) {
+            throw new SkeletonCompileError("UNKNOWN_RULE_REFERENCE", `Unknown UI guard '${gName}'`, alwLoc);
+          }
+          alwGuardAst = compiledGuards[gName]!;
+        } else if (alwRaw["when"] !== undefined) {
+          alwGuardAst = inlineAndTypecheckRule(
+            alwRaw["when"],
+            libraries,
+            scopeModels,
+            requiredExtensions,
+            `${alwLoc}.when`,
+            compiledDecisionTables
+          ).ast;
+        } else {
+          throw new SkeletonCompileError(
+            "INVALID_DECISION_CELL",
+            `UI always transition in '${ownerState}' requires 'guard' or 'when'`,
+            alwLoc
+          );
+        }
+        alwaysTransitions.push({
+          guardAst: alwGuardAst,
+          targetState: alwTarget,
+          computed: {},
+          computedOrder: [],
+          effects: []
         });
       }
     }
@@ -402,9 +578,16 @@ export function compileFrontendModule(
         const tRaw = tRawVal as JsonObj;
         const loc = `stateMachine.${anc.chain.join(".")}.on.${intent}`;
 
-        const targetState = typeof tRaw["target"] === "string"
-          ? resolveStateTarget(tRaw["target"], anc.chain, loc)
-          : stateId;
+        const compiledDecide =
+          tRaw["decide"] && typeof tRaw["decide"] === "object"
+            ? compileUiDecideBlock(tRaw["decide"] as JsonObj, anc.chain, `${loc}.decide`)
+            : undefined;
+
+        const targetState = compiledDecide
+          ? compiledDecide.fallbackTargetState
+          : typeof tRaw["target"] === "string"
+            ? resolveStateTarget(tRaw["target"], anc.chain, loc)
+            : stateId;
 
         let guardAst: JsonLogicAst | undefined;
         if (typeof tRaw["guard"] === "string") {
@@ -476,6 +659,7 @@ export function compileFrontendModule(
           intent,
           sourceState: stateId,
           targetState,
+          decide: compiledDecide?.decidePlan,
           affordanceCheck,
           guardAst,
           invariants: [],
@@ -494,8 +678,27 @@ export function compileFrontendModule(
       id: stateId,
       final: false,
       entryEffects,
+      exitResetModels: exitResetModels.length > 0 ? exitResetModels : undefined,
+      alwaysTransitions: alwaysTransitions.length > 0 ? alwaysTransitions : undefined,
       transitions
     };
+  }
+
+  // Verify any { var: "state" } literal comparisons across UI guards, fieldPolicies & derivations!
+  const knownUiStates = new Set(Object.keys(compiledStates));
+  for (const [gName, gAst] of Object.entries(compiledGuards)) {
+    verifyStateLiteralsInAst(gAst, knownUiStates, `rules.guards.${gName}`);
+  }
+  for (const [pKey, pol] of Object.entries(fieldPolicies)) {
+    if (pol.visibleWhen) verifyStateLiteralsInAst(pol.visibleWhen, knownUiStates, `fieldPolicies.${pKey}.visibleWhen`);
+    if (pol.editableWhen) verifyStateLiteralsInAst(pol.editableWhen, knownUiStates, `fieldPolicies.${pKey}.editableWhen`);
+    if (pol.requiredWhen) verifyStateLiteralsInAst(pol.requiredWhen, knownUiStates, `fieldPolicies.${pKey}.requiredWhen`);
+    if (pol.validWhen) verifyStateLiteralsInAst(pol.validWhen, knownUiStates, `fieldPolicies.${pKey}.validWhen`);
+  }
+  for (const mPlan of Object.values(models)) {
+    for (const [dKey, dAst] of Object.entries(mPlan.derivations)) {
+      verifyStateLiteralsInAst(dAst, knownUiStates, `rules.derivations.${mPlan.id}.${dKey}`);
+    }
   }
 
   const rawInitial = String(rawSm["initial"] ?? "");
@@ -854,11 +1057,24 @@ function verifyFrontendReachability(
     const cur = queue.shift()!;
     const node = states[cur];
     if (!node) continue;
+    for (const alw of node.alwaysTransitions ?? []) {
+      if (!visited.has(alw.targetState)) {
+        visited.add(alw.targetState);
+        queue.push(alw.targetState);
+        markWithDefaultSubstate(alw.targetState);
+      }
+    }
     for (const tr of Object.values(node.transitions)) {
-      for (const next of [
-        tr.targetState,
-        ...tr.effects.map((e) => e.onSuccessTargetState).filter((x): x is string => Boolean(x))
-      ]) {
+      const decideTargets = tr.decide
+        ? Object.values(tr.decide.branches).map((b) => b.targetState)
+        : [tr.targetState];
+      const effectTargets = tr.effects.flatMap((e) => [
+        ...(e.onSuccessTargetState ? [e.onSuccessTargetState] : []),
+        ...(e.onSuccessDecide
+          ? Object.values(e.onSuccessDecide.branches).map((b) => b.targetState)
+          : [])
+      ]);
+      for (const next of [...decideTargets, ...effectTargets]) {
         if (!visited.has(next)) {
           visited.add(next);
           queue.push(next);
@@ -947,11 +1163,22 @@ function verifySurfaceTriggersAndOverlays(
       let hasExit = false;
       for (const stId of matchingStates) {
         const stNode = states[stId]!;
+        for (const alw of stNode.alwaysTransitions ?? []) {
+          if (!isInsideOverlay(alw.targetState)) hasExit = true;
+        }
         for (const tr of Object.values(stNode.transitions)) {
-          if (!isInsideOverlay(tr.targetState)) hasExit = true;
+          const decideTargets = tr.decide
+            ? Object.values(tr.decide.branches).map((b) => b.targetState)
+            : [tr.targetState];
+          if (decideTargets.some((t) => !isInsideOverlay(t))) hasExit = true;
           for (const eff of tr.effects) {
             if (eff.onSuccessTargetState && !isInsideOverlay(eff.onSuccessTargetState)) {
               hasExit = true;
+            }
+            if (eff.onSuccessDecide) {
+              for (const br of Object.values(eff.onSuccessDecide.branches)) {
+                if (!isInsideOverlay(br.targetState)) hasExit = true;
+              }
             }
           }
         }

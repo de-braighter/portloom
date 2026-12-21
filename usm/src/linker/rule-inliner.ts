@@ -304,7 +304,12 @@ export function resolveVarFieldType(
   const parts = varPath.split(".");
   const root = parts[0]!;
 
-  if (root === "now") return "string";
+  if (root === "now" || root === "state") {
+    if (parts.length > 1) {
+      throw new SkeletonCompileError("UNKNOWN_VAR_PATH", `Scalar '${root}' has no nested field '${varPath}'`, location);
+    }
+    return "string";
+  }
   if (root === "principal") {
     const sub = parts[1];
     if (!sub) return "object";
@@ -409,7 +414,8 @@ function areTypesCompatible(actual: FieldType, expected: FieldType): boolean {
 export function sortDerivationsTopologically(
   rootAlias: string | readonly string[],
   derivations: Readonly<Record<string, JsonLogicAst>>,
-  location: string
+  location: string,
+  allowPreStateSelfRead = false
 ): string[] {
   const aliases = new Set(typeof rootAlias === "string" ? [rootAlias] : rootAlias);
   const primaryLabel = typeof rootAlias === "string" ? rootAlias : (rootAlias[0] ?? "entity");
@@ -420,7 +426,9 @@ export function sortDerivationsTopologically(
   for (const [field, ast] of Object.entries(derivations)) {
     const referenced = new Set<string>();
     collectReferencedFieldsOnRoots(ast, aliases, referenced);
-    const filtered = new Set([...referenced].filter((r) => fieldSet.has(r)));
+    const filtered = new Set(
+      [...referenced].filter((r) => fieldSet.has(r) && (!allowPreStateSelfRead || r !== field))
+    );
     deps.set(field, filtered);
   }
 
@@ -450,6 +458,63 @@ export function sortDerivationsTopologically(
   }
 
   return ordered;
+}
+
+export function verifyStateLiteralsInAst(
+  node: JsonLogicAst,
+  knownStates: ReadonlySet<string>,
+  location: string
+): void {
+  if (node === null || typeof node !== "object" || knownStates.size === 0) return;
+  if (Array.isArray(node)) {
+    for (const item of node) verifyStateLiteralsInAst(item, knownStates, location);
+    return;
+  }
+  const obj = node as Readonly<Record<string, JsonLogicAst>>;
+  const op = Object.keys(obj)[0];
+  if (!op) return;
+  const args = obj[op]!;
+
+  if (op === "evalDecision") {
+    const plan = args as unknown as CompiledDecisionTablePlan;
+    for (const row of plan.rows) {
+      verifyStateLiteralsInAst(row.conditionAst, knownStates, `${location}.row(${row.id})`);
+      verifyStateLiteralsInAst(row.resultAst, knownStates, `${location}.row(${row.id})`);
+    }
+    return;
+  }
+
+  const isStateVar = (n: JsonLogicAst): boolean =>
+    Boolean(n && typeof n === "object" && !Array.isArray(n) && (n as Readonly<Record<string, unknown>>)["var"] === "state");
+
+  if ((op === "===" || op === "!==" || op === "==" || op === "!=") && Array.isArray(args) && args.length === 2) {
+    const lit = isStateVar(args[0]!) ? args[1] : isStateVar(args[1]!) ? args[0] : undefined;
+    if (typeof lit === "string" && !knownStates.has(lit)) {
+      throw new SkeletonCompileError(
+        "UNKNOWN_STATE_TARGET",
+        `Rule compares 'state' against unknown state '${lit}'`,
+        location
+      );
+    }
+  }
+
+  if (op === "in" && Array.isArray(args) && args.length === 2 && isStateVar(args[0]!) && Array.isArray(args[1])) {
+    for (const item of args[1]) {
+      if (typeof item === "string" && !knownStates.has(item)) {
+        throw new SkeletonCompileError(
+          "UNKNOWN_STATE_TARGET",
+          `Rule checks 'state' membership against unknown state '${item}'`,
+          location
+        );
+      }
+    }
+  }
+
+  if (Array.isArray(args)) {
+    for (const item of args) verifyStateLiteralsInAst(item, knownStates, location);
+  } else {
+    verifyStateLiteralsInAst(args, knownStates, location);
+  }
 }
 
 function collectReferencedFieldsOnRoots(

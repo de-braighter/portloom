@@ -330,7 +330,7 @@ export class SurfaceProjector {
 
     const principal = this.contextPort.principal();
     const now = this.contextPort.now();
-    const scope: JsonObj = { ...snap.bundle, principal, now };
+    const scope: JsonObj = { ...snap.bundle, state: snap.state, principal, now };
     const modelData = (snap.bundle[modelId] as JsonObj | undefined) ?? {};
     const hiddenSet = new Set(uiDelta?.hidden ?? []);
 
@@ -414,7 +414,7 @@ export class SurfaceProjector {
     const busy = transition.effects.some((e) => snap.pendingPorts.includes(e.portId));
     const allowed = checkFrontendTransitionAllowed(
       transition,
-      snap.bundle,
+      { ...snap.bundle, state: currentState },
       { principal, now },
       this.extensions
     ).allowed;

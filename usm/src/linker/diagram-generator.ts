@@ -76,6 +76,17 @@ function buildStateDiagram(machine: CompiledMachinePlan): string {
     const fromSafe = sanitizeNodeId(stId);
     const timerByIntent = new Map((node.timers ?? []).map((t) => [t.intent, t]));
 
+    for (const alw of node.alwaysTransitions ?? []) {
+      const alwSafe = sanitizeNodeId(alw.targetState);
+      const alwEmits = alw.effects.map((e) => `emit:${e.effectId}`).join(", ");
+      const alwLabel = alwEmits ? `[always] (${alwEmits})` : "[always]";
+      const alwEdge = `    ${fromSafe} --> ${alwSafe} : ${alwLabel}`;
+      if (!seenEdges.has(alwEdge)) {
+        seenEdges.add(alwEdge);
+        lines.push(alwEdge);
+      }
+    }
+
     for (const tr of Object.values(node.transitions)) {
       const tmr = timerByIntent.get(tr.intent);
       if (tr.decide) {
@@ -117,6 +128,16 @@ function buildStateDiagram(machine: CompiledMachinePlan): string {
           if (!seenEdges.has(succEdge)) {
             seenEdges.add(succEdge);
             lines.push(succEdge);
+          }
+        }
+        if (eff.onSuccessDecide) {
+          for (const br of Object.values(eff.onSuccessDecide.branches)) {
+            const succSafe = sanitizeNodeId(br.targetState);
+            const succEdge = `    ${toSafe} --> ${succSafe} : onSuccess (${eff.portId} -> decide:${br.outcomeKey})`;
+            if (!seenEdges.has(succEdge)) {
+              seenEdges.add(succEdge);
+              lines.push(succEdge);
+            }
           }
         }
       }

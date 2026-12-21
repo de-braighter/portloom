@@ -72,6 +72,7 @@ export interface CompiledEffectPlan {
   readonly paramBindings?: Readonly<Record<string, string>>;
   readonly delta: CompiledDeltaPlan;
   readonly onSuccessTargetState?: string;
+  readonly onSuccessDecide?: CompiledTransitionDecidePlan;
   readonly onSuccessNotify?: {
     readonly level: "info" | "success" | "warning" | "error";
     readonly key: string;
@@ -154,10 +155,22 @@ export interface CompiledTimerPlan {
   readonly bindingId: string;
 }
 
+export interface CompiledAlwaysTransitionPlan {
+  readonly guardAst: JsonLogicAst;
+  readonly targetState: string;
+  readonly computed: Readonly<Record<string, JsonLogicAst>>;
+  readonly computedOrder: readonly string[];
+  readonly effects: readonly CompiledEffectPlan[];
+}
+
 export interface CompiledStateNodePlan {
   readonly id: string;
   readonly final: boolean;
   readonly entryEffects: readonly CompiledEffectPlan[];
+  readonly exitResetModels?: readonly { readonly modelId: string; readonly ownerState: string }[];
+  readonly stateInvariants?: readonly CompiledInvariant[];
+  readonly frozenFields?: readonly string[];
+  readonly alwaysTransitions?: readonly CompiledAlwaysTransitionPlan[];
   readonly timers?: readonly CompiledTimerPlan[];
   readonly transitions: Readonly<Record<string, CompiledTransitionPlan>>;
 }

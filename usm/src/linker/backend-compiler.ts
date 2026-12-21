@@ -1,5 +1,6 @@
 import type {
   ApplicationSkeleton,
+  CompiledAlwaysTransitionPlan,
   CompiledBindingPlan,
   CompiledDecisionBranchPlan,
   CompiledDecisionTablePlan,
@@ -28,6 +29,7 @@ import {
   inlineAndTypecheckRule,
   resolveAndBindDecisionTableRef,
   sortDerivationsTopologically,
+  verifyStateLiteralsInAst,
   type ScopeModelsMap
 } from "./rule-inliner.js";
 import type { ValidatedRuleLibrary } from "./rule-library.js";
@@ -503,7 +505,8 @@ export function compileBackendModule(
             computedOrder: sortDerivationsTopologically(
               ["entity", aggName],
               brComputed,
-              `${loc}.branches.${outcomeKey}.computed`
+              `${loc}.branches.${outcomeKey}.computed`,
+              true
             ),
             effects: compileEffect(
               typeof brRaw["emitEvent"] === "string" ? brRaw["emitEvent"] : undefined,
@@ -579,7 +582,7 @@ export function compileBackendModule(
             compiledDecisionTables
           ).ast;
         }
-        const computedOrder = sortDerivationsTopologically(["entity", aggName], computed, `${aggName}.createCommand.computed`);
+        const computedOrder = sortDerivationsTopologically(["entity", aggName], computed, `${aggName}.createCommand.computed`, true);
         const cmdDelta = compilePortDeltaPlan(Object.keys(cmdModel.fields), undefined, requiredExtensions);
         const patchDelta = compilePortDeltaPlan(Object.keys(aggFields), cc["patchDelta"] as JsonObj | undefined, requiredExtensions);
         const compiledCreateDecide =
@@ -679,7 +682,7 @@ export function compileBackendModule(
               compiledDecisionTables
             ).ast;
           }
-          const computedOrder = sortDerivationsTopologically(["entity", aggName], computed, `${aggName}.${intent}.computed`);
+          const computedOrder = sortDerivationsTopologically(["entity", aggName], computed, `${aggName}.${intent}.computed`, true);
 
           const compiledDecide = hasDecide
             ? compileDecideBlock(
@@ -785,13 +788,132 @@ export function compileBackendModule(
           };
         });
 
+        // State-level frozenFields, post-condition stateInvariants, and rule-driven always auto-transitions
+        const rawFrozen = (stateRaw["frozenFields"] as readonly string[] | undefined) ?? [];
+        for (const fName of rawFrozen) {
+          if (!Object.hasOwn(aggFields, fName)) {
+            throw new SkeletonCompileError(
+              "UNKNOWN_VAR_PATH",
+              `frozenFields in state '${stateName}' references unknown field '${aggName}.${fName}'`,
+              `domain.aggregates.${aggName}.stateMachine.states.${stateName}.frozenFields`
+            );
+          }
+        }
+
+        const stateInvariants = compileInvariantRefs(
+          (stateRaw["invariants"] as readonly string[] | undefined) ?? [],
+          rawInvariants,
+          libraries,
+          { entity: aggFields, [aggName]: aggFields },
+          requiredExtensions,
+          compiledDecisionTables
+        );
+
+        const rawAlways = (stateRaw["always"] as readonly JsonObj[] | undefined) ?? [];
+        const alwaysTransitions: CompiledAlwaysTransitionPlan[] = rawAlways.map((alwRaw, idx) => {
+          const alwLoc = `domain.aggregates.${aggName}.stateMachine.states.${stateName}.always[${idx}]`;
+          const alwTarget = String(alwRaw["target"] ?? "");
+          if (!Object.hasOwn(rawStates, alwTarget)) {
+            throw new SkeletonCompileError(
+              "UNKNOWN_STATE_TARGET",
+              `always transition in '${stateName}' targets unknown state '${alwTarget}'`,
+              alwLoc
+            );
+          }
+          if (alwTarget === stateName) {
+            throw new SkeletonCompileError(
+              "INVALID_DECISION_CELL",
+              `always transition in '${stateName}' cannot self-loop to '${stateName}'`,
+              alwLoc
+            );
+          }
+          const alwScope: ScopeModelsMap = { entity: aggFields, [aggName]: aggFields };
+          let alwGuardAst: JsonLogicAst;
+          if (typeof alwRaw["guard"] === "string") {
+            alwGuardAst = compileNamedRule(
+              alwRaw["guard"],
+              rawGuards,
+              libraries,
+              alwScope,
+              requiredExtensions,
+              "rules.guards",
+              compiledDecisionTables
+            );
+          } else if (alwRaw["when"] !== undefined) {
+            alwGuardAst = inlineAndTypecheckRule(
+              alwRaw["when"],
+              libraries,
+              alwScope,
+              requiredExtensions,
+              `${alwLoc}.when`,
+              compiledDecisionTables
+            ).ast;
+          } else {
+            throw new SkeletonCompileError(
+              "INVALID_DECISION_CELL",
+              `always transition in '${stateName}' requires a 'guard' or 'when' predicate`,
+              alwLoc
+            );
+          }
+
+          const alwComputed: Record<string, JsonLogicAst> = {};
+          for (const [cField, cExpr] of Object.entries((alwRaw["computed"] as JsonObj | undefined) ?? {})) {
+            if (!Object.hasOwn(aggFields, cField)) {
+              throw new SkeletonCompileError(
+                "UNKNOWN_VAR_PATH",
+                `always computed field '${cField}' does not exist on aggregate '${aggName}'`,
+                `${alwLoc}.computed`
+              );
+            }
+            alwComputed[cField] = inlineAndTypecheckRule(
+              cExpr,
+              libraries,
+              alwScope,
+              requiredExtensions,
+              `${alwLoc}.computed.${cField}`,
+              compiledDecisionTables
+            ).ast;
+          }
+
+          return {
+            guardAst: alwGuardAst,
+            targetState: alwTarget,
+            computed: alwComputed,
+            computedOrder: sortDerivationsTopologically(["entity", aggName], alwComputed, `${alwLoc}.computed`, true),
+            effects: compileEffect(
+              typeof alwRaw["emitEvent"] === "string" ? alwRaw["emitEvent"] : undefined,
+              alwLoc
+            )
+          };
+        });
+
         compiledStates[stateName] = {
           id: stateName,
           final: Boolean(stateRaw["final"]),
           entryEffects: [],
+          stateInvariants: stateInvariants.length > 0 ? stateInvariants : undefined,
+          frozenFields: rawFrozen.length > 0 ? [...rawFrozen] : undefined,
+          alwaysTransitions: alwaysTransitions.length > 0 ? alwaysTransitions : undefined,
           timers: timers.length > 0 ? timers : undefined,
           transitions
         };
+      }
+
+      const knownAggStates = new Set(Object.keys(compiledStates));
+      for (const [dKey, dAst] of Object.entries(aggDerivations)) {
+        verifyStateLiteralsInAst(dAst, knownAggStates, `rules.derivations.${dKey}`);
+      }
+      for (const stNode of Object.values(compiledStates)) {
+        for (const inv of stNode.stateInvariants ?? []) {
+          verifyStateLiteralsInAst(inv.assertAst, knownAggStates, `states.${stNode.id}.invariants.${inv.id}`);
+        }
+        for (const alw of stNode.alwaysTransitions ?? []) {
+          verifyStateLiteralsInAst(alw.guardAst, knownAggStates, `states.${stNode.id}.always`);
+        }
+        for (const tr of Object.values(stNode.transitions)) {
+          if (tr.guardAst) verifyStateLiteralsInAst(tr.guardAst, knownAggStates, `states.${stNode.id}.on.${tr.intent}.guard`);
+          if (tr.accessAst) verifyStateLiteralsInAst(tr.accessAst, knownAggStates, `states.${stNode.id}.on.${tr.intent}.accessPolicy`);
+        }
       }
 
       verifyBackendStateReachability(aggName, initialState, compiledStates, createTransition);
@@ -843,6 +965,8 @@ export function compileBackendModule(
       `rules.readPolicies.${policyKey}.visibleWhen`,
       compiledDecisionTables
     ).ast;
+    const aggStatesSet = new Set(Object.keys(machines[modelId]?.states ?? {}));
+    verifyStateLiteralsInAst(visibleWhen, aggStatesSet, `rules.readPolicies.${policyKey}.visibleWhen`);
     readPolicies[policyKey] = {
       modelId,
       fieldName,
@@ -1095,6 +1219,12 @@ function verifyBackendStateReachability(
     const cur = queue.shift()!;
     const node = states[cur];
     if (!node) continue;
+    for (const alw of node.alwaysTransitions ?? []) {
+      if (!visited.has(alw.targetState)) {
+        visited.add(alw.targetState);
+        queue.push(alw.targetState);
+      }
+    }
     for (const trans of Object.values(node.transitions)) {
       const nextTargets = trans.decide
         ? Object.values(trans.decide.branches).map((b) => b.targetState)

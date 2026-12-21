@@ -401,6 +401,32 @@
             "type": "object",
             "properties": {
               "final": { "type": "boolean", "default": false },
+              "invariants": {
+                "type": "array",
+                "items": { "$ref": "#/$defs/Identifier" }
+              },
+              "frozenFields": {
+                "type": "array",
+                "items": { "type": "string" }
+              },
+              "always": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "required": ["target"],
+                  "properties": {
+                    "guard": { "$ref": "#/$defs/Identifier" },
+                    "when": { "$ref": "#/$defs/RuleExpression" },
+                    "target": { "$ref": "#/$defs/Identifier" },
+                    "computed": {
+                      "type": "object",
+                      "additionalProperties": { "$ref": "#/$defs/RuleExpression" }
+                    },
+                    "emitEvent": { "$ref": "#/$defs/Identifier" }
+                  },
+                  "additionalProperties": false
+                }
+              },
               "timers": {
                 "type": "array",
                 "items": {
@@ -724,6 +750,29 @@
           "type": "array",
           "items": { "$ref": "#/$defs/FrontendInvokeEffect" }
         },
+        "exit": {
+          "type": "object",
+          "properties": {
+            "resetModels": {
+              "type": "array",
+              "items": { "$ref": "#/$defs/Identifier" }
+            }
+          },
+          "additionalProperties": false
+        },
+        "always": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["target"],
+            "properties": {
+              "guard": { "$ref": "#/$defs/Identifier" },
+              "when": { "$ref": "#/$defs/RuleExpression" },
+              "target": { "type": "string" }
+            },
+            "additionalProperties": false
+          }
+        },
         "on": {
           "type": "object",
           "additionalProperties": { "$ref": "#/$defs/FrontendTransition" }
@@ -765,8 +814,10 @@
         "invoke": { "$ref": "#/$defs/Identifier" },
         "params": { "type": "object", "additionalProperties": { "type": "string" } },
         "inputFrom": { "$ref": "#/$defs/Identifier" },
+        "outputTo": { "$ref": "#/$defs/Identifier" },
         "portDelta": { "$ref": "#/$defs/PortDelta" },
         "target": { "type": "string" },
+        "decide": { "$ref": "#/$defs/TransitionDecideBlock" },
         "onSuccess": {
           "type": "object",
           "properties": {
@@ -779,7 +830,8 @@
               },
               "additionalProperties": false
             },
-            "target": { "type": "string" }
+            "target": { "type": "string" },
+            "decide": { "$ref": "#/$defs/TransitionDecideBlock" }
           },
           "additionalProperties": false
         }

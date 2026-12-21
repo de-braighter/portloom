@@ -3,6 +3,7 @@ import { DecisionEvaluationError, evaluateDecisionTable } from "./decision-engin
 import {
   applyModelDerivations,
   computeFieldDiff,
+  deepEqual,
   projectDelta,
   setPathValue
 } from "./delta-projector.js";
@@ -25,10 +26,14 @@ import {
 import type {
   ApplicationSkeleton,
   CompiledEffectPlan,
+  CompiledMachinePlan,
   CompiledModelPlan,
+  CompiledTransitionDecidePlan,
   CompiledTransitionPlan,
   JsonObj
 } from "./skeleton-types.js";
+
+const MAX_ALWAYS_HOPS = 8;
 
 export class SkeletonMachine implements DispatchPort, QueryPort {
   constructor(
@@ -168,7 +173,13 @@ export class SkeletonMachine implements DispatchPort, QueryPort {
         }
 
         // Stroke 4: AccessPolicy & State-Guard (system timer/event bindings bypass user RBAC)
-        const preScope: JsonObj = { entity: loaded.data, principal, now };
+        const preScope: JsonObj = {
+          entity: loaded.data,
+          [binding.modelId]: loaded.data,
+          state: currentState ?? machine.initialState,
+          principal,
+          now
+        };
         if (
           !binding.systemBypassAccess &&
           !evalPredicate(transition.accessAst, preScope, this.caps.extensions)
@@ -260,7 +271,14 @@ export class SkeletonMachine implements DispatchPort, QueryPort {
           for (const compField of transition.computedOrder) {
             const ast = transition.computed[compField];
             if (ast !== undefined) {
-              const compScope: JsonObj = { entity: nextData, command: cleanCommand, principal, now };
+              const compScope: JsonObj = {
+                entity: nextData,
+                [binding.modelId]: nextData,
+                state: String(nextData[machine.stateField] ?? ""),
+                command: cleanCommand,
+                principal,
+                now
+              };
               nextData[compField] = evalJsonLogic(ast, compScope, this.caps.extensions);
             }
           }
@@ -272,7 +290,7 @@ export class SkeletonMachine implements DispatchPort, QueryPort {
         nextData = applyModelDerivations(
           this.skeleton.models[binding.modelId],
           nextData,
-          { principal, now },
+          { principal, now, state: String(nextData[machine.stateField] ?? "") },
           this.caps.extensions
         );
 
@@ -285,6 +303,7 @@ export class SkeletonMachine implements DispatchPort, QueryPort {
           const decScope: JsonObj = {
             entity: nextData,
             [binding.modelId]: nextData,
+            state: currentState ?? effectiveTargetState,
             command: cleanCommand,
             principal,
             now
@@ -332,6 +351,7 @@ export class SkeletonMachine implements DispatchPort, QueryPort {
               const bScope: JsonObj = {
                 entity: nextData,
                 [binding.modelId]: nextData,
+                state: effectiveTargetState,
                 command: cleanCommand,
                 principal,
                 now
@@ -342,10 +362,111 @@ export class SkeletonMachine implements DispatchPort, QueryPort {
           nextData = applyModelDerivations(
             this.skeleton.models[binding.modelId],
             nextData,
-            { principal, now },
+            { principal, now, state: effectiveTargetState },
             this.caps.extensions
           );
           effectiveEffects = [...transition.effects, ...branch.effects];
+        }
+
+        // Stroke 6c: Enforce Source-State Frozen Fields (immutability law on current state)
+        if (!isCreate && currentState) {
+          const frozenList = machine.states[currentState]?.frozenFields ?? [];
+          const frozenViolations = frozenList
+            .filter((fName) => !deepEqual(loaded.data[fName], nextData[fName]))
+            .map((fName) => ({
+              field: fName,
+              errorKey: `state.${currentState}.frozenField.${fName}`
+            }));
+          if (frozenViolations.length > 0) {
+            return {
+              ok: false,
+              code: "INVARIANT_VIOLATION",
+              message: `Cannot modify frozen field(s) in state '${currentState}'`,
+              violations: frozenViolations,
+              currentState
+            };
+          }
+        }
+
+        // Stroke 6d: Settle Rule-Driven 'always' Completion Transitions (bounded by MAX_ALWAYS_HOPS)
+        let alwaysHops = 0;
+        while (true) {
+          const alwaysCandidates = machine.states[effectiveTargetState]?.alwaysTransitions ?? [];
+          if (alwaysCandidates.length === 0) break;
+          const alwScope: JsonObj = {
+            entity: nextData,
+            [binding.modelId]: nextData,
+            state: effectiveTargetState,
+            command: cleanCommand,
+            principal,
+            now
+          };
+          const matchedAlw = alwaysCandidates.find((a) =>
+            evalPredicate(a.guardAst, alwScope, this.caps.extensions)
+          );
+          if (!matchedAlw) break;
+
+          alwaysHops += 1;
+          if (alwaysHops > MAX_ALWAYS_HOPS) {
+            return {
+              ok: false,
+              code: "STATE_CONFLICT",
+              message: `Exceeded maximum 'always' auto-transition depth (${MAX_ALWAYS_HOPS}) in '${binding.modelId}'`,
+              currentState: effectiveTargetState
+            };
+          }
+
+          effectiveTargetState = matchedAlw.targetState;
+          nextData[machine.stateField] = effectiveTargetState;
+          for (const cField of matchedAlw.computedOrder) {
+            const cAst = matchedAlw.computed[cField];
+            if (cAst !== undefined) {
+              nextData[cField] = evalJsonLogic(
+                cAst,
+                {
+                  entity: nextData,
+                  [binding.modelId]: nextData,
+                  state: effectiveTargetState,
+                  command: cleanCommand,
+                  principal,
+                  now
+                },
+                this.caps.extensions
+              );
+            }
+          }
+          nextData = applyModelDerivations(
+            this.skeleton.models[binding.modelId],
+            nextData,
+            { principal, now, state: effectiveTargetState },
+            this.caps.extensions
+          );
+          effectiveEffects = [...effectiveEffects, ...matchedAlw.effects];
+        }
+
+        // Stroke 6e: Enforce Target-State Post-Condition Invariants (regardless of how target state was reached!)
+        const targetStateInvariants = machine.states[effectiveTargetState]?.stateInvariants ?? [];
+        if (targetStateInvariants.length > 0) {
+          const postScope: JsonObj = {
+            entity: nextData,
+            [binding.modelId]: nextData,
+            state: effectiveTargetState,
+            command: cleanCommand,
+            principal,
+            now
+          };
+          const postViolations = targetStateInvariants
+            .filter((inv) => !evalPredicate(inv.assertAst, postScope, this.caps.extensions))
+            .map((inv) => ({ field: inv.field, errorKey: inv.errorKey }));
+          if (postViolations.length > 0) {
+            return {
+              ok: false,
+              code: "INVARIANT_VIOLATION",
+              message: `Target state '${effectiveTargetState}' invariant violation`,
+              violations: postViolations,
+              currentState: currentState ?? undefined
+            };
+          }
         }
 
         const diff = computeFieldDiff(isCreate ? {} : loaded.data, nextData);
@@ -494,10 +615,11 @@ export class SkeletonMachine implements DispatchPort, QueryPort {
         message: `${binding.modelId}/${envelope.targetId} not found`
       };
     }
+    const loadedState = String(loaded.data[machine?.stateField ?? "status"] ?? "");
     const enriched = applyModelDerivations(
       this.skeleton.models[binding.modelId],
       loaded.data,
-      { principal, now },
+      { principal, now, state: loadedState },
       this.caps.extensions
     );
     const projected = this.decorateAndProjectResponse(
@@ -540,10 +662,11 @@ export class SkeletonMachine implements DispatchPort, QueryPort {
     const page = await this.caps.store.search(binding.modelId, criteria);
 
     const projectedItems = page.data.map((record) => {
+      const recState = String(record.data[machine?.stateField ?? "status"] ?? "");
       const enriched = applyModelDerivations(
         this.skeleton.models[binding.modelId],
         record.data,
-        { principal, now },
+        { principal, now, state: recState },
         this.caps.extensions
       );
       return this.decorateAndProjectResponse(
@@ -645,21 +768,26 @@ export class SkeletonMachine implements DispatchPort, QueryPort {
         if (!machine.states[targetState]) {
           return { ok: false, code: "NOT_FOUND", message: `Unknown UI state '${targetState}'` };
         }
-        const nextBundle: JsonObj = structuredClone(loaded.data);
+        let nextBundle: JsonObj = structuredClone(loaded.data);
         const bindings = (envelope.payload["bindings"] as JsonObj | undefined) ?? {};
         for (const [dottedTarget, val] of Object.entries(bindings)) {
           setPathValue(nextBundle, dottedTarget, val);
         }
+        this.applyUiLcaExitResets(machine, currentState, targetState, nextBundle);
         nextBundle[machine.stateField] = targetState;
-        const recomputed = this.recomputeAllUiDerivations(nextBundle, { principal, now });
-        const diff = computeFieldDiff(loaded.data, recomputed);
-        const ver = await this.caps.store.save(machineId, singletonKey, null, recomputed, diff);
+        nextBundle = this.recomputeAllUiDerivations(nextBundle, { principal, now });
+        const settledNav = this.settleUiAlwaysTransitions(machine, nextBundle, { principal, now });
+        if (!settledNav.ok) return settledNav.error;
+        nextBundle = settledNav.bundle;
+        const settledTarget = String(nextBundle[machine.stateField]);
+        const diff = computeFieldDiff(loaded.data, nextBundle);
+        const ver = await this.caps.store.save(machineId, singletonKey, null, nextBundle, diff);
         const entryEmitted = await this.runUiEffects(
-          machine.states[targetState]!.entryEffects,
+          machine.states[settledTarget]!.entryEffects,
           machineId,
           singletonKey,
           ver,
-          recomputed,
+          nextBundle,
           principal.subject,
           now
         );
@@ -684,7 +812,7 @@ export class SkeletonMachine implements DispatchPort, QueryPort {
         if (!modelPlan) {
           return { ok: false, code: "NOT_FOUND", message: `Unknown UI model '${modelName}'` };
         }
-        const nextBundle: JsonObj = structuredClone(loaded.data);
+        let nextBundle: JsonObj = structuredClone(loaded.data);
         const currentModel = (nextBundle[modelName] as JsonObj | undefined) ?? {};
         const updatedModel: JsonObj = { ...currentModel };
         for (const [field, val] of Object.entries(patchObj)) {
@@ -693,16 +821,20 @@ export class SkeletonMachine implements DispatchPort, QueryPort {
           }
         }
         nextBundle[modelName] = updatedModel;
-        const recomputed = this.recomputeAllUiDerivations(nextBundle, { principal, now });
-        const diff = computeFieldDiff(loaded.data, recomputed);
-        const ver = await this.caps.store.save(machineId, singletonKey, null, recomputed, diff);
+        nextBundle = this.recomputeAllUiDerivations(nextBundle, { principal, now });
+        const settledPatch = this.settleUiAlwaysTransitions(machine, nextBundle, { principal, now });
+        if (!settledPatch.ok) return settledPatch.error;
+        nextBundle = settledPatch.bundle;
+        const nextSt = String(nextBundle[machine.stateField]);
+        const diff = computeFieldDiff(loaded.data, nextBundle);
+        const ver = await this.caps.store.save(machineId, singletonKey, null, nextBundle, diff);
         return {
           ok: true,
           status: "OK",
           id: singletonKey,
           version: ver,
-          state: currentState,
-          data: recomputed,
+          state: nextSt,
+          data: nextBundle,
           diff,
           emittedEffects: []
         };
@@ -719,11 +851,10 @@ export class SkeletonMachine implements DispatchPort, QueryPort {
         };
       }
 
-      // Apply local patch/reset BEFORE affordance/guard evaluation ONLY if patch is input-driven?
-      // Guards evaluate against current snapshot first:
+      // Guards evaluate against current snapshot (including first-class 'state'):
       const guardCheck = checkFrontendTransitionAllowed(
         transition,
-        loaded.data,
+        { ...loaded.data, state: currentState },
         { principal, now },
         this.caps.extensions
       );
@@ -805,9 +936,29 @@ export class SkeletonMachine implements DispatchPort, QueryPort {
         }
       }
 
-      const enteredNewState = transition.targetState !== currentState;
-      nextBundle[machine.stateField] = transition.targetState;
       nextBundle = this.recomputeAllUiDerivations(nextBundle, { principal, now });
+
+      // Symmetric UI Decision Branching (decide.table / $useDecision / expr)
+      let uiDecisionTrace: DecisionExecutionTrace | undefined;
+      let chosenUiTarget = transition.targetState;
+      if (transition.decide) {
+        const uiDec = this.evaluateUiDecide(transition.decide, nextBundle, currentState, { principal, now });
+        if (!uiDec.ok) {
+          return uiDec.error;
+        }
+        chosenUiTarget = uiDec.targetState;
+        uiDecisionTrace = uiDec.decisionTrace;
+      }
+
+      this.applyUiLcaExitResets(machine, currentState, chosenUiTarget, nextBundle);
+      nextBundle[machine.stateField] = chosenUiTarget;
+      nextBundle = this.recomputeAllUiDerivations(nextBundle, { principal, now });
+
+      const settledDirect = this.settleUiAlwaysTransitions(machine, nextBundle, { principal, now });
+      if (!settledDirect.ok) return settledDirect.error;
+      nextBundle = settledDirect.bundle;
+      chosenUiTarget = String(nextBundle[machine.stateField]);
+      const enteredNewState = chosenUiTarget !== currentState;
 
       const diff = computeFieldDiff(loaded.data, nextBundle);
       let ver = await this.caps.store.save(machineId, singletonKey, null, nextBundle, diff);
@@ -822,7 +973,7 @@ export class SkeletonMachine implements DispatchPort, QueryPort {
         now
       );
 
-      // Re-load bundle in case runUiEffects updated outputTo or transitioned via onSuccessTargetState
+      // Re-load bundle in case runUiEffects updated outputTo or transitioned via onSuccessTargetState / onSuccessDecide
       const afterEffects = (await this.caps.store.load(machineId, singletonKey))!;
       const effectiveState = String(afterEffects.data[machine.stateField]);
       ver = afterEffects.version;
@@ -830,9 +981,9 @@ export class SkeletonMachine implements DispatchPort, QueryPort {
       // Harel Statechart LCA rule: when entering effectiveState from stateBeforeEffects,
       // only run entryEffects whose ownerState was NOT already active before entering effectiveState.
       const stateBeforeTargetEntry =
-        effectiveState !== transition.targetState ? transition.targetState : currentState;
+        effectiveState !== chosenUiTarget ? chosenUiTarget : currentState;
 
-      if (enteredNewState || effectiveState !== transition.targetState) {
+      if (enteredNewState || effectiveState !== chosenUiTarget) {
         const targetNode = machine.states[effectiveState];
         const newlyEnteredEffects = (targetNode?.entryEffects ?? []).filter((eff) => {
           if (!eff.ownerState) return true;
@@ -864,7 +1015,8 @@ export class SkeletonMachine implements DispatchPort, QueryPort {
         state: String(finalRecord.data[machine.stateField]),
         data: finalRecord.data,
         diff: computeFieldDiff(loaded.data, finalRecord.data),
-        emittedEffects: emitted
+        emittedEffects: emitted,
+        ...(uiDecisionTrace ? { decisionTrace: uiDecisionTrace } : {})
       };
     });
   }
@@ -958,13 +1110,31 @@ export class SkeletonMachine implements DispatchPort, QueryPort {
         );
       }
 
-      if (eff.onSuccessTargetState) {
+      if (eff.onSuccessDecide) {
+        workingBundle = this.recomputeAllUiDerivations(workingBundle, { principal, now });
+        const preEffectState = String(workingBundle[machine.stateField] ?? machine.initialState);
+        const decRes = this.evaluateUiDecide(eff.onSuccessDecide, workingBundle, preEffectState, {
+          principal,
+          now
+        });
+        if (decRes.ok) {
+          this.applyUiLcaExitResets(machine, preEffectState, decRes.targetState, workingBundle);
+          workingBundle[machine.stateField] = decRes.targetState;
+          bundleChanged = true;
+        }
+      } else if (eff.onSuccessTargetState) {
+        const preEffectState = String(workingBundle[machine.stateField] ?? machine.initialState);
+        this.applyUiLcaExitResets(machine, preEffectState, eff.onSuccessTargetState, workingBundle);
         workingBundle[machine.stateField] = eff.onSuccessTargetState;
         bundleChanged = true;
       }
 
       if (bundleChanged) {
         workingBundle = this.recomputeAllUiDerivations(workingBundle, { principal, now });
+        const settledEff = this.settleUiAlwaysTransitions(machine, workingBundle, { principal, now });
+        if (settledEff.ok) {
+          workingBundle = settledEff.bundle;
+        }
         const diff = computeFieldDiff(bundleSnapshot, workingBundle);
         ver = await this.caps.store.save(machineId, singletonKey, null, workingBundle, diff);
       }
@@ -985,17 +1155,128 @@ export class SkeletonMachine implements DispatchPort, QueryPort {
     return { id: machine.singletonId!, data: bundle, version: 0 };
   }
 
+  private evaluateUiDecide(
+    decidePlan: CompiledTransitionDecidePlan,
+    bundle: JsonObj,
+    currentState: string,
+    ctx: { readonly principal: ReturnType<CapabilityBundle["context"]["principal"]>; readonly now: string }
+  ):
+    | { readonly ok: true; readonly targetState: string; readonly decisionTrace: DecisionExecutionTrace }
+    | { readonly ok: false; readonly error: ExecutionResult } {
+    const scope: JsonObj = {
+      ...bundle,
+      state: currentState,
+      principal: ctx.principal,
+      now: ctx.now
+    };
+    let decisionTrace: DecisionExecutionTrace;
+    if (decidePlan.decisionTableId) {
+      const tablePlan = this.skeleton.decisionTables?.[decidePlan.decisionTableId];
+      if (!tablePlan) {
+        throw new Error(`Compiled UI decisionTable '${decidePlan.decisionTableId}' missing in skeleton`);
+      }
+      decisionTrace = evaluateDecisionTable(tablePlan, scope, this.caps.extensions);
+    } else {
+      const outcome = evalJsonLogic(decidePlan.expressionAst ?? null, scope, this.caps.extensions);
+      decisionTrace = {
+        tableId: "ui.decide.expr",
+        hitPolicy: "FIRST",
+        outcome,
+        matchedRuleIds: []
+      };
+    }
+
+    const outcomeKey = String(decisionTrace.outcome ?? "");
+    const branch = decidePlan.branches[outcomeKey];
+    if (!branch) {
+      return {
+        ok: false,
+        error: {
+          ok: false,
+          code: "STATE_CONFLICT",
+          message: `UI decision outcome '${outcomeKey}' did not match any declared branch`,
+          currentState
+        }
+      };
+    }
+    return {
+      ok: true,
+      targetState: branch.targetState,
+      decisionTrace
+    };
+  }
+
+  private applyUiLcaExitResets(
+    machine: CompiledMachinePlan,
+    fromState: string,
+    toState: string,
+    bundleOut: JsonObj
+  ): void {
+    if (fromState === toState) return;
+    const exits = machine.states[fromState]?.exitResetModels ?? [];
+    for (const ex of exits) {
+      const stillInsideOwner = toState === ex.ownerState || toState.startsWith(`${ex.ownerState}.`);
+      if (!stillInsideOwner) {
+        bundleOut[ex.modelId] = this.buildModelDefaults(this.skeleton.models[ex.modelId]);
+      }
+    }
+  }
+
+  private settleUiAlwaysTransitions(
+    machine: CompiledMachinePlan,
+    initialBundle: JsonObj,
+    ctx: { readonly principal: ReturnType<CapabilityBundle["context"]["principal"]>; readonly now: string }
+  ):
+    | { readonly ok: true; readonly bundle: JsonObj }
+    | { readonly ok: false; readonly error: ExecutionResult } {
+    let working = initialBundle;
+    let hops = 0;
+    while (true) {
+      const curState = String(working[machine.stateField] ?? machine.initialState);
+      const candidates = machine.states[curState]?.alwaysTransitions ?? [];
+      if (candidates.length === 0) break;
+      const scope: JsonObj = {
+        ...working,
+        state: curState,
+        principal: ctx.principal,
+        now: ctx.now
+      };
+      const matched = candidates.find((a) => evalPredicate(a.guardAst, scope, this.caps.extensions));
+      if (!matched) break;
+
+      hops += 1;
+      if (hops > MAX_ALWAYS_HOPS) {
+        return {
+          ok: false,
+          error: {
+            ok: false,
+            code: "STATE_CONFLICT",
+            message: `Exceeded maximum UI 'always' auto-transition depth (${MAX_ALWAYS_HOPS})`,
+            currentState: curState
+          }
+        };
+      }
+      working = structuredClone(working);
+      this.applyUiLcaExitResets(machine, curState, matched.targetState, working);
+      working[machine.stateField] = matched.targetState;
+      working = this.recomputeAllUiDerivations(working, ctx);
+    }
+    return { ok: true, bundle: working };
+  }
+
   private recomputeAllUiDerivations(
     bundle: JsonObj,
     ctx: { readonly principal: ReturnType<CapabilityBundle["context"]["principal"]>; readonly now: string }
   ): JsonObj {
     const next: JsonObj = { ...bundle };
+    const uiMachine = this.skeleton.machines["__ui__"];
+    const curState = uiMachine ? String(next[uiMachine.stateField] ?? uiMachine.initialState) : "";
     for (const [modelId, modelPlan] of Object.entries(this.skeleton.models)) {
       const currentModel = (next[modelId] as JsonObj | undefined) ?? {};
       next[modelId] = applyModelDerivations(
         modelPlan,
         currentModel,
-        { ...next, principal: ctx.principal, now: ctx.now },
+        { ...next, state: curState, principal: ctx.principal, now: ctx.now },
         this.caps.extensions
       );
     }
@@ -1010,7 +1291,9 @@ export class SkeletonMachine implements DispatchPort, QueryPort {
     const modelPlan = this.skeleton.models[modelId];
     const modelData = (bundle[modelId] as JsonObj | undefined) ?? {};
     const violations = this.validateAgainstModel(modelData, modelPlan);
-    const scope: JsonObj = { ...bundle, principal: ctx.principal, now: ctx.now };
+    const uiMachine = this.skeleton.machines["__ui__"];
+    const curState = uiMachine ? String(bundle[uiMachine.stateField] ?? uiMachine.initialState) : "";
+    const scope: JsonObj = { ...bundle, state: curState, principal: ctx.principal, now: ctx.now };
 
     for (const policy of Object.values(this.skeleton.fieldPolicies)) {
       if (policy.modelId !== modelId) continue;
@@ -1164,9 +1447,12 @@ export class SkeletonMachine implements DispatchPort, QueryPort {
     if (!policies || Object.keys(policies).length === 0) return projected;
 
     const out: JsonObj = { ...projected };
+    const machine = this.skeleton.machines[modelId];
+    const curState = machine ? String(fullEntityData[machine.stateField] ?? "") : "";
     const scope: JsonObj = {
       entity: fullEntityData,
       [modelId]: fullEntityData,
+      state: curState,
       principal: ctx.principal,
       now: ctx.now
     };
