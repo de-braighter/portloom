@@ -85,10 +85,45 @@ export interface CompiledExternalCallPlan {
   readonly responseDelta: CompiledDeltaPlan;
 }
 
+export type DecisionHitPolicy = "FIRST" | "UNIQUE" | "COLLECT" | "SUM";
+
+export interface CompiledDecisionRuleRow {
+  readonly id: string;
+  readonly annotation?: string;
+  readonly conditionAst: JsonLogicAst;
+  readonly resultAst: JsonLogicAst;
+}
+
+export interface CompiledDecisionTablePlan {
+  readonly id: string;
+  readonly hitPolicy: DecisionHitPolicy;
+  readonly rows: readonly CompiledDecisionRuleRow[];
+  readonly hasDefaultResult?: boolean;
+  readonly defaultResultAst?: JsonLogicAst;
+  readonly staticLiteralOutcomes?: readonly string[];
+}
+
+export interface CompiledDecisionBranchPlan {
+  readonly outcomeKey: string;
+  readonly targetState: string;
+  readonly computed: Readonly<Record<string, JsonLogicAst>>;
+  readonly computedOrder: readonly string[];
+  readonly effects: readonly CompiledEffectPlan[];
+}
+
+export interface CompiledTransitionDecidePlan {
+  readonly decisionTableId?: string;
+  readonly expressionAst?: JsonLogicAst;
+  readonly traceField?: string;
+  readonly outcomeField?: string;
+  readonly branches: Readonly<Record<string, CompiledDecisionBranchPlan>>;
+}
+
 export interface CompiledTransitionPlan {
   readonly intent: string;
   readonly sourceState: string | null;
   readonly targetState: string;
+  readonly decide?: CompiledTransitionDecidePlan;
   readonly advertisedOperationId?: string;
   readonly affordanceCheck?: {
     readonly model: string;
@@ -304,6 +339,7 @@ export interface ApplicationSkeleton {
   readonly bindings: Readonly<Record<string, CompiledBindingPlan>>;
   readonly fieldPolicies: Readonly<Record<string, CompiledFieldPolicyPlan>>;
   readonly readPolicies?: Readonly<Record<string, CompiledReadPolicyPlan>>;
+  readonly decisionTables?: Readonly<Record<string, CompiledDecisionTablePlan>>;
   readonly adapterPlans: {
     readonly httpRoutes?: readonly CompiledHttpRoutePlan[];
     readonly eventTriggers?: readonly CompiledEventTriggerPlan[];

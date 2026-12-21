@@ -17,6 +17,7 @@ import type {
 } from "../kernel/skeleton-types.js";
 import { SkeletonCompileError } from "./errors.js";
 import {
+  compileModuleDecisionTables,
   inlineAndTypecheckRule,
   sortDerivationsTopologically,
   type ScopeModelsMap
@@ -104,8 +105,15 @@ export function compileFrontendModule(
 
   const scopeModels: ScopeModelsMap = modelFieldsMap;
 
-  // Pass 3: Inline & Typecheck Rules (guards, fieldPolicies, derivations)
+  // Pass 3: Inline & Typecheck Rules (decisionTables, guards, fieldPolicies, derivations)
   const rawRules = (raw["rules"] as JsonObj | undefined) ?? {};
+  const compiledDecisionTables = compileModuleDecisionTables(
+    rawRules["decisionTables"] as JsonObj | undefined,
+    libraries,
+    scopeModels,
+    requiredExtensions,
+    "rules.decisionTables"
+  );
   const rawGuards = (rawRules["guards"] as JsonObj | undefined) ?? {};
   const rawPolicies = (rawRules["fieldPolicies"] as JsonObj | undefined) ?? {};
   const rawDerivations = (rawRules["derivations"] as JsonObj | undefined) ?? {};
@@ -117,7 +125,8 @@ export function compileFrontendModule(
       libraries,
       scopeModels,
       requiredExtensions,
-      `rules.guards.${gName}`
+      `rules.guards.${gName}`,
+      compiledDecisionTables
     ).ast;
   }
 
@@ -144,13 +153,13 @@ export function compileFrontendModule(
     let inheritedErrorKey: string | undefined;
 
     const visibleWhen = pRaw["visibleWhen"] !== undefined
-      ? inlineAndTypecheckRule(pRaw["visibleWhen"], libraries, scopeModels, requiredExtensions, `fieldPolicies.${policyTarget}.visibleWhen`).ast
+      ? inlineAndTypecheckRule(pRaw["visibleWhen"], libraries, scopeModels, requiredExtensions, `fieldPolicies.${policyTarget}.visibleWhen`, compiledDecisionTables).ast
       : undefined;
     const editableWhen = pRaw["editableWhen"] !== undefined
-      ? inlineAndTypecheckRule(pRaw["editableWhen"], libraries, scopeModels, requiredExtensions, `fieldPolicies.${policyTarget}.editableWhen`).ast
+      ? inlineAndTypecheckRule(pRaw["editableWhen"], libraries, scopeModels, requiredExtensions, `fieldPolicies.${policyTarget}.editableWhen`, compiledDecisionTables).ast
       : undefined;
     const requiredWhen = pRaw["requiredWhen"] !== undefined
-      ? inlineAndTypecheckRule(pRaw["requiredWhen"], libraries, scopeModels, requiredExtensions, `fieldPolicies.${policyTarget}.requiredWhen`).ast
+      ? inlineAndTypecheckRule(pRaw["requiredWhen"], libraries, scopeModels, requiredExtensions, `fieldPolicies.${policyTarget}.requiredWhen`, compiledDecisionTables).ast
       : undefined;
     let validWhen: JsonLogicAst | undefined;
     if (pRaw["validWhen"] !== undefined) {
@@ -159,7 +168,8 @@ export function compileFrontendModule(
         libraries,
         scopeModels,
         requiredExtensions,
-        `fieldPolicies.${policyTarget}.validWhen`
+        `fieldPolicies.${policyTarget}.validWhen`,
+        compiledDecisionTables
       );
       validWhen = res.ast;
       inheritedErrorKey = res.defaultErrorKey;
@@ -197,7 +207,8 @@ export function compileFrontendModule(
       libraries,
       scopeModels,
       requiredExtensions,
-      `rules.derivations.${derivTarget}`
+      `rules.derivations.${derivTarget}`,
+      compiledDecisionTables
     ).ast;
   }
 
@@ -577,6 +588,7 @@ export function compileFrontendModule(
     machines: { [UI_MACHINE_ID]: uiMachine },
     bindings,
     fieldPolicies,
+    decisionTables: compiledDecisionTables,
     adapterPlans: {
       openapiCalls,
       urlRoutes,

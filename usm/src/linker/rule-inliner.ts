@@ -1,9 +1,16 @@
 import type {
+  CompiledDecisionTablePlan,
   CompiledFieldDescriptor,
   FieldType,
   JsonLogicAst,
   JsonObj
 } from "../kernel/skeleton-types.js";
+import {
+  bindDecisionTableParams,
+  compileDecisionTablePlan,
+  type DecisionInputColumnSpec,
+  type ValidatedLibraryDecisionTable
+} from "./decision-table-compiler.js";
 import { SkeletonCompileError } from "./errors.js";
 import type { ValidatedLibraryRule, ValidatedRuleLibrary } from "./rule-library.js";
 
@@ -21,10 +28,25 @@ export function inlineAndTypecheckRule(
   libraries: Readonly<Record<string, ValidatedRuleLibrary>>,
   scopeModels: ScopeModelsMap,
   requiredExtensionsOut: Set<string>,
-  location: string
+  location: string,
+  localDecisionTables?: Readonly<Record<string, CompiledDecisionTablePlan>>
 ): InlinedRuleResult {
   if (rawExpr && typeof rawExpr === "object" && !Array.isArray(rawExpr)) {
     const obj = rawExpr as JsonObj;
+    if (typeof obj["$useDecision"] === "string") {
+      const boundPlan = resolveAndBindDecisionTableRef(
+        obj["$useDecision"],
+        (obj["with"] as JsonObj | undefined) ?? {},
+        libraries,
+        localDecisionTables,
+        scopeModels,
+        requiredExtensionsOut,
+        location
+      );
+      const astNode = { evalDecision: boundPlan as unknown as JsonLogicAst };
+      typecheckAstNode(astNode, scopeModels, requiredExtensionsOut, location);
+      return { ast: astNode };
+    }
     if (typeof obj["$useRule"] === "string") {
       const ruleRef = obj["$useRule"];
       const libRule = resolveLibraryRule(libraries, ruleRef, location);
@@ -44,7 +66,8 @@ export function inlineAndTypecheckRule(
           libraries,
           scopeModels,
           requiredExtensionsOut,
-          `${location}.with.${paramName}`
+          `${location}.with.${paramName}`,
+          localDecisionTables
         ).ast;
         const inferredArgType = inferExpressionType(boundExpr, scopeModels, `${location}.with.${paramName}`);
         if (inferredArgType && !areTypesCompatible(inferredArgType, paramSpec.type)) {
@@ -73,7 +96,8 @@ export function inlineAndTypecheckRule(
           libraries,
           scopeModels,
           requiredExtensionsOut,
-          `${location}.with.${k}`
+          `${location}.with.${k}`,
+          localDecisionTables
         ).ast;
       }
 
@@ -86,7 +110,14 @@ export function inlineAndTypecheckRule(
     }
   }
 
-  const expanded = expandNestedUseRules(rawExpr, libraries, scopeModels, requiredExtensionsOut, location);
+  const expanded = expandNestedUseRules(
+    rawExpr,
+    libraries,
+    scopeModels,
+    requiredExtensionsOut,
+    location,
+    localDecisionTables
+  );
   typecheckAstNode(expanded, scopeModels, requiredExtensionsOut, location);
   return { ast: expanded };
 }
@@ -96,23 +127,38 @@ function expandNestedUseRules(
   libraries: Readonly<Record<string, ValidatedRuleLibrary>>,
   scopeModels: ScopeModelsMap,
   requiredExtensionsOut: Set<string>,
-  location: string
+  location: string,
+  localDecisionTables?: Readonly<Record<string, CompiledDecisionTablePlan>>
 ): JsonLogicAst {
   if (node === null || typeof node !== "object") {
     return (node ?? null) as JsonLogicAst;
   }
   if (Array.isArray(node)) {
     return node.map((item, idx) =>
-      expandNestedUseRules(item, libraries, scopeModels, requiredExtensionsOut, `${location}[${idx}]`)
+      expandNestedUseRules(item, libraries, scopeModels, requiredExtensionsOut, `${location}[${idx}]`, localDecisionTables)
     );
   }
   const obj = node as JsonObj;
-  if (typeof obj["$useRule"] === "string") {
-    return inlineAndTypecheckRule(obj, libraries, scopeModels, requiredExtensionsOut, location).ast;
+  if (typeof obj["$useRule"] === "string" || typeof obj["$useDecision"] === "string") {
+    return inlineAndTypecheckRule(
+      obj,
+      libraries,
+      scopeModels,
+      requiredExtensionsOut,
+      location,
+      localDecisionTables
+    ).ast;
   }
   const out: Record<string, JsonLogicAst> = {};
   for (const [op, val] of Object.entries(obj)) {
-    out[op] = expandNestedUseRules(val, libraries, scopeModels, requiredExtensionsOut, `${location}.${op}`);
+    out[op] = expandNestedUseRules(
+      val,
+      libraries,
+      scopeModels,
+      requiredExtensionsOut,
+      `${location}.${op}`,
+      localDecisionTables
+    );
   }
   return out;
 }
@@ -202,6 +248,18 @@ function typecheckAstNode(
   if (op === "var") {
     const varPath = Array.isArray(args) ? String(args[0] ?? "") : String(args ?? "");
     resolveVarFieldType(varPath, scopeModels, location);
+    return;
+  }
+
+  if (op === "evalDecision") {
+    const plan = args as unknown as CompiledDecisionTablePlan;
+    for (const row of plan.rows) {
+      typecheckAstNode(row.conditionAst, scopeModels, requiredExtensionsOut, `${location}.row(${row.id}).when`);
+      typecheckAstNode(row.resultAst, scopeModels, requiredExtensionsOut, `${location}.row(${row.id}).then`);
+    }
+    if (plan.defaultResultAst !== undefined) {
+      typecheckAstNode(plan.defaultResultAst, scopeModels, requiredExtensionsOut, `${location}.defaultResult`);
+    }
     return;
   }
 
@@ -310,6 +368,13 @@ function inferExpressionType(
     const varPath = Array.isArray(args) ? String(args[0] ?? "") : String(args ?? "");
     return resolveVarFieldType(varPath, scopeModels, location);
   }
+  if (op === "evalDecision") {
+    const plan = args as unknown as CompiledDecisionTablePlan;
+    if (plan.hitPolicy === "SUM") return "number";
+    if (plan.hitPolicy === "COLLECT") return "array";
+    const firstRow = plan.rows[0];
+    return firstRow ? inferExpressionType(firstRow.resultAst, scopeModels, location) : undefined;
+  }
   if (op === "len" || op === "count") return "integer";
   if (op === "cat" || op === "substr") return "string";
   if (op === "sum" || op === "sumMap" || op === "+" || op === "-" || op === "*" || op === "/") return "number";
@@ -410,4 +475,182 @@ function collectReferencedFieldsOnRoots(
   for (const child of Object.values(obj)) {
     collectReferencedFieldsOnRoots(child, rootAliases, out);
   }
+}
+
+export function resolveAndBindDecisionTableRef(
+  tableRef: string,
+  withArgs: JsonObj,
+  libraries: Readonly<Record<string, ValidatedRuleLibrary>>,
+  localDecisionTables: Readonly<Record<string, CompiledDecisionTablePlan>> | undefined,
+  scopeModels: ScopeModelsMap,
+  requiredExtensionsOut: Set<string>,
+  location: string
+): CompiledDecisionTablePlan {
+  if (!tableRef.includes(".")) {
+    const local = localDecisionTables?.[tableRef];
+    if (!local) {
+      throw new SkeletonCompileError(
+        "UNKNOWN_RULE_REFERENCE",
+        `Unknown local decisionTable '${tableRef}'`,
+        location
+      );
+    }
+    return local;
+  }
+
+  const dotIdx = tableRef.indexOf(".");
+  const alias = tableRef.slice(0, dotIdx);
+  const name = tableRef.slice(dotIdx + 1);
+  const lib = libraries[alias];
+  if (!lib) {
+    throw new SkeletonCompileError(
+      "UNKNOWN_RULE_REFERENCE",
+      `Unknown ruleLibrary alias '${alias}' in decisionTable ref '${tableRef}'`,
+      location
+    );
+  }
+  const libTable: ValidatedLibraryDecisionTable | undefined = lib.decisionTables[name];
+  if (!libTable) {
+    throw new SkeletonCompileError(
+      "UNKNOWN_RULE_REFERENCE",
+      `DecisionTable '${name}' not found in ruleLibrary '${lib.library}'`,
+      location
+    );
+  }
+
+  for (const [paramName, paramSpec] of Object.entries(libTable.params)) {
+    if (!Object.hasOwn(withArgs, paramName)) {
+      throw new SkeletonCompileError(
+        "RULE_PARAM_MISMATCH",
+        `Missing required input parameter '${paramName}' for decisionTable '${tableRef}'`,
+        location
+      );
+    }
+    const boundExpr = inlineAndTypecheckRule(
+      withArgs[paramName],
+      libraries,
+      scopeModels,
+      requiredExtensionsOut,
+      `${location}.with.${paramName}`,
+      localDecisionTables
+    ).ast;
+    const inferredType = inferExpressionType(boundExpr, scopeModels, `${location}.with.${paramName}`);
+    if (inferredType && !areTypesCompatible(inferredType, paramSpec.type)) {
+      throw new SkeletonCompileError(
+        "RULE_PARAM_TYPE_MISMATCH",
+        `DecisionTable '${tableRef}' input '${paramName}' expects '${paramSpec.type}', got '${inferredType}'`,
+        `${location}.with.${paramName}`
+      );
+    }
+  }
+
+  for (const supplied of Object.keys(withArgs)) {
+    if (!Object.hasOwn(libTable.params, supplied)) {
+      throw new SkeletonCompileError(
+        "RULE_PARAM_MISMATCH",
+        `Unknown input parameter '${supplied}' passed to decisionTable '${tableRef}'`,
+        location
+      );
+    }
+  }
+
+  const bindings: Record<string, JsonLogicAst> = {};
+  for (const [k, v] of Object.entries(withArgs)) {
+    bindings[k] = inlineAndTypecheckRule(
+      v,
+      libraries,
+      scopeModels,
+      requiredExtensionsOut,
+      `${location}.with.${k}`,
+      localDecisionTables
+    ).ast;
+  }
+
+  return bindDecisionTableParams(libTable.plan, bindings, substituteRuleParams);
+}
+
+export function compileModuleDecisionTables(
+  rawTables: JsonObj | undefined,
+  libraries: Readonly<Record<string, ValidatedRuleLibrary>>,
+  scopeModels: ScopeModelsMap,
+  requiredExtensionsOut: Set<string>,
+  locationPrefix = "rules.decisionTables"
+): Record<string, CompiledDecisionTablePlan> {
+  const compiled: Record<string, CompiledDecisionTablePlan> = {};
+  if (!rawTables) return compiled;
+
+  for (const [tableName, rawTableVal] of Object.entries(rawTables)) {
+    const rawTable = rawTableVal as JsonObj;
+    const loc = `${locationPrefix}.${tableName}`;
+
+    // Option A: Re-export / bind a parameterized RuleLibrary decisionTable
+    if (typeof rawTable["$useDecision"] === "string") {
+      compiled[tableName] = {
+        ...resolveAndBindDecisionTableRef(
+          rawTable["$useDecision"],
+          (rawTable["with"] as JsonObj | undefined) ?? {},
+          libraries,
+          compiled,
+          scopeModels,
+          requiredExtensionsOut,
+          loc
+        ),
+        id: tableName
+      };
+      continue;
+    }
+
+    // Option B: Inline module decisionTable binding expressions directly against scopeModels
+    const rawInputs = (rawTable["inputs"] as JsonObj | undefined) ?? {};
+    const columns: DecisionInputColumnSpec[] = [];
+    for (const [colName, colSpecRaw] of Object.entries(rawInputs)) {
+      const colLoc = `${loc}.inputs.${colName}`;
+      const colObj =
+        colSpecRaw && typeof colSpecRaw === "object" && !Array.isArray(colSpecRaw)
+          ? (colSpecRaw as JsonObj)
+          : undefined;
+      const hasExplicitExpr = Boolean(colObj && Object.hasOwn(colObj, "expr"));
+      const exprRaw = hasExplicitExpr
+        ? colObj!["expr"]
+        : typeof colSpecRaw === "string"
+          ? { var: colSpecRaw }
+          : colSpecRaw;
+      const compiledExpr = inlineAndTypecheckRule(
+        exprRaw,
+        libraries,
+        scopeModels,
+        requiredExtensionsOut,
+        colLoc,
+        compiled
+      ).ast;
+      const explicitType = hasExplicitExpr ? (colObj!["type"] as FieldType | undefined) : undefined;
+      const inferredType =
+        explicitType ?? inferExpressionType(compiledExpr, scopeModels, colLoc) ?? "string";
+
+      columns.push({
+        name: colName,
+        type: inferredType,
+        expr: compiledExpr
+      });
+    }
+
+    if (columns.length === 0) {
+      throw new SkeletonCompileError(
+        "INVALID_DECISION_CELL",
+        `Decision table '${tableName}' must declare at least one input column`,
+        `${loc}.inputs`
+      );
+    }
+
+    compiled[tableName] = compileDecisionTablePlan({
+      tableId: tableName,
+      rawTable,
+      columns,
+      compileResultExpr: (rawThen, thenLoc) =>
+        inlineAndTypecheckRule(rawThen, libraries, scopeModels, requiredExtensionsOut, thenLoc, compiled).ast,
+      location: loc
+    });
+  }
+
+  return compiled;
 }

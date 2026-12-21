@@ -1,6 +1,10 @@
 import { deepEqual } from "../kernel/delta-projector.js";
 import { evalJsonLogic } from "../kernel/json-logic.js";
 import type { FieldType, JsonLogicAst, JsonObj } from "../kernel/skeleton-types.js";
+import {
+  compileAndVerifyLibraryDecisionTable,
+  type ValidatedLibraryDecisionTable
+} from "./decision-table-compiler.js";
 import { SkeletonCompileError } from "./errors.js";
 
 export interface ValidatedLibraryRule {
@@ -15,6 +19,7 @@ export interface ValidatedRuleLibrary {
   readonly library: string;
   readonly version: string;
   readonly rules: Readonly<Record<string, ValidatedLibraryRule>>;
+  readonly decisionTables: Readonly<Record<string, ValidatedLibraryDecisionTable>>;
 }
 
 export function compileAndVerifyRuleLibrary(raw: JsonObj, sourceLabel = "RuleLibrary"): ValidatedRuleLibrary {
@@ -28,11 +33,17 @@ export function compileAndVerifyRuleLibrary(raw: JsonObj, sourceLabel = "RuleLib
   const libraryName = String(raw["library"] ?? "");
   const version = String(raw["version"] ?? "");
   const rawRules = (raw["rules"] as JsonObj | undefined) ?? {};
-  if (!libraryName || Object.keys(rawRules).length === 0) {
-    throw new SkeletonCompileError("INVALID_MODULE_HEADER", "RuleLibrary requires 'library' and non-empty 'rules'", sourceLabel);
+  const rawTables = (raw["decisionTables"] as JsonObj | undefined) ?? {};
+  if (!libraryName || (Object.keys(rawRules).length === 0 && Object.keys(rawTables).length === 0)) {
+    throw new SkeletonCompileError(
+      "INVALID_MODULE_HEADER",
+      "RuleLibrary requires 'library' and non-empty 'rules' or 'decisionTables'",
+      sourceLabel
+    );
   }
 
   const compiledRules: Record<string, ValidatedLibraryRule> = {};
+  const compiledTables: Record<string, ValidatedLibraryDecisionTable> = {};
 
   for (const [ruleName, ruleDefRaw] of Object.entries(rawRules)) {
     const ruleDef = ruleDefRaw as JsonObj;
@@ -85,10 +96,19 @@ export function compileAndVerifyRuleLibrary(raw: JsonObj, sourceLabel = "RuleLib
     };
   }
 
+  for (const [tableName, tableRawVal] of Object.entries(rawTables)) {
+    compiledTables[tableName] = compileAndVerifyLibraryDecisionTable(
+      libraryName,
+      tableName,
+      tableRawVal as JsonObj
+    );
+  }
+
   return {
     library: libraryName,
     version,
-    rules: compiledRules
+    rules: compiledRules,
+    decisionTables: compiledTables
   };
 }
 

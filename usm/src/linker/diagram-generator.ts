@@ -77,8 +77,25 @@ function buildStateDiagram(machine: CompiledMachinePlan): string {
     const timerByIntent = new Map((node.timers ?? []).map((t) => [t.intent, t]));
 
     for (const tr of Object.values(node.transitions)) {
-      const toSafe = sanitizeNodeId(tr.targetState);
       const tmr = timerByIntent.get(tr.intent);
+      if (tr.decide) {
+        for (const br of Object.values(tr.decide.branches)) {
+          const bSafe = sanitizeNodeId(br.targetState);
+          const bTags: string[] = [`decide:${br.outcomeKey}`];
+          if (tr.advertisedOperationId) bTags.push(`op:${tr.advertisedOperationId}`);
+          if (tmr) bTags.push(`SLA:${tmr.afterIso}`);
+          for (const eff of [...tr.effects, ...br.effects]) {
+            bTags.push(eff.kind === "outbox" ? `emit:${eff.effectId}` : `call:${eff.portId}`);
+          }
+          const bEdge = `    ${fromSafe} --> ${bSafe} : ${tr.intent} (${bTags.join(", ")})`;
+          if (!seenEdges.has(bEdge)) {
+            seenEdges.add(bEdge);
+            lines.push(bEdge);
+          }
+        }
+        continue;
+      }
+      const toSafe = sanitizeNodeId(tr.targetState);
       const tags: string[] = [];
       if (tr.advertisedOperationId) tags.push(`op:${tr.advertisedOperationId}`);
       if (tmr) tags.push(`SLA:${tmr.afterIso}`);

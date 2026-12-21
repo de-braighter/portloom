@@ -75,8 +75,10 @@ export async function runUsmCli(argv: readonly string[], io: CliIo = DEFAULT_IO)
           const doc = parseYaml(readFileSync(abs, "utf8")) as JsonObj;
           if (doc["kind"] === "RuleLibrary") {
             const lib = verifyRuleLibraryFile(abs);
+            const tableCount = Object.keys(lib.decisionTables).length;
+            const suffix = tableCount > 0 ? `, ${tableCount} decision tables` : "";
             io.stdout(
-              `OK [RuleLibrary] ${lib.library}@${lib.version} (${Object.keys(lib.rules).length} rules verified)`
+              `OK [RuleLibrary] ${lib.library}@${lib.version} (${Object.keys(lib.rules).length} rules${suffix} verified)`
             );
           } else {
             const skel = compileFromFile(abs);

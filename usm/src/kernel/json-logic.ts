@@ -1,5 +1,6 @@
+import { evaluateDecisionTable } from "./decision-engine.js";
 import type { ExtensionPort } from "./ports.js";
-import type { JsonLogicAst, JsonObj } from "./skeleton-types.js";
+import type { CompiledDecisionTablePlan, JsonLogicAst, JsonObj } from "./skeleton-types.js";
 
 export function getPathValue(root: unknown, dottedPath: string): unknown {
   if (dottedPath === "") return root;
@@ -93,6 +94,12 @@ export function evalJsonLogic(
     return list.length % 2 === 1
       ? evalJsonLogic(list[list.length - 1]!, scope, extensions)
       : null;
+  }
+
+  // Inline compiled DMN Decision Table evaluation (preserves lazy row condition & result evaluation!)
+  if (op === "evalDecision") {
+    const plan = rawArgs as unknown as CompiledDecisionTablePlan;
+    return evaluateDecisionTable(plan, scope, extensions).outcome;
   }
 
   const argsList = Array.isArray(rawArgs)

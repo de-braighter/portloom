@@ -3,12 +3,12 @@
 TypeScript / Node.js 24 Referenzimplementierung der in [`../docs/usm-architecture/`](../docs/usm-architecture/README.md) spezifizierten Architektur:
 
 1. **`src/kernel/` (0 externe Abhängigkeiten, 0 I/O):**
-   * `SkeletonMachine` (7-Takte-Ausführungsmaschine für Backend-Aggregate **und** hierarchische Frontend-Statecharts)
-   * `JsonLogicEval` (deterministischer AST-Auswerter inkl. `len`, `count`, `sum`, `sumMap`)
+   * `SkeletonMachine` (7-Takte-Ausführungsmaschine für Backend-Aggregate, regelgesteuerte Multi-Branch-State-Transitions `decide` **und** hierarchische Frontend-Statecharts)
+   * `DecisionEngine` & `JsonLogicEval` (eingebaute DMN-artige Business-Rule-Engine mit Hit-Policies `FIRST`, `UNIQUE`, `COLLECT`, `SUM`, regulatorischem `DecisionExecutionTrace` / `matchedRuleIds` sowie deterministischem JSONLogic-AST-Auswerter inkl. `len`, `count`, `sum`, `sumMap`)
    * `DeltaProjector` (zielschema-gefilterter `1:1 + Delta`-Mapper + strukturelles Feld-Diff)
    * `AffordanceCalc` (automatische HATEOAS-light-`_actions`-Berechnung & UI-Guard-Auswertung)
 2. **`src/linker/` (5-stufiger Build-Time `SkeletonCompiler`):**
-   * Faltet `RuleLibrary` (`$useRule` + eingebettete Selbsttests), `OpenAPI 3.1` und `BackendModule` / `FrontendModule` in ein unveränderliches `ApplicationSkeleton` und beweist statisch alle 7 Garantien.
+   * Faltet `RuleLibrary` (`$useRule`, `$useDecision`, FEEL-lite-Entscheidungstabellen + eingebettete Selbsttests), `OpenAPI 3.1` und `BackendModule` / `FrontendModule` in ein unveränderliches `ApplicationSkeleton` und beweist statisch alle Garantien inkl. Decision-Table-Vollständigkeit, Abschattungsfreiheit und Branch-Exhaustiveness.
 3. **`src/adapters/` (Austauschbare Standard-Capability-Adapter):**
    * **Common / Headless:** `InMemoryStateStoreAdapter`, `ImmediateUnitOfWorkAdapter`, `RecordingEffectAdapter`, `DeterministicContextAdapter`, `MapExtensionAdapter`
    * **Backend (Node 24):**

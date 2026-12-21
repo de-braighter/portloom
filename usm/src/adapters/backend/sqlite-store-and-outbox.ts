@@ -71,7 +71,8 @@ export function generateSchemaDdl(skeleton: ApplicationSkeleton): string[] {
       "state" TEXT NOT NULL,
       "principal_subject" TEXT NOT NULL,
       "timestamp" TEXT NOT NULL,
-      "diff_json" TEXT NOT NULL
+      "diff_json" TEXT NOT NULL,
+      "decision_trace_json" TEXT
     )`,
     `CREATE TABLE IF NOT EXISTS "usm_timers" (
       "id" TEXT PRIMARY KEY,
@@ -345,7 +346,10 @@ export class GenericSqliteJsonStoreAdapter implements StateStorePort {
       state: String(r["state"]),
       principalSubject: String(r["principal_subject"]),
       timestamp: String(r["timestamp"]),
-      diff: JSON.parse(String(r["diff_json"])) as JsonObj
+      diff: JSON.parse(String(r["diff_json"])) as JsonObj,
+      ...(typeof r["decision_trace_json"] === "string" && r["decision_trace_json"]
+        ? { decisionTrace: JSON.parse(r["decision_trace_json"]) }
+        : {})
     }));
   }
 
@@ -382,8 +386,8 @@ export class GenericSqliteJsonStoreAdapter implements StateStorePort {
       .prepare(
         `INSERT INTO "usm_audit_log" (
           "id", "model_id", "aggregate_id", "version", "intent",
-          "state", "principal_subject", "timestamp", "diff_json"
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
+          "state", "principal_subject", "timestamp", "diff_json", "decision_trace_json"
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
       )
       .run(
         generateUuidV7(),
@@ -394,7 +398,8 @@ export class GenericSqliteJsonStoreAdapter implements StateStorePort {
         audit.state,
         audit.principalSubject,
         audit.timestamp,
-        JSON.stringify(diff)
+        JSON.stringify(diff),
+        audit.decisionTrace ? JSON.stringify(audit.decisionTrace) : null
       );
   }
 

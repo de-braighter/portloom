@@ -33,7 +33,12 @@
           "type": "object",
           "minProperties": 1,
           "maxProperties": 1,
-          "not": { "required": ["$useRule"] },
+          "not": {
+            "anyOf": [
+              { "required": ["$useRule"] },
+              { "required": ["$useDecision"] }
+            ]
+          },
           "additionalProperties": { "$ref": "#/$defs/JsonLogicNode" }
         }
       ]
@@ -55,10 +60,26 @@
       },
       "additionalProperties": false
     },
+    "DecisionTableInvocation": {
+      "description": "Aufruf einer lokalen oder aus einer RuleLibrary eingebundenen DMN-Entscheidungstabelle.",
+      "type": "object",
+      "required": ["$useDecision"],
+      "properties": {
+        "$useDecision": {
+          "$ref": "#/$defs/Identifier"
+        },
+        "with": {
+          "type": "object",
+          "additionalProperties": { "$ref": "#/$defs/RuleExpression" }
+        }
+      },
+      "additionalProperties": false
+    },
     "RuleExpression": {
-      "description": "Entweder ein direkter JSONLogic-Ausdruck oder ein parametrisierter Regelbibliotheks-Aufruf.",
+      "description": "Direkter JSONLogic-Ausdruck, Regelbibliotheks-Aufruf ($useRule) oder Entscheidungstabellen-Aufruf ($useDecision).",
       "oneOf": [
         { "$ref": "#/$defs/LibraryRuleInvocation" },
+        { "$ref": "#/$defs/DecisionTableInvocation" },
         { "$ref": "#/$defs/JsonLogicNode" }
       ]
     },
@@ -87,9 +108,9 @@
       "additionalProperties": false
     },
     "RuleLibrary": {
-      "description": "Eigenstaendige, projektuebergreifend wiederverwendbare Bibliothek parametrisierter JSONLogic-Regeln inkl. Selbsttests.",
+      "description": "Eigenstaendige, projektuebergreifend wiederverwendbare Bibliothek parametrisierter JSONLogic-Regeln und DMN-Entscheidungstabellen inkl. Selbsttests.",
       "type": "object",
-      "required": ["usmVersion", "kind", "library", "version", "rules"],
+      "required": ["usmVersion", "kind", "library", "version"],
       "properties": {
         "$schema": { "type": "string" },
         "usmVersion": { "const": "1.0" },
@@ -101,6 +122,68 @@
           "type": "object",
           "minProperties": 1,
           "additionalProperties": { "$ref": "#/$defs/LibraryRuleDefinition" }
+        },
+        "decisionTables": {
+          "type": "object",
+          "minProperties": 1,
+          "additionalProperties": { "$ref": "#/$defs/DecisionTableDefinition" }
+        }
+      },
+      "additionalProperties": false
+    },
+    "DecisionTableDefinition": {
+      "description": "DMN-inspirierte Entscheidungstabelle mit FEEL-lite-Zellsyntax und Hit-Policies FIRST, UNIQUE, COLLECT oder SUM.",
+      "type": "object",
+      "properties": {
+        "description": { "type": "string" },
+        "$useDecision": { "$ref": "#/$defs/Identifier" },
+        "with": {
+          "type": "object",
+          "additionalProperties": { "$ref": "#/$defs/RuleExpression" }
+        },
+        "hitPolicy": {
+          "enum": ["FIRST", "UNIQUE", "COLLECT", "SUM"],
+          "default": "FIRST"
+        },
+        "inputs": {
+          "type": "object"
+        },
+        "returns": {
+          "enum": ["boolean", "number", "integer", "string", "array", "object"]
+        },
+        "defaultResult": {},
+        "rows": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "object",
+            "required": ["then"],
+            "properties": {
+              "id": { "$ref": "#/$defs/Identifier" },
+              "annotation": { "type": "string" },
+              "when": { "type": "object" },
+              "then": {}
+            },
+            "additionalProperties": false
+          }
+        },
+        "tests": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "object",
+            "required": ["name", "given", "expect"],
+            "properties": {
+              "name": { "type": "string" },
+              "given": { "type": "object" },
+              "expect": {},
+              "expectMatchedRules": {
+                "type": "array",
+                "items": { "type": "string" }
+              }
+            },
+            "additionalProperties": false
+          }
         }
       },
       "additionalProperties": false
@@ -307,6 +390,7 @@
               "additionalProperties": { "$ref": "#/$defs/RuleExpression" }
             },
             "invokeOutbound": { "type": "array", "items": { "$ref": "#/$defs/Identifier" } },
+            "decide": { "$ref": "#/$defs/TransitionDecideBlock" },
             "emitEvent": { "$ref": "#/$defs/Identifier" }
           },
           "additionalProperties": false
@@ -341,12 +425,46 @@
       },
       "additionalProperties": false
     },
+    "TransitionDecideBlock": {
+      "description": "Regelgesteuerte Multi-Branch-Zustandsverzweigung auf Basis einer Entscheidungstabelle oder eines Regelausdrucks.",
+      "type": "object",
+      "required": ["branches"],
+      "properties": {
+        "table": { "$ref": "#/$defs/Identifier" },
+        "$useDecision": { "$ref": "#/$defs/Identifier" },
+        "with": {
+          "type": "object",
+          "additionalProperties": { "$ref": "#/$defs/RuleExpression" }
+        },
+        "expr": { "$ref": "#/$defs/RuleExpression" },
+        "traceField": { "$ref": "#/$defs/Identifier" },
+        "outcomeField": { "$ref": "#/$defs/Identifier" },
+        "branches": {
+          "type": "object",
+          "minProperties": 1,
+          "additionalProperties": {
+            "type": "object",
+            "required": ["target"],
+            "properties": {
+              "target": { "$ref": "#/$defs/Identifier" },
+              "computed": {
+                "type": "object",
+                "additionalProperties": { "$ref": "#/$defs/RuleExpression" }
+              },
+              "emitEvent": { "$ref": "#/$defs/Identifier" }
+            },
+            "additionalProperties": false
+          }
+        }
+      },
+      "additionalProperties": false
+    },
     "BackendTransition": {
       "type": "object",
-      "required": ["target"],
       "properties": {
         "command": { "$ref": "#/$defs/Identifier" },
         "target": { "$ref": "#/$defs/Identifier" },
+        "decide": { "$ref": "#/$defs/TransitionDecideBlock" },
         "accessPolicy": { "$ref": "#/$defs/Identifier" },
         "guard": { "$ref": "#/$defs/Identifier" },
         "invariants": { "type": "array", "items": { "$ref": "#/$defs/Identifier" } },
@@ -364,6 +482,10 @@
     "BackendRuleSet": {
       "type": "object",
       "properties": {
+        "decisionTables": {
+          "type": "object",
+          "additionalProperties": { "$ref": "#/$defs/DecisionTableDefinition" }
+        },
         "accessPolicies": {
           "type": "object",
           "additionalProperties": { "$ref": "#/$defs/RuleExpression" }
@@ -542,6 +664,10 @@
     "FrontendRuleSet": {
       "type": "object",
       "properties": {
+        "decisionTables": {
+          "type": "object",
+          "additionalProperties": { "$ref": "#/$defs/DecisionTableDefinition" }
+        },
         "guards": {
           "type": "object",
           "additionalProperties": { "$ref": "#/$defs/RuleExpression" }

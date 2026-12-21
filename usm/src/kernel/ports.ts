@@ -18,6 +18,13 @@ export interface EmittedEffectRecord {
   readonly payload: JsonObj;
 }
 
+export interface DecisionExecutionTrace {
+  readonly tableId: string;
+  readonly hitPolicy: "FIRST" | "UNIQUE" | "COLLECT" | "SUM";
+  readonly outcome: unknown;
+  readonly matchedRuleIds: readonly string[];
+}
+
 export type ExecutionResult<T = JsonObj> =
   | {
       readonly ok: true;
@@ -28,6 +35,7 @@ export type ExecutionResult<T = JsonObj> =
       readonly data: T;
       readonly diff: JsonObj;
       readonly emittedEffects: readonly EmittedEffectRecord[];
+      readonly decisionTrace?: DecisionExecutionTrace;
     }
   | {
       readonly ok: false;
@@ -88,6 +96,7 @@ export interface AuditHistoryEntry {
   readonly principalSubject: string;
   readonly timestamp: string;
   readonly diff: JsonObj;
+  readonly decisionTrace?: DecisionExecutionTrace;
 }
 
 export type HistoryResult =
@@ -124,6 +133,7 @@ export interface AuditWriteContext {
   readonly state: string;
   readonly principalSubject: string;
   readonly timestamp: string;
+  readonly decisionTrace?: DecisionExecutionTrace;
 }
 
 export interface StateStorePort {

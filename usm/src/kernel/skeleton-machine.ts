@@ -1,4 +1,5 @@
 import { checkFrontendTransitionAllowed, computeAllowedActions } from "./affordance-calc.js";
+import { DecisionEvaluationError, evaluateDecisionTable } from "./decision-engine.js";
 import {
   applyModelDerivations,
   computeFieldDiff,
@@ -10,6 +11,7 @@ import {
   OptimisticLockConflictError,
   type AuditHistoryEntry,
   type CapabilityBundle,
+  type DecisionExecutionTrace,
   type DispatchEnvelope,
   type DispatchPort,
   type EmittedEffectRecord,
@@ -274,9 +276,81 @@ export class SkeletonMachine implements DispatchPort, QueryPort {
           this.caps.extensions
         );
 
+        // Stroke 6b: Rule-Driven Dynamic Decision Branching (post-outbound & post-derivation!)
+        let effectiveTargetState = transition.targetState;
+        let effectiveEffects: readonly CompiledEffectPlan[] = transition.effects;
+        let decisionTrace: DecisionExecutionTrace | undefined;
+
+        if (transition.decide) {
+          const decScope: JsonObj = {
+            entity: nextData,
+            [binding.modelId]: nextData,
+            command: cleanCommand,
+            principal,
+            now
+          };
+          let outcomeVal: unknown;
+          if (transition.decide.decisionTableId) {
+            const tablePlan = this.skeleton.decisionTables?.[transition.decide.decisionTableId];
+            if (!tablePlan) {
+              throw new Error(`Compiled decisionTable '${transition.decide.decisionTableId}' missing in skeleton`);
+            }
+            decisionTrace = evaluateDecisionTable(tablePlan, decScope, this.caps.extensions);
+            outcomeVal = decisionTrace.outcome;
+          } else {
+            outcomeVal = evalJsonLogic(transition.decide.expressionAst ?? null, decScope, this.caps.extensions);
+            decisionTrace = {
+              tableId: `${transition.intent}.expr`,
+              hitPolicy: "FIRST",
+              outcome: outcomeVal,
+              matchedRuleIds: []
+            };
+          }
+
+          const outcomeKey = String(outcomeVal ?? "");
+          const branch = transition.decide.branches[outcomeKey];
+          if (!branch) {
+            return {
+              ok: false,
+              code: "STATE_CONFLICT",
+              message: `Decision outcome '${outcomeKey}' did not match any declared branch on '${transition.intent}'`,
+              currentState: currentState ?? undefined
+            };
+          }
+
+          effectiveTargetState = branch.targetState;
+          nextData[machine.stateField] = effectiveTargetState;
+          if (transition.decide.traceField) {
+            nextData[transition.decide.traceField] = [...decisionTrace.matchedRuleIds];
+          }
+          if (transition.decide.outcomeField) {
+            nextData[transition.decide.outcomeField] = outcomeVal;
+          }
+          for (const bField of branch.computedOrder) {
+            const bAst = branch.computed[bField];
+            if (bAst !== undefined) {
+              const bScope: JsonObj = {
+                entity: nextData,
+                [binding.modelId]: nextData,
+                command: cleanCommand,
+                principal,
+                now
+              };
+              nextData[bField] = evalJsonLogic(bAst, bScope, this.caps.extensions);
+            }
+          }
+          nextData = applyModelDerivations(
+            this.skeleton.models[binding.modelId],
+            nextData,
+            { principal, now },
+            this.caps.extensions
+          );
+          effectiveEffects = [...transition.effects, ...branch.effects];
+        }
+
         const diff = computeFieldDiff(isCreate ? {} : loaded.data, nextData);
 
-        // Stroke 7a & 7b: Save Atomically (incl. Audit Log) & Emit Outbox + Transactional SLA Timers
+        // Stroke 7a & 7b: Save Atomically (incl. Audit Log + Regulatory Decision Trace) & Emit Outbox + SLA Timers
         const savedVersion = await this.caps.store.save(
           binding.modelId,
           id,
@@ -285,14 +359,15 @@ export class SkeletonMachine implements DispatchPort, QueryPort {
           diff,
           {
             intent: transition.intent,
-            state: transition.targetState,
+            state: effectiveTargetState,
             principalSubject: principal.subject,
-            timestamp: now
+            timestamp: now,
+            ...(decisionTrace ? { decisionTrace } : {})
           }
         );
 
         const emittedEffects = await this.emitEffects(
-          transition.effects,
+          effectiveEffects,
           binding.modelId,
           id,
           savedVersion,
@@ -303,7 +378,7 @@ export class SkeletonMachine implements DispatchPort, QueryPort {
         );
 
         // Cancel previous state's SLA timers on state exit
-        if (!isCreate && currentState && currentState !== transition.targetState) {
+        if (!isCreate && currentState && currentState !== effectiveTargetState) {
           const prevTimers = machine.states[currentState]?.timers;
           if (prevTimers && prevTimers.length > 0) {
             const cancelPayload: JsonObj = { state: currentState, targetId: id };
@@ -324,8 +399,8 @@ export class SkeletonMachine implements DispatchPort, QueryPort {
         }
 
         // Arm new state's SLA timers on state entry
-        if (isCreate || currentState !== transition.targetState) {
-          const nextTimers = machine.states[transition.targetState]?.timers;
+        if (isCreate || currentState !== effectiveTargetState) {
+          const nextTimers = machine.states[effectiveTargetState]?.timers;
           for (const tmr of nextTimers ?? []) {
             const baseMs = Number.isFinite(Date.parse(now)) ? Date.parse(now) : Date.now();
             const dueAt = new Date(baseMs + tmr.delayMs).toISOString();
@@ -370,10 +445,11 @@ export class SkeletonMachine implements DispatchPort, QueryPort {
           status: isCreate ? "CREATED" : "OK",
           id,
           version: savedVersion,
-          state: transition.targetState,
+          state: effectiveTargetState,
           data: responseData,
           diff,
-          emittedEffects
+          emittedEffects,
+          ...(decisionTrace ? { decisionTrace } : {})
         };
       });
     } catch (err) {
@@ -382,6 +458,14 @@ export class SkeletonMachine implements DispatchPort, QueryPort {
           ok: false,
           code: "VERSION_CONFLICT",
           message: err.message
+        };
+      }
+      if (err instanceof DecisionEvaluationError) {
+        return {
+          ok: false,
+          code: "INVARIANT_VIOLATION",
+          message: err.message,
+          violations: [{ errorKey: err.errorKey }]
         };
       }
       throw err;

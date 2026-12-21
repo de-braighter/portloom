@@ -1,6 +1,8 @@
 import type {
   ApplicationSkeleton,
   CompiledBindingPlan,
+  CompiledDecisionBranchPlan,
+  CompiledDecisionTablePlan,
   CompiledEffectPlan,
   CompiledEventTriggerPlan,
   CompiledExternalCallPlan,
@@ -12,6 +14,7 @@ import type {
   CompiledReadPolicyPlan,
   CompiledStateNodePlan,
   CompiledTimerPlan,
+  CompiledTransitionDecidePlan,
   CompiledTransitionPlan,
   HttpCallPlan,
   JsonLogicAst,
@@ -21,7 +24,9 @@ import type {
 } from "../kernel/skeleton-types.js";
 import { SkeletonCompileError } from "./errors.js";
 import {
+  compileModuleDecisionTables,
   inlineAndTypecheckRule,
+  resolveAndBindDecisionTableRef,
   sortDerivationsTopologically,
   type ScopeModelsMap
 } from "./rule-inliner.js";
@@ -70,6 +75,8 @@ export function compileBackendModule(
   const rawInvariants = (rawRules["invariants"] as JsonObj | undefined) ?? {};
   const rawDerivations = (rawRules["derivations"] as JsonObj | undefined) ?? {};
   const rawReadPolicies = (rawRules["readPolicies"] as JsonObj | undefined) ?? {};
+  const rawDecisionTables = (rawRules["decisionTables"] as JsonObj | undefined) ?? {};
+  const compiledDecisionTables: Record<string, CompiledDecisionTablePlan> = {};
   const rawInboundSection = (raw["inbound"] as JsonObj | undefined) ?? {};
   const rawInbound = (rawInboundSection["openapiBindings"] as JsonObj | undefined) ?? {};
   const rawEventBindings = (rawInboundSection["eventBindings"] as JsonObj | undefined) ?? {};
@@ -186,9 +193,27 @@ export function compileBackendModule(
       models[cmdId] = commandModels[cmdName]!;
     }
 
+    // Compile module-level decisionTables scoped to this aggregate (plus command fields if single-aggregate)
+    const baseScope: ScopeModelsMap = {
+      entity: aggFields,
+      [aggName]: aggFields,
+      ...Object.fromEntries(Object.entries(commandModels).map(([k, v]) => [k, v.fields]))
+    };
+    if (Object.keys(rawDecisionTables).length > 0 && Object.keys(compiledDecisionTables).length === 0) {
+      Object.assign(
+        compiledDecisionTables,
+        compileModuleDecisionTables(
+          rawDecisionTables,
+          libraries,
+          baseScope,
+          requiredExtensions,
+          "rules.decisionTables"
+        )
+      );
+    }
+
     // Aggregate-level derivations (e.g. "Order.someField" or unqualified)
     const aggDerivations: Record<string, JsonLogicAst> = {};
-    const baseScope: ScopeModelsMap = { entity: aggFields, [aggName]: aggFields };
     for (const [derivKey, derivExpr] of Object.entries(rawDerivations)) {
       const targetField = derivKey.startsWith(`${aggName}.`)
         ? derivKey.slice(aggName.length + 1)
@@ -201,7 +226,8 @@ export function compileBackendModule(
         libraries,
         baseScope,
         requiredExtensions,
-        `rules.derivations.${derivKey}`
+        `rules.derivations.${derivKey}`,
+        compiledDecisionTables
       ).ast;
     }
     const derivationOrder = sortDerivationsTopologically(
@@ -354,6 +380,163 @@ export function compileBackendModule(
         ];
       };
 
+      const compileDecideBlock = (
+        rawDecide: JsonObj,
+        stepScope: ScopeModelsMap,
+        loc: string
+      ): { readonly decidePlan: CompiledTransitionDecidePlan; readonly fallbackTargetState: string } => {
+        let decisionTableId: string | undefined;
+        let referencedTable: CompiledDecisionTablePlan | undefined;
+        let expressionAst: JsonLogicAst | undefined;
+
+        if (typeof rawDecide["table"] === "string") {
+          const tName = rawDecide["table"];
+          const existing = compiledDecisionTables[tName];
+          if (!existing) {
+            throw new SkeletonCompileError(
+              "UNKNOWN_RULE_REFERENCE",
+              `Unknown decisionTable '${tName}' in decide.table`,
+              `${loc}.table`
+            );
+          }
+          decisionTableId = tName;
+          referencedTable = existing;
+        } else if (typeof rawDecide["$useDecision"] === "string") {
+          const syntheticId = `${loc}::$useDecision`;
+          const bound = resolveAndBindDecisionTableRef(
+            rawDecide["$useDecision"],
+            (rawDecide["with"] as JsonObj | undefined) ?? {},
+            libraries,
+            compiledDecisionTables,
+            stepScope,
+            requiredExtensions,
+            loc
+          );
+          compiledDecisionTables[syntheticId] = { ...bound, id: rawDecide["$useDecision"] };
+          decisionTableId = syntheticId;
+          referencedTable = compiledDecisionTables[syntheticId];
+        } else if (rawDecide["expr"] !== undefined) {
+          expressionAst = inlineAndTypecheckRule(
+            rawDecide["expr"],
+            libraries,
+            stepScope,
+            requiredExtensions,
+            `${loc}.expr`,
+            compiledDecisionTables
+          ).ast;
+        } else {
+          throw new SkeletonCompileError(
+            "INVALID_DECISION_CELL",
+            `decide block must specify 'table', '$useDecision', or 'expr'`,
+            loc
+          );
+        }
+
+        const traceField = typeof rawDecide["traceField"] === "string" ? rawDecide["traceField"] : undefined;
+        if (traceField && !Object.hasOwn(aggFields, traceField)) {
+          throw new SkeletonCompileError(
+            "UNKNOWN_VAR_PATH",
+            `decide.traceField '${traceField}' does not exist on aggregate '${aggName}'`,
+            `${loc}.traceField`
+          );
+        }
+        const outcomeField =
+          typeof rawDecide["outcomeField"] === "string" ? rawDecide["outcomeField"] : undefined;
+        if (outcomeField && !Object.hasOwn(aggFields, outcomeField)) {
+          throw new SkeletonCompileError(
+            "UNKNOWN_VAR_PATH",
+            `decide.outcomeField '${outcomeField}' does not exist on aggregate '${aggName}'`,
+            `${loc}.outcomeField`
+          );
+        }
+
+        const rawBranches = (rawDecide["branches"] as JsonObj | undefined) ?? {};
+        const branchEntries = Object.entries(rawBranches);
+        if (branchEntries.length === 0) {
+          throw new SkeletonCompileError(
+            "DECISION_BRANCH_MISMATCH",
+            `decide block at '${loc}' must declare at least one branch in 'branches'`,
+            `${loc}.branches`
+          );
+        }
+
+        const branches: Record<string, CompiledDecisionBranchPlan> = {};
+        let firstBranchTarget = initialState;
+
+        for (const [outcomeKey, brRawVal] of branchEntries) {
+          const brRaw = brRawVal as JsonObj;
+          const bTarget = String(brRaw["target"] ?? "");
+          if (!Object.hasOwn(rawStates, bTarget)) {
+            throw new SkeletonCompileError(
+              "UNKNOWN_STATE_TARGET",
+              `Decision branch '${outcomeKey}' targets unknown state '${bTarget}'`,
+              `${loc}.branches.${outcomeKey}`
+            );
+          }
+          if (Object.keys(branches).length === 0) {
+            firstBranchTarget = bTarget;
+          }
+
+          const brComputed: Record<string, JsonLogicAst> = {};
+          for (const [cField, cExpr] of Object.entries((brRaw["computed"] as JsonObj | undefined) ?? {})) {
+            if (!Object.hasOwn(aggFields, cField)) {
+              throw new SkeletonCompileError(
+                "UNKNOWN_VAR_PATH",
+                `Branch computed field '${cField}' does not exist on aggregate '${aggName}'`,
+                `${loc}.branches.${outcomeKey}.computed`
+              );
+            }
+            brComputed[cField] = inlineAndTypecheckRule(
+              cExpr,
+              libraries,
+              stepScope,
+              requiredExtensions,
+              `${loc}.branches.${outcomeKey}.computed.${cField}`,
+              compiledDecisionTables
+            ).ast;
+          }
+
+          branches[outcomeKey] = {
+            outcomeKey,
+            targetState: bTarget,
+            computed: brComputed,
+            computedOrder: sortDerivationsTopologically(
+              ["entity", aggName],
+              brComputed,
+              `${loc}.branches.${outcomeKey}.computed`
+            ),
+            effects: compileEffect(
+              typeof brRaw["emitEvent"] === "string" ? brRaw["emitEvent"] : undefined,
+              `${loc}.branches.${outcomeKey}`
+            )
+          };
+        }
+
+        // Static Exhaustiveness Proof: every literal outcome produced by the Decision Table MUST have a branch!
+        if (referencedTable?.staticLiteralOutcomes) {
+          for (const possibleOutcome of referencedTable.staticLiteralOutcomes) {
+            if (!Object.hasOwn(branches, possibleOutcome)) {
+              throw new SkeletonCompileError(
+                "DECISION_BRANCH_MISMATCH",
+                `Decision table '${referencedTable.id}' can return outcome '${possibleOutcome}', which has no matching branch in '${loc}.branches'`,
+                `${loc}.branches`
+              );
+            }
+          }
+        }
+
+        return {
+          decidePlan: {
+            decisionTableId,
+            expressionAst,
+            traceField,
+            outcomeField,
+            branches
+          },
+          fallbackTargetState: firstBranchTarget
+        };
+      };
+
       let createTransition: CompiledTransitionPlan | undefined;
       if (rawSm["createCommand"] && typeof rawSm["createCommand"] === "object") {
         const cc = rawSm["createCommand"] as JsonObj;
@@ -366,16 +549,17 @@ export function compileBackendModule(
             `domain.aggregates.${aggName}.stateMachine.createCommand`
           );
         }
-        const stepScope: ScopeModelsMap = { entity: aggFields, command: cmdModel.fields };
+        const stepScope: ScopeModelsMap = { entity: aggFields, [aggName]: aggFields, command: cmdModel.fields };
         const accessAst = typeof cc["accessPolicy"] === "string"
-          ? compileNamedRule(cc["accessPolicy"], rawAccessPolicies, libraries, { entity: aggFields }, requiredExtensions, "rules.accessPolicies")
+          ? compileNamedRule(cc["accessPolicy"], rawAccessPolicies, libraries, { entity: aggFields, [aggName]: aggFields }, requiredExtensions, "rules.accessPolicies", compiledDecisionTables)
           : undefined;
         const invariants = compileInvariantRefs(
           (cc["invariants"] as readonly string[] | undefined) ?? [],
           rawInvariants,
           libraries,
           stepScope,
-          requiredExtensions
+          requiredExtensions,
+          compiledDecisionTables
         );
         const computed: Record<string, JsonLogicAst> = {};
         for (const [compField, compExpr] of Object.entries((cc["computed"] as JsonObj | undefined) ?? {})) {
@@ -391,17 +575,23 @@ export function compileBackendModule(
             libraries,
             stepScope,
             requiredExtensions,
-            `createCommand.computed.${compField}`
+            `createCommand.computed.${compField}`,
+            compiledDecisionTables
           ).ast;
         }
-        const computedOrder = sortDerivationsTopologically("entity", computed, `${aggName}.createCommand.computed`);
+        const computedOrder = sortDerivationsTopologically(["entity", aggName], computed, `${aggName}.createCommand.computed`);
         const cmdDelta = compilePortDeltaPlan(Object.keys(cmdModel.fields), undefined, requiredExtensions);
         const patchDelta = compilePortDeltaPlan(Object.keys(aggFields), cc["patchDelta"] as JsonObj | undefined, requiredExtensions);
+        const compiledCreateDecide =
+          cc["decide"] && typeof cc["decide"] === "object"
+            ? compileDecideBlock(cc["decide"] as JsonObj, stepScope, `${aggName}.createCommand.decide`)
+            : undefined;
 
         createTransition = {
           intent: "CREATE",
           sourceState: null,
-          targetState: initialState,
+          targetState: compiledCreateDecide ? compiledCreateDecide.fallbackTargetState : initialState,
+          decide: compiledCreateDecide?.decidePlan,
           accessAst,
           invariants,
           commandModelId: cmdModel.id,
@@ -429,11 +619,12 @@ export function compileBackendModule(
 
         for (const [intent, transRawVal] of Object.entries(rawOn)) {
           const tRaw = transRawVal as JsonObj;
-          const target = String(tRaw["target"] ?? "");
-          if (!Object.hasOwn(rawStates, target)) {
+          const hasDecide = Boolean(tRaw["decide"] && typeof tRaw["decide"] === "object");
+          const rawTarget = typeof tRaw["target"] === "string" ? tRaw["target"] : "";
+          if (!hasDecide && !Object.hasOwn(rawStates, rawTarget)) {
             throw new SkeletonCompileError(
               "UNKNOWN_STATE_TARGET",
-              `Transition '${stateName} -> ${intent}' targets unknown state '${target}'`,
+              `Transition '${stateName} -> ${intent}' targets unknown state '${rawTarget}'`,
               `domain.aggregates.${aggName}.stateMachine.states.${stateName}.on.${intent}`
             );
           }
@@ -448,24 +639,26 @@ export function compileBackendModule(
             );
           }
 
-          const preScope: ScopeModelsMap = { entity: aggFields };
+          const preScope: ScopeModelsMap = { entity: aggFields, [aggName]: aggFields };
           const stepScope: ScopeModelsMap = {
             entity: aggFields,
+            [aggName]: aggFields,
             command: cmdModel?.fields ?? {}
           };
 
           const accessAst = typeof tRaw["accessPolicy"] === "string"
-            ? compileNamedRule(tRaw["accessPolicy"], rawAccessPolicies, libraries, preScope, requiredExtensions, "rules.accessPolicies")
+            ? compileNamedRule(tRaw["accessPolicy"], rawAccessPolicies, libraries, preScope, requiredExtensions, "rules.accessPolicies", compiledDecisionTables)
             : undefined;
           const guardAst = typeof tRaw["guard"] === "string"
-            ? compileNamedRule(tRaw["guard"], rawGuards, libraries, preScope, requiredExtensions, "rules.guards")
+            ? compileNamedRule(tRaw["guard"], rawGuards, libraries, preScope, requiredExtensions, "rules.guards", compiledDecisionTables)
             : undefined;
           const invariants = compileInvariantRefs(
             (tRaw["invariants"] as readonly string[] | undefined) ?? [],
             rawInvariants,
             libraries,
             stepScope,
-            requiredExtensions
+            requiredExtensions,
+            compiledDecisionTables
           );
 
           const computed: Record<string, JsonLogicAst> = {};
@@ -482,10 +675,20 @@ export function compileBackendModule(
               libraries,
               stepScope,
               requiredExtensions,
-              `states.${stateName}.on.${intent}.computed.${compField}`
+              `states.${stateName}.on.${intent}.computed.${compField}`,
+              compiledDecisionTables
             ).ast;
           }
-          const computedOrder = sortDerivationsTopologically("entity", computed, `${aggName}.${intent}.computed`);
+          const computedOrder = sortDerivationsTopologically(["entity", aggName], computed, `${aggName}.${intent}.computed`);
+
+          const compiledDecide = hasDecide
+            ? compileDecideBlock(
+                tRaw["decide"] as JsonObj,
+                stepScope,
+                `domain.aggregates.${aggName}.stateMachine.states.${stateName}.on.${intent}.decide`
+              )
+            : undefined;
+          const target = compiledDecide ? compiledDecide.fallbackTargetState : rawTarget;
 
           const rawPatchDelta = tRaw["patchDelta"] as JsonObj | undefined;
           if (rawPatchDelta?.["rename"] && cmdModel) {
@@ -517,6 +720,7 @@ export function compileBackendModule(
             intent,
             sourceState: stateName,
             targetState: target,
+            decide: compiledDecide?.decidePlan,
             advertisedOperationId: transitionOpIdMap.get(`${aggName}::${intent}`),
             accessAst,
             guardAst,
@@ -590,7 +794,7 @@ export function compileBackendModule(
         };
       }
 
-      verifyBackendStateReachability(aggName, initialState, compiledStates);
+      verifyBackendStateReachability(aggName, initialState, compiledStates, createTransition);
 
       machines[aggName] = {
         id: aggName,
@@ -636,7 +840,8 @@ export function compileBackendModule(
       libraries,
       scope,
       requiredExtensions,
-      `rules.readPolicies.${policyKey}.visibleWhen`
+      `rules.readPolicies.${policyKey}.visibleWhen`,
+      compiledDecisionTables
     ).ast;
     readPolicies[policyKey] = {
       modelId,
@@ -781,6 +986,7 @@ export function compileBackendModule(
     bindings,
     fieldPolicies: {},
     readPolicies,
+    decisionTables: compiledDecisionTables,
     adapterPlans: {
       httpRoutes,
       eventTriggers,
@@ -814,7 +1020,8 @@ function compileNamedRule(
   libraries: Readonly<Record<string, ValidatedRuleLibrary>>,
   scope: ScopeModelsMap,
   requiredExtensions: Set<string>,
-  sectionLabel: string
+  sectionLabel: string,
+  decisionTables?: Readonly<Record<string, CompiledDecisionTablePlan>>
 ): JsonLogicAst {
   if (!Object.hasOwn(pool, ruleName)) {
     throw new SkeletonCompileError(
@@ -828,7 +1035,8 @@ function compileNamedRule(
     libraries,
     scope,
     requiredExtensions,
-    `${sectionLabel}.${ruleName}`
+    `${sectionLabel}.${ruleName}`,
+    decisionTables
   ).ast;
 }
 
@@ -837,7 +1045,8 @@ function compileInvariantRefs(
   pool: JsonObj,
   libraries: Readonly<Record<string, ValidatedRuleLibrary>>,
   scope: ScopeModelsMap,
-  requiredExtensions: Set<string>
+  requiredExtensions: Set<string>,
+  decisionTables?: Readonly<Record<string, CompiledDecisionTablePlan>>
 ): CompiledInvariant[] {
   return refs.map((invId) => {
     const rawInv = pool[invId] as JsonObj | undefined;
@@ -853,7 +1062,8 @@ function compileInvariantRefs(
       libraries,
       scope,
       requiredExtensions,
-      `rules.invariants.${invId}.assert`
+      `rules.invariants.${invId}.assert`,
+      decisionTables
     );
     return {
       id: invId,
@@ -870,18 +1080,30 @@ function compileInvariantRefs(
 function verifyBackendStateReachability(
   aggName: string,
   initial: string,
-  states: Readonly<Record<string, CompiledStateNodePlan>>
+  states: Readonly<Record<string, CompiledStateNodePlan>>,
+  createTransition?: CompiledTransitionPlan
 ): void {
-  const visited = new Set<string>([initial]);
-  const queue = [initial];
+  const initialSeeds = [
+    initial,
+    ...(createTransition?.decide
+      ? Object.values(createTransition.decide.branches).map((b) => b.targetState)
+      : [])
+  ];
+  const visited = new Set<string>(initialSeeds);
+  const queue = [...visited];
   while (queue.length > 0) {
     const cur = queue.shift()!;
     const node = states[cur];
     if (!node) continue;
     for (const trans of Object.values(node.transitions)) {
-      if (!visited.has(trans.targetState)) {
-        visited.add(trans.targetState);
-        queue.push(trans.targetState);
+      const nextTargets = trans.decide
+        ? Object.values(trans.decide.branches).map((b) => b.targetState)
+        : [trans.targetState];
+      for (const tgt of nextTargets) {
+        if (!visited.has(tgt)) {
+          visited.add(tgt);
+          queue.push(tgt);
+        }
       }
     }
   }

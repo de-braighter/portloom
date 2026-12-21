@@ -114,7 +114,8 @@ export function generatePostgresDdl(skeleton: ApplicationSkeleton, schemaName = 
       "state" TEXT NOT NULL,
       "principal_subject" TEXT NOT NULL,
       "timestamp" TIMESTAMPTZ NOT NULL,
-      "diff" JSONB NOT NULL
+      "diff" JSONB NOT NULL,
+      "decision_trace" JSONB
     )`
   );
 
@@ -400,7 +401,15 @@ export class GenericPostgresJsonbStoreAdapter implements StateStorePort {
       diff:
         typeof r["diff"] === "string"
           ? (JSON.parse(r["diff"]) as JsonObj)
-          : ((r["diff"] as JsonObj) ?? {})
+          : ((r["diff"] as JsonObj) ?? {}),
+      ...(r["decision_trace"]
+        ? {
+            decisionTrace:
+              typeof r["decision_trace"] === "string"
+                ? JSON.parse(r["decision_trace"])
+                : r["decision_trace"]
+          }
+        : {})
     }));
   }
 
@@ -434,8 +443,8 @@ export class GenericPostgresJsonbStoreAdapter implements StateStorePort {
     await this.runQuery(
       `INSERT INTO ${this.qSchema}."usm_audit_log" (
         "id", "model_id", "aggregate_id", "version", "intent",
-        "state", "principal_subject", "timestamp", "diff"
-      ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8::timestamptz, $9::jsonb)`,
+        "state", "principal_subject", "timestamp", "diff", "decision_trace"
+      ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8::timestamptz, $9::jsonb, $10::jsonb)`,
       [
         generateUuidV7(),
         model,
@@ -445,7 +454,8 @@ export class GenericPostgresJsonbStoreAdapter implements StateStorePort {
         audit.state,
         audit.principalSubject,
         audit.timestamp,
-        JSON.stringify(diff)
+        JSON.stringify(diff),
+        audit.decisionTrace ? JSON.stringify(audit.decisionTrace) : null
       ]
     );
   }

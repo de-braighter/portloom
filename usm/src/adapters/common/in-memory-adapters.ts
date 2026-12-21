@@ -92,7 +92,8 @@ export class InMemoryStateStoreAdapter implements StateStorePort {
         state: audit.state,
         principalSubject: audit.principalSubject,
         timestamp: audit.timestamp,
-        diff: structuredClone(diff)
+        diff: structuredClone(diff),
+        ...(audit.decisionTrace ? { decisionTrace: structuredClone(audit.decisionTrace) } : {})
       });
       this.histories.set(hKey, list);
     }
