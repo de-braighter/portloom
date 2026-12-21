@@ -42,6 +42,7 @@ export interface CompiledFieldDescriptor {
   readonly defaultValue?: unknown;
   readonly semantics?: CompiledFieldSemantics;
   readonly properties?: Readonly<Record<string, CompiledFieldDescriptor>>;
+  readonly additionalProperties?: CompiledFieldDescriptor;
   readonly items?: CompiledFieldDescriptor;
 }
 
@@ -51,6 +52,7 @@ export interface CompiledModelPlan {
   readonly fields: Readonly<Record<string, CompiledFieldDescriptor>>;
   readonly derivations: Readonly<Record<string, JsonLogicAst>>;
   readonly derivationOrder: readonly string[];
+  readonly contextLoads?: readonly CompiledContextLoadPlan[];
   readonly sensitiveFields?: readonly string[];
 }
 
@@ -60,6 +62,12 @@ export interface CompiledContextLoadPlan {
   readonly idSourceRoot: "command" | "entity";
   readonly idSourcePath: string;
   readonly matchField?: string;
+  readonly many?: boolean;
+  readonly extraWhere?: readonly {
+    readonly targetField: string;
+    readonly sourceRoot: "command" | "entity" | "literal";
+    readonly sourcePathOrValue: unknown;
+  }[];
   readonly temporalValidFromField?: string;
   readonly temporalValidToField?: string;
   readonly asOfSource?:
@@ -90,6 +98,7 @@ export interface CompiledEffectPlan {
   readonly kind: "outbox" | "http" | "notify";
   readonly ownerState?: string;
   readonly includeDiff: boolean;
+  readonly payloadFrom?: string;
   readonly inputModel?: string;
   readonly outputModel?: string;
   readonly paramBindings?: Readonly<Record<string, string>>;

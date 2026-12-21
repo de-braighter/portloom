@@ -4,6 +4,11 @@
   "license": "Apache-2.0",
   "private": true,
   "type": "module",
+  "main": "./dist/src/index.js",
+  "types": "./dist/src/index.d.ts",
+  "exports": {
+    ".": "./dist/src/index.js"
+  },
   "description": "Unified System Metamodel (USM v1.0) 5-pass Skeleton Compiler, Zero-I/O SkeletonMachine Microkernel, and Standard Backend/Frontend Capability Adapters.",
   "engines": {
     "node": ">=24.0.0"

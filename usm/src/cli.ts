@@ -4,7 +4,17 @@ import { dirname, normalize, resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { fileURLToPath } from "node:url";
 import { parse as parseYaml, stringify as stringifyYaml } from "yaml";
+import {
+  BackendDocumentEffectAdapter,
+  InMemoryBlobClaimCheckAdapter,
+  type BlobClaimCheckPort
+} from "./adapters/backend/blob-claim-check.js";
 import { SqliteBackendLifecycleEffectAdapter } from "./adapters/backend/event-and-timer-worker.js";
+import {
+  GenericOpenApiKafkaConsumerAdapter,
+  GenericOpenApiKafkaOutboxProducerAdapter,
+  InMemoryKafkaBroker
+} from "./adapters/backend/openapi-kafka-adapter.js";
 import { diffApplicationSkeletons } from "./evolution/migration-engine.js";
 import { migratePortloomV1 } from "./migration/portloom-v1-converter.js";
 import { NodeBackendContextAdapter } from "./adapters/backend/runtime-context.js";
@@ -56,7 +66,7 @@ export async function runUsmCli(argv: readonly string[], io: CliIo = DEFAULT_IO)
         "  usm diagram <module.yaml> [--out <diagrams.md>]         Generate Mermaid Statechart & Hexagon Topology diagrams",
         "  usm diff <v1.module.yaml> <v2.module.yaml>              Classify additive vs. breaking changes & emit SQL ALTER DDL",
         "  usm migrate-v1 <v1.openapi.yaml> [--ui <v1.ui.yaml>] [--out-dir <dir>]",
-        "  usm verify <suite.e2e.usm.yaml> --backend <be.yaml> [--frontend <fe.yaml>]",
+        "  usm verify <suite1.e2e.usm.yaml> [suite2.yaml ...] --backend <be.yaml> [--frontend <fe.yaml>]",
         "  usm serve [--mission] [--port 4321]                     Start live Multi-Module Workbench & Serverless Studio"
       ].join("\n")
     );
@@ -189,142 +199,204 @@ export async function runUsmCli(argv: readonly string[], io: CliIo = DEFAULT_IO)
       }
 
       case "verify": {
-        const suiteFile = rest[0];
-        if (!suiteFile) {
-          io.stderr(
-            "Usage: usm verify <suite.e2e.usm.yaml> --backend <be.yaml> [--frontend <fe.yaml>]"
-          );
-          return 1;
-        }
+        const suiteFiles: string[] = [];
         const backendFiles: string[] = [];
         let frontendFile: string | undefined;
-        for (let i = 1; i < rest.length; i++) {
+        for (let i = 0; i < rest.length; i++) {
           if (rest[i] === "--backend" && rest[i + 1]) {
             backendFiles.push(resolve(rest[i + 1]!));
             i += 1;
           } else if (rest[i] === "--frontend" && rest[i + 1]) {
             frontendFile = resolve(rest[i + 1]!);
             i += 1;
+          } else if (rest[i] && !rest[i]!.startsWith("--")) {
+            suiteFiles.push(resolve(rest[i]!));
           }
+        }
+        if (suiteFiles.length === 0) {
+          io.stderr(
+            "Usage: usm verify <suite1.e2e.usm.yaml> [suite2.yaml ...] --backend <be.yaml> [--frontend <fe.yaml>]"
+          );
+          return 1;
         }
         if (backendFiles.length === 0) {
           io.stderr("usm verify requires at least one --backend <module.backend.yaml>");
           return 1;
         }
 
-        // Start ephemeral backend workbench (or single backend HTTP server) without demo seed pollution
         const resolvedFe = frontendFile ?? backendFiles[0]!;
-        let srv: {
-          readonly port: number;
-          readonly baseUrl: string;
-          readonly close: () => Promise<void>;
-        };
 
-        if (frontendFile) {
-          srv = await startUsmWorkbenchServer({
-            backendFiles,
-            frontendFile,
-            port: 0,
-            seedDemoData: false
-          });
-        } else {
-          // Pure backend mode using temporary db & GenericOpenApiHttpAdapter
-          const { GenericOpenApiHttpAdapter } = await import(
-            "./adapters/backend/openapi-http-server.js"
-          );
-          const skel = compileFromFile(backendFiles[0]!);
-          const db = new DatabaseSync(":memory:");
-          for (const ddl of generateSchemaDdl(skel)) db.exec(ddl);
-          const ctx = new NodeBackendContextAdapter();
-          const outbox = new TransactionalOutboxEffectAdapter(db);
-          const effects = new SqliteBackendLifecycleEffectAdapter(db, outbox);
-          const machine = new SkeletonMachine(skel, {
-            store: new GenericSqliteJsonStoreAdapter(db, skel),
-            uow: new SqliteUnitOfWorkAdapter(db),
-            effects,
-            context: ctx,
-            extensions: new MapExtensionAdapter()
-          });
-          const http = new GenericOpenApiHttpAdapter(machine, ctx);
-          const started = await http.listen(0, "127.0.0.1");
-          srv = {
-            port: started.port,
-            baseUrl: started.baseUrl,
-            close: async () => {
-              await http.close();
-              db.close();
-            }
+        for (const suiteFile of suiteFiles) {
+          // Start fresh isolated ephemeral server + store + blob vault + kafka + outbox per suite
+          let srv: {
+            readonly port: number;
+            readonly baseUrl: string;
+            readonly kafkaBroker: InMemoryKafkaBroker;
+            readonly blobStore: BlobClaimCheckPort;
+            readonly outbox: TransactionalOutboxEffectAdapter;
+            readonly close: () => Promise<void>;
           };
-        }
-
-        try {
-          let activeActor: VerificationActorSpec = {
-            subject: "cli-verifier",
-            roles: []
-          };
-          const headerFor = (actor: VerificationActorSpec): Record<string, string> => ({
-            "x-usm-subject": actor.subject,
-            "x-usm-roles": actor.roles.join(","),
-            ...(actor.tenantId ? { "x-usm-tenant": actor.tenantId } : {})
-          });
-
-          const suiteDoc = parseYaml(readFileSync(resolve(suiteFile), "utf8")) as JsonObj;
-          const baseUrls: Record<string, string> = {};
-          for (const alias of Object.keys((suiteDoc["contracts"] as JsonObj | undefined) ?? {})) {
-            baseUrls[alias] = srv.baseUrl;
-          }
-
-          let mcpAdapter: UsmMcpAgentAdapter | undefined;
-          let routerToDispose: UrlRouterSyncAdapter | undefined;
 
           if (frontendFile) {
-            const feSkel = compileFromFile(resolvedFe);
-            for (const call of Object.values(feSkel.adapterPlans.openapiCalls ?? {})) {
-              baseUrls[call.contractAlias] = srv.baseUrl;
-            }
-            const uiStore = new ReactiveSnapshotStore();
-            const uiCtx = new DeterministicContextAdapter();
-            const fetchAd = new GenericOpenApiFetchAdapter(feSkel, uiStore, {
-              baseUrls,
-              getHeaders: () => headerFor(activeActor)
+            srv = await startUsmWorkbenchServer({
+              backendFiles,
+              frontendFile,
+              port: 0,
+              seedDemoData: false
             });
-            const feMachine = new SkeletonMachine(feSkel, {
-              store: uiStore,
-              uow: uiStore,
-              effects: fetchAd,
-              context: uiCtx,
+          } else {
+            const { GenericOpenApiHttpAdapter } = await import(
+              "./adapters/backend/openapi-http-server.js"
+            );
+            const skel = compileFromFile(backendFiles[0]!);
+            const db = new DatabaseSync(":memory:");
+            for (const ddl of generateSchemaDdl(skel)) db.exec(ddl);
+            const ctx = new NodeBackendContextAdapter();
+            const outbox = new TransactionalOutboxEffectAdapter(db);
+            const blobStore = new InMemoryBlobClaimCheckAdapter({
+              signingSecret: "usm-verify-ephemeral-signing-secret"
+            });
+            const kafkaBroker = new InMemoryKafkaBroker(2);
+            const docEffects = new BackendDocumentEffectAdapter(skel, blobStore);
+            const effects = new SqliteBackendLifecycleEffectAdapter(
+              db,
+              outbox,
+              undefined,
+              docEffects
+            );
+            const uow = new SqliteUnitOfWorkAdapter(db);
+            const machine = new SkeletonMachine(skel, {
+              store: new GenericSqliteJsonStoreAdapter(db, skel),
+              uow,
+              effects,
+              context: ctx,
               extensions: new MapExtensionAdapter()
             });
-            routerToDispose = new UrlRouterSyncAdapter(feMachine, uiStore);
-            const projector = new SurfaceProjector(feSkel, uiStore, uiCtx);
-            mcpAdapter = new UsmMcpAgentAdapter({
-              skeleton: feSkel,
-              machine: feMachine,
-              store: uiStore,
-              router: routerToDispose,
-              projector,
-              effects: fetchAd
+            if (Object.keys(skel.adapterPlans.kafkaProducers ?? {}).length > 0) {
+              const outboxProducer = new GenericOpenApiKafkaOutboxProducerAdapter(
+                db,
+                skel,
+                kafkaBroker
+              );
+              uow.addAfterCommitHook(async () => {
+                await outboxProducer.publishPendingOutbox(new Date().toISOString(), (topic) =>
+                  kafkaBroker.hasSubscribersForTopic(topic)
+                );
+              });
+            }
+            let kafkaConsumer: GenericOpenApiKafkaConsumerAdapter | undefined;
+            if ((skel.adapterPlans.kafkaConsumers?.length ?? 0) > 0) {
+              kafkaConsumer = new GenericOpenApiKafkaConsumerAdapter(machine, db, ctx, {
+                dltProducer: kafkaBroker
+              });
+              await kafkaConsumer.start(kafkaBroker);
+            }
+            const http = new GenericOpenApiHttpAdapter(machine, ctx, {
+              blobStore,
+              onDocumentStaged: async (ref, rawBytes) => {
+                if (ref.scanStatus !== "PENDING_SCAN" || !blobStore.updateScanStatus) return;
+                const textSample = Buffer.from(rawBytes.slice(0, 512)).toString("utf8");
+                const isEicar = textSample.includes("EICAR");
+                await blobStore.updateScanStatus(ref.blobId, {
+                  scanStatus: isEicar ? "QUARANTINED" : "CLEAN",
+                  ...(isEicar
+                    ? {}
+                    : { extractedMeta: { scanner: "usm-verify-av", verified: true } })
+                });
+              }
             });
+            const started = await http.listen(0, "127.0.0.1");
+            srv = {
+              port: started.port,
+              baseUrl: started.baseUrl,
+              kafkaBroker,
+              blobStore,
+              outbox,
+              close: async () => {
+                if (kafkaConsumer) await kafkaConsumer.stop();
+                await http.close();
+                db.close();
+              }
+            };
           }
 
-          const report = await runVerificationSuiteFromFile(resolve(suiteFile), {
-            baseUrls,
-            authHeaderForActor: headerFor,
-            mcpAdapter,
-            setActiveFrontendActor: (a) => {
-              activeActor = a;
-            }
-          });
-          routerToDispose?.dispose();
+          try {
+            let activeActor: VerificationActorSpec = {
+              subject: "cli-verifier",
+              roles: []
+            };
+            const headerFor = (actor: VerificationActorSpec): Record<string, string> => ({
+              "x-usm-subject": actor.subject,
+              "x-usm-roles": actor.roles.join(","),
+              ...(actor.tenantId ? { "x-usm-tenant": actor.tenantId } : {}),
+              ...(actor.claims ? { "x-usm-claims": JSON.stringify(actor.claims) } : {})
+            });
 
-          const totalSteps = report.scenarios.reduce((s, sc) => s + sc.stepsExecuted, 0);
-          io.stdout(
-            `PASS [VerificationSuite] ${report.suite}: ${report.scenarios.length} scenario(s), ${totalSteps} steps verified`
-          );
-          return 0;
-        } finally {
-          await srv.close();
+            const suiteDoc = parseYaml(readFileSync(suiteFile, "utf8")) as JsonObj;
+            const baseUrls: Record<string, string> = {};
+            for (const alias of Object.keys((suiteDoc["contracts"] as JsonObj | undefined) ?? {})) {
+              baseUrls[alias] = srv.baseUrl;
+            }
+
+            let mcpAdapter: UsmMcpAgentAdapter | undefined;
+            let routerToDispose: UrlRouterSyncAdapter | undefined;
+
+            if (frontendFile) {
+              const feSkel = compileFromFile(resolvedFe);
+              for (const call of Object.values(feSkel.adapterPlans.openapiCalls ?? {})) {
+                baseUrls[call.contractAlias] = srv.baseUrl;
+              }
+              const uiStore = new ReactiveSnapshotStore();
+              const uiCtx = new DeterministicContextAdapter();
+              const fetchAd = new GenericOpenApiFetchAdapter(feSkel, uiStore, {
+                baseUrls,
+                getHeaders: () => headerFor(activeActor)
+              });
+              const feMachine = new SkeletonMachine(feSkel, {
+                store: uiStore,
+                uow: uiStore,
+                effects: fetchAd,
+                context: uiCtx,
+                extensions: new MapExtensionAdapter()
+              });
+              routerToDispose = new UrlRouterSyncAdapter(feMachine, uiStore);
+              const projector = new SurfaceProjector(feSkel, uiStore, uiCtx);
+              mcpAdapter = new UsmMcpAgentAdapter({
+                skeleton: feSkel,
+                machine: feMachine,
+                store: uiStore,
+                router: routerToDispose,
+                projector,
+                effects: fetchAd
+              });
+            }
+
+            const report = await runVerificationSuiteFromFile(suiteFile, {
+              baseUrls,
+              authHeaderForActor: headerFor,
+              mcpAdapter,
+              setActiveFrontendActor: (a) => {
+                activeActor = a;
+              },
+              publishMessages: async (messages) => {
+                await srv.kafkaBroker.sendBatch(messages);
+              },
+              readOutbox: () => srv.outbox.readPendingOutbox(),
+              deleteBlob: async (blobId) => {
+                await srv.blobStore.deleteBlob(blobId);
+              }
+            });
+            routerToDispose?.dispose();
+
+            const totalSteps = report.scenarios.reduce((s, sc) => s + sc.stepsExecuted, 0);
+            io.stdout(
+              `PASS [VerificationSuite] ${report.suite}: ${report.scenarios.length} scenario(s), ${totalSteps} steps verified`
+            );
+          } finally {
+            await srv.close();
+          }
         }
+        return 0;
       }
 
       case "serve": {

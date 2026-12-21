@@ -804,16 +804,39 @@ export function compileBackendModule(
             `${previewLoc}.loadContext.${cAlias}`
           );
         }
-        aggLevelContextScope[cAlias] = {
-          name: cAlias,
-          type: "object",
-          required: (cSpecVal as JsonObj)?.["required"] !== false,
-          readOnly: true,
-          writeOnly: false,
-          properties: targetF
-        };
+        const cSpecObj = (cSpecVal as JsonObj | undefined) ?? {};
+        const isMany = cSpecObj["many"] === true;
+        const isReq = isMany ? cSpecObj["required"] === true : cSpecObj["required"] !== false;
+        aggLevelContextScope[cAlias] = isMany
+          ? {
+              name: cAlias,
+              type: "array",
+              required: isReq,
+              readOnly: true,
+              writeOnly: false,
+              items: {
+                name: `${cAlias}[]`,
+                type: "object",
+                required: true,
+                readOnly: true,
+                writeOnly: false,
+                properties: targetF
+              }
+            }
+          : {
+              name: cAlias,
+              type: "object",
+              required: isReq,
+              readOnly: true,
+              writeOnly: false,
+              properties: targetF
+            };
       }
     };
+    collectLoadCtxPreview(
+      aggRaw["loadContext"] as JsonObj | undefined,
+      `domain.aggregates.${aggName}`
+    );
     const previewSm = aggRaw["stateMachine"] as JsonObj | undefined;
     if (previewSm) {
       collectLoadCtxPreview(
@@ -1000,6 +1023,43 @@ export function compileBackendModule(
       const plans: CompiledContextLoadPlan[] = [];
       const contextScopeFields: Record<string, CompiledFieldDescriptor> = {};
 
+      const resolveSourceExpr = (
+        expr: string,
+        propLoc: string
+      ): { readonly root: "command" | "entity"; readonly path: string } => {
+        if (expr.startsWith("command.")) {
+          const p = expr.slice("command.".length);
+          const rootKey = p.split(".")[0]!;
+          if (!cmdFieldsMap || !Object.hasOwn(cmdFieldsMap, rootKey)) {
+            throw new SkeletonCompileError(
+              "UNKNOWN_VAR_PATH",
+              `${propLoc} '${expr}' does not exist on command model`,
+              propLoc
+            );
+          }
+          return { root: "command", path: p };
+        }
+        if (expr.startsWith("entity.") || expr.startsWith(`${aggName}.`)) {
+          const p = expr.startsWith("entity.")
+            ? expr.slice("entity.".length)
+            : expr.slice(aggName.length + 1);
+          const rootKey = p.split(".")[0]!;
+          if (!Object.hasOwn(aggFields, rootKey)) {
+            throw new SkeletonCompileError(
+              "UNKNOWN_VAR_PATH",
+              `${propLoc} '${expr}' does not exist on aggregate '${aggName}'`,
+              propLoc
+            );
+          }
+          return { root: "entity", path: p };
+        }
+        throw new SkeletonCompileError(
+          "UNKNOWN_VAR_PATH",
+          `${propLoc} '${expr}' must start with 'command.' or 'entity.'`,
+          propLoc
+        );
+      };
+
       for (const [alias, rawEntryVal] of Object.entries(rawLoadCtx)) {
         const entry = rawEntryVal as JsonObj;
         const entryLoc = `${loc}.loadContext.${alias}`;
@@ -1013,48 +1073,9 @@ export function compileBackendModule(
           );
         }
         const idFrom = String(entry["idFrom"] ?? "");
-        let idSourceRoot: "command" | "entity";
-        let idSourcePath: string;
-        if (idFrom.startsWith("command.")) {
-          idSourceRoot = "command";
-          idSourcePath = idFrom.slice("command.".length);
-          const rootKey = idSourcePath.split(".")[0]!;
-          if (!cmdFieldsMap || !Object.hasOwn(cmdFieldsMap, rootKey)) {
-            throw new SkeletonCompileError(
-              "UNKNOWN_VAR_PATH",
-              `loadContext.${alias}.idFrom '${idFrom}' does not exist on command model`,
-              `${entryLoc}.idFrom`
-            );
-          }
-        } else if (idFrom.startsWith("entity.")) {
-          idSourceRoot = "entity";
-          idSourcePath = idFrom.slice("entity.".length);
-          const rootKey = idSourcePath.split(".")[0]!;
-          if (!Object.hasOwn(aggFields, rootKey)) {
-            throw new SkeletonCompileError(
-              "UNKNOWN_VAR_PATH",
-              `loadContext.${alias}.idFrom '${idFrom}' does not exist on aggregate '${aggName}'`,
-              `${entryLoc}.idFrom`
-            );
-          }
-        } else if (idFrom.startsWith(`${aggName}.`)) {
-          idSourceRoot = "entity";
-          idSourcePath = idFrom.slice(aggName.length + 1);
-          const rootKey = idSourcePath.split(".")[0]!;
-          if (!Object.hasOwn(aggFields, rootKey)) {
-            throw new SkeletonCompileError(
-              "UNKNOWN_VAR_PATH",
-              `loadContext.${alias}.idFrom '${idFrom}' does not exist on aggregate '${aggName}'`,
-              `${entryLoc}.idFrom`
-            );
-          }
-        } else {
-          throw new SkeletonCompileError(
-            "UNKNOWN_VAR_PATH",
-            `loadContext.${alias}.idFrom '${idFrom}' must start with 'command.' or 'entity.'`,
-            `${entryLoc}.idFrom`
-          );
-        }
+        const resolvedIdSrc = resolveSourceExpr(idFrom, `${entryLoc}.idFrom`);
+        const idSourceRoot = resolvedIdSrc.root;
+        const idSourcePath = resolvedIdSrc.path;
 
         const targetTemporal = rawTemporalByModel[targetModelId];
         let matchField: string | undefined;
@@ -1071,53 +1092,63 @@ export function compileBackendModule(
           matchField = targetTemporal.keyField;
         }
 
+        const many = entry["many"] === true;
+        const extraWhere: {
+          readonly targetField: string;
+          readonly sourceRoot: "command" | "entity" | "literal";
+          readonly sourcePathOrValue: unknown;
+        }[] = [];
+        if (entry["where"] && typeof entry["where"] === "object" && !Array.isArray(entry["where"])) {
+          for (const [wField, wVal] of Object.entries(entry["where"] as JsonObj)) {
+            if (!Object.hasOwn(targetFields, wField)) {
+              throw new SkeletonCompileError(
+                "UNKNOWN_VAR_PATH",
+                `loadContext.${alias}.where field '${wField}' does not exist on '${targetModelId}'`,
+                `${entryLoc}.where.${wField}`
+              );
+            }
+            if (
+              typeof wVal === "string" &&
+              (wVal.startsWith("command.") || wVal.startsWith("entity.") || wVal.startsWith(`${aggName}.`))
+            ) {
+              const wSrc = resolveSourceExpr(wVal, `${entryLoc}.where.${wField}`);
+              extraWhere.push({
+                targetField: wField,
+                sourceRoot: wSrc.root,
+                sourcePathOrValue: wSrc.path
+              });
+            } else {
+              extraWhere.push({
+                targetField: wField,
+                sourceRoot: "literal",
+                sourcePathOrValue: wVal
+              });
+            }
+          }
+        }
+
         let asOfSource: CompiledContextLoadPlan["asOfSource"];
         if (typeof entry["asOfFrom"] === "string") {
           const rawAsOf = entry["asOfFrom"].trim();
           if (rawAsOf === "now") {
             asOfSource = { kind: "now" };
-          } else if (rawAsOf.startsWith("command.")) {
-            const p = rawAsOf.slice("command.".length);
-            const rKey = p.split(".")[0]!;
-            if (!cmdFieldsMap || !Object.hasOwn(cmdFieldsMap, rKey)) {
-              throw new SkeletonCompileError(
-                "UNKNOWN_VAR_PATH",
-                `loadContext.${alias}.asOfFrom '${rawAsOf}' does not exist on command model`,
-                `${entryLoc}.asOfFrom`
-              );
-            }
-            asOfSource = { kind: "command", path: p };
-          } else if (rawAsOf.startsWith("entity.") || rawAsOf.startsWith(`${aggName}.`)) {
-            const p = rawAsOf.startsWith("entity.")
-              ? rawAsOf.slice("entity.".length)
-              : rawAsOf.slice(aggName.length + 1);
-            const rKey = p.split(".")[0]!;
-            if (!Object.hasOwn(aggFields, rKey)) {
-              throw new SkeletonCompileError(
-                "UNKNOWN_VAR_PATH",
-                `loadContext.${alias}.asOfFrom '${rawAsOf}' does not exist on aggregate '${aggName}'`,
-                `${entryLoc}.asOfFrom`
-              );
-            }
-            asOfSource = { kind: "entity", path: p };
           } else {
-            throw new SkeletonCompileError(
-              "UNKNOWN_VAR_PATH",
-              `loadContext.${alias}.asOfFrom '${rawAsOf}' must be 'now', 'command.<field>', or 'entity.<field>'`,
-              `${entryLoc}.asOfFrom`
-            );
+            const asOfSrc = resolveSourceExpr(rawAsOf, `${entryLoc}.asOfFrom`);
+            asOfSource = { kind: asOfSrc.root, path: asOfSrc.path };
           }
         } else if (targetTemporal) {
           asOfSource = { kind: "now" };
         }
 
-        const required = entry["required"] !== false;
+        const required = many ? entry["required"] === true : entry["required"] !== false;
         plans.push({
           alias,
           modelId: targetModelId,
           idSourceRoot,
           idSourcePath,
           ...(matchField ? { matchField } : {}),
+          ...(many ? { many: true } : {}),
+          ...(extraWhere.length > 0 ? { extraWhere } : {}),
           ...(targetTemporal
             ? {
                 temporalValidFromField: targetTemporal.validFromField,
@@ -1127,14 +1158,30 @@ export function compileBackendModule(
           ...(asOfSource ? { asOfSource } : {}),
           required
         });
-        contextScopeFields[alias] = {
-          name: alias,
-          type: "object",
-          required,
-          readOnly: true,
-          writeOnly: false,
-          properties: targetFields
-        };
+        contextScopeFields[alias] = many
+          ? {
+              name: alias,
+              type: "array",
+              required,
+              readOnly: true,
+              writeOnly: false,
+              items: {
+                name: `${alias}[]`,
+                type: "object",
+                required: true,
+                readOnly: true,
+                writeOnly: false,
+                properties: targetFields
+              }
+            }
+          : {
+              name: alias,
+              type: "object",
+              required,
+              readOnly: true,
+              writeOnly: false,
+              properties: targetFields
+            };
       }
       return { plans, contextScopeFields };
     };
@@ -1169,11 +1216,15 @@ export function compileBackendModule(
           : rawSrc;
         const dotIdx = normalized.indexOf(".");
         if (dotIdx <= 0) {
-          throw new SkeletonCompileError(
-            "UNKNOWN_VAR_PATH",
-            `${loc}.captureSnapshot.${dstField} '${rawSrc}' must reference '<contextAlias>.<fieldPath>'`,
-            `${loc}.captureSnapshot.${dstField}`
-          );
+          if (!contextScopeFields[normalized]) {
+            throw new SkeletonCompileError(
+              "UNKNOWN_VAR_PATH",
+              `${loc}.captureSnapshot.${dstField} references unloaded context alias '${normalized}' (declare '${normalized}' in loadContext)`,
+              `${loc}.captureSnapshot.${dstField}`
+            );
+          }
+          out[dstField] = { var: `context.${normalized}` };
+          continue;
         }
         const ctxAlias = normalized.slice(0, dotIdx);
         const subPath = normalized.slice(dotIdx + 1);
@@ -1201,6 +1252,18 @@ export function compileBackendModule(
       }
       return out;
     };
+
+    const aggDefaultCtx = compileContextLoads(
+      aggRaw["loadContext"] as JsonObj | undefined,
+      undefined,
+      `domain.aggregates.${aggName}`
+    );
+    if (aggDefaultCtx.plans.length > 0 && models[aggName]) {
+      models[aggName] = {
+        ...models[aggName]!,
+        contextLoads: aggDefaultCtx.plans
+      };
+    }
 
     // Pass 4: Compile StateMachine (or Delta = 0 single-state ACTIVE CRUD machine!)
     const rawSm = aggRaw["stateMachine"] as JsonObj | undefined;
@@ -1289,6 +1352,23 @@ export function compileBackendModule(
             : msgModel
               ? false
               : true;
+        const payloadFrom =
+          typeof obxSpec["payloadFrom"] === "string" && obxSpec["payloadFrom"].trim().length > 0
+            ? obxSpec["payloadFrom"].trim()
+            : undefined;
+        let sourceFieldsForProof: Readonly<Record<string, CompiledFieldDescriptor>> | undefined =
+          aggFields;
+        if (payloadFrom) {
+          const pfRoot = payloadFrom.split(".")[0]!;
+          if (!Object.hasOwn(aggFields, pfRoot)) {
+            throw new SkeletonCompileError(
+              "UNKNOWN_VAR_PATH",
+              `outboxEvents.${emitEventName}.payloadFrom '${payloadFrom}' does not exist on aggregate '${aggName}'`,
+              loc
+            );
+          }
+          sourceFieldsForProof = aggFields[pfRoot]?.properties;
+        }
 
         const targetFieldNames = msgModel ? Object.keys(msgModel.fields) : Object.keys(aggFields);
         const delta = compilePortDeltaPlan(
@@ -1298,12 +1378,12 @@ export function compileBackendModule(
         );
 
         // Compile-time OpenAPI Message Producer Contract Proof!
-        if (msgModel && !includeDiff && !delta.customMapper) {
+        if (msgModel && !includeDiff && !delta.customMapper && sourceFieldsForProof) {
           const reverseRenamedTargets = new Set<string>();
           for (const [srcPath, dstPath] of Object.entries(delta.renames)) {
             const srcRoot = srcPath.split(".")[0]!;
             const dstRoot = dstPath.split(".")[0]!;
-            if (!Object.hasOwn(aggFields, srcRoot)) {
+            if (!Object.hasOwn(sourceFieldsForProof, srcRoot)) {
               throw new SkeletonCompileError(
                 "UNKNOWN_VAR_PATH",
                 `outboxEvents.${emitEventName}.delta.rename source '${srcPath}' does not exist on aggregate '${aggName}'`,
@@ -1318,7 +1398,7 @@ export function compileBackendModule(
             if (!reqField.required || reqField.readOnly) continue;
             const provided =
               whitelistSet.has(reqName) &&
-              (Object.hasOwn(aggFields, reqName) ||
+              (Object.hasOwn(sourceFieldsForProof, reqName) ||
                 reverseRenamedTargets.has(reqName) ||
                 Object.hasOwn(delta.defaults, reqName) ||
                 Object.hasOwn(delta.constants, reqName));
@@ -1338,6 +1418,7 @@ export function compileBackendModule(
             portId,
             kind: "outbox",
             includeDiff,
+            ...(payloadFrom ? { payloadFrom } : {}),
             ...(msgModel ? { outputModel: msgModel.id } : {}),
             delta
           }
@@ -1526,8 +1607,15 @@ export function compileBackendModule(
             `domain.aggregates.${aggName}.stateMachine.createCommand`
           );
         }
+        const mergedCreateLoadCtx: JsonObj | undefined =
+          aggRaw["loadContext"] || cc["loadContext"]
+            ? {
+                ...((aggRaw["loadContext"] as JsonObj | undefined) ?? {}),
+                ...((cc["loadContext"] as JsonObj | undefined) ?? {})
+              }
+            : undefined;
         const compiledCreateCtx = compileContextLoads(
-          cc["loadContext"] as JsonObj | undefined,
+          mergedCreateLoadCtx,
           cmdModel.fields,
           `domain.aggregates.${aggName}.stateMachine.createCommand`
         );
@@ -1641,8 +1729,15 @@ export function compileBackendModule(
             );
           }
 
+          const mergedTransLoadCtx: JsonObj | undefined =
+            aggRaw["loadContext"] || tRaw["loadContext"]
+              ? {
+                  ...((aggRaw["loadContext"] as JsonObj | undefined) ?? {}),
+                  ...((tRaw["loadContext"] as JsonObj | undefined) ?? {})
+                }
+              : undefined;
           const compiledTransCtx = compileContextLoads(
-            tRaw["loadContext"] as JsonObj | undefined,
+            mergedTransLoadCtx,
             cmdModel?.fields,
             `domain.aggregates.${aggName}.stateMachine.states.${stateName}.on.${intent}`
           );

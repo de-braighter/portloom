@@ -154,8 +154,14 @@ export function generateSchemaDdl(skeleton: ApplicationSkeleton): string[] {
 export class SqliteUnitOfWorkAdapter implements UnitOfWorkPort {
   private readonly activeTxAls = new AsyncLocalStorage<symbol>();
   private mutexTail: Promise<void> = Promise.resolve();
+  private readonly afterCommitHooks: Array<() => Promise<void> | void> = [];
+  private runningAfterCommit = false;
 
   constructor(private readonly db: DatabaseSync) {}
+
+  addAfterCommitHook(hook: () => Promise<void> | void): void {
+    this.afterCommitHooks.push(hook);
+  }
 
   isInTransaction(): boolean {
     return this.activeTxAls.getStore() !== undefined;
@@ -178,10 +184,12 @@ export class SqliteUnitOfWorkAdapter implements UnitOfWorkPort {
 
     const txToken = Symbol("usm-sqlite-tx");
     this.db.exec("BEGIN IMMEDIATE");
+    let committed = false;
+    let result!: T;
     try {
-      const result = await this.activeTxAls.run(txToken, work);
+      result = await this.activeTxAls.run(txToken, work);
       this.db.exec("COMMIT");
-      return result;
+      committed = true;
     } catch (err) {
       try {
         this.db.exec("ROLLBACK");
@@ -192,6 +200,17 @@ export class SqliteUnitOfWorkAdapter implements UnitOfWorkPort {
     } finally {
       releaseMutex();
     }
+    if (committed && !this.runningAfterCommit && this.afterCommitHooks.length > 0) {
+      this.runningAfterCommit = true;
+      try {
+        for (const hook of this.afterCommitHooks) {
+          await hook();
+        }
+      } finally {
+        this.runningAfterCommit = false;
+      }
+    }
+    return result;
   }
 }
 

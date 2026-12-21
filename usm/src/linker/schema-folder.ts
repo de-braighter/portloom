@@ -226,6 +226,16 @@ export function buildFieldFromSchemaNode(
     }
   }
 
+  let additionalProperties: CompiledFieldDescriptor | undefined;
+  if (schema["additionalProperties"] && typeof schema["additionalProperties"] === "object") {
+    additionalProperties = buildFieldFromSchemaNode(
+      doc,
+      `${name}[*]`,
+      schema["additionalProperties"] as JsonObj,
+      false
+    );
+  }
+
   let items: CompiledFieldDescriptor | undefined;
   if (schema["items"] && typeof schema["items"] === "object") {
     items = buildFieldFromSchemaNode(doc, `${name}[]`, schema["items"] as JsonObj, false);
@@ -246,6 +256,7 @@ export function buildFieldFromSchemaNode(
     pattern: typeof schema["pattern"] === "string" ? schema["pattern"] : undefined,
     defaultValue: schema["default"],
     properties,
+    ...(additionalProperties ? { additionalProperties } : {}),
     items
   };
 }

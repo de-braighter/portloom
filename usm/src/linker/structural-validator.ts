@@ -155,6 +155,7 @@ const PORT_DELTA_KEYS = new Set([
 const BACKEND_AGGREGATE_KEYS = new Set([
   "description",
   "schema",
+  "loadContext",
   "relations",
   "commands",
   "stateMachine"
@@ -178,6 +179,8 @@ const LOAD_CONTEXT_ENTRY_KEYS = new Set([
   "model",
   "idFrom",
   "keyField",
+  "many",
+  "where",
   "asOfFrom",
   "required"
 ]);
@@ -329,6 +332,7 @@ const OUTBOX_EVENT_KEYS = new Set([
   "keyFrom",
   "headers",
   "includeDiff",
+  "payloadFrom",
   "delta"
 ]);
 const EXTERNAL_PORT_KEYS = new Set(["operation", "requestDelta", "responseDelta"]);
@@ -494,6 +498,11 @@ export function validateBackendModuleStructure(raw: JsonObj): void {
 
     for (const [relName, relVal] of Object.entries((agg["relations"] as JsonObj | undefined) ?? {})) {
       assertAllowedKeys(relVal, AGGREGATE_RELATION_KEYS, `${aggLoc}.relations.${relName}`);
+    }
+    if (agg["loadContext"] && typeof agg["loadContext"] === "object") {
+      for (const [cAlias, cSpec] of Object.entries(agg["loadContext"] as JsonObj)) {
+        assertAllowedKeys(cSpec, LOAD_CONTEXT_ENTRY_KEYS, `${aggLoc}.loadContext.${cAlias}`);
+      }
     }
 
     for (const [cmdName, cmdVal] of Object.entries((agg["commands"] as JsonObj | undefined) ?? {})) {

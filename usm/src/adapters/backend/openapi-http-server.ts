@@ -523,7 +523,14 @@ export class GenericOpenApiHttpAdapter {
           throw err;
         }
       } else {
-        principal = extractPrincipalFromHeaders(req);
+        const hasExplicitDevPrincipal =
+          req.headers["x-usm-subject"] !== undefined ||
+          req.headers["x-usm-roles"] !== undefined ||
+          req.headers["x-usm-tenant"] !== undefined ||
+          req.headers["x-usm-claims"] !== undefined;
+        principal = hasExplicitDevPrincipal
+          ? extractPrincipalFromHeaders(req)
+          : this.contextAdapter.principal();
       }
 
       if (matchedDoc) {

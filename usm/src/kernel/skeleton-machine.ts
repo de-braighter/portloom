@@ -374,9 +374,18 @@ export class SkeletonMachine implements DispatchPort, QueryPort {
 
         // Stroke 5b: Declarative Read-Only Context Loads (master data / temporal effective-dated / sibling aggregates)
         const contextData: JsonObj = {};
+        const readEntityOrCreateCmdField = (path: string): unknown => {
+          const fromEntity = getPathValue(loaded.data, path);
+          if ((fromEntity === undefined || fromEntity === null || fromEntity === "") && isCreate) {
+            return getPathValue(cleanCommand, path);
+          }
+          return fromEntity;
+        };
         for (const cl of transition.contextLoads ?? []) {
-          const idOwner = cl.idSourceRoot === "command" ? cleanCommand : loaded.data;
-          const rawLookupId = getPathValue(idOwner, cl.idSourcePath);
+          const rawLookupId =
+            cl.idSourceRoot === "command"
+              ? getPathValue(cleanCommand, cl.idSourcePath)
+              : readEntityOrCreateCmdField(cl.idSourcePath);
           const lookupId =
             rawLookupId !== undefined && rawLookupId !== null ? String(rawLookupId) : "";
 
@@ -385,7 +394,7 @@ export class SkeletonMachine implements DispatchPort, QueryPort {
             const v = getPathValue(cleanCommand, cl.asOfSource.path);
             if (v !== undefined && v !== null && v !== "") asOfVal = String(v);
           } else if (cl.asOfSource?.kind === "entity") {
-            const v = getPathValue(loaded.data, cl.asOfSource.path);
+            const v = readEntityOrCreateCmdField(cl.asOfSource.path);
             if (v !== undefined && v !== null && v !== "") asOfVal = String(v);
           }
 
@@ -393,12 +402,80 @@ export class SkeletonMachine implements DispatchPort, QueryPort {
             this.skeleton.machines[cl.modelId]?.tenantField ??
             this.skeleton.adapterPlans.persistence?.[cl.modelId]?.tenantField;
 
+          const buildExtraFilters = (): SearchFilterPredicate[] => {
+            const out: SearchFilterPredicate[] = [];
+            for (const ew of cl.extraWhere ?? []) {
+              const val =
+                ew.sourceRoot === "literal"
+                  ? ew.sourcePathOrValue
+                  : ew.sourceRoot === "command"
+                    ? getPathValue(cleanCommand, String(ew.sourcePathOrValue ?? ""))
+                    : readEntityOrCreateCmdField(String(ew.sourcePathOrValue ?? ""));
+              if (val !== undefined) {
+                out.push({ field: ew.targetField, op: "eq", value: val as string | number | boolean });
+              }
+            }
+            return out;
+          };
+
+          if (cl.many) {
+            const keyField = cl.matchField ?? "id";
+            const manyFilters: SearchFilterPredicate[] = [];
+            if (lookupId) {
+              manyFilters.push({ field: keyField, op: "eq", value: lookupId });
+            }
+            manyFilters.push(...buildExtraFilters());
+            if (cl.temporalValidFromField) {
+              manyFilters.push({
+                field: cl.temporalValidFromField,
+                op: "lte",
+                value: asOfVal
+              });
+            }
+            if (ctxTenantField && !binding.systemBypassAccess && principal.tenantId) {
+              manyFilters.push({
+                field: ctxTenantField,
+                op: "eq",
+                value: principal.tenantId
+              });
+            }
+            const ctxPage = await this.caps.store.search(cl.modelId, {
+              pageNumber: 0,
+              pageSize: 500,
+              sortBy: "id",
+              sortDirection: "ASC",
+              filters: manyFilters,
+              asOf: asOfVal
+            });
+            const filteredMany = ctxPage.data
+              .filter((candidate) => {
+                if (!cl.temporalValidToField) return true;
+                const vt = candidate.data[cl.temporalValidToField];
+                return vt === null || vt === undefined || vt === "" || String(vt) > asOfVal;
+              })
+              .map((candidate) => structuredClone(candidate.data));
+            if (cl.required && filteredMany.length === 0) {
+              return {
+                ok: false,
+                failure: {
+                  ok: false,
+                  code: "INVARIANT_VIOLATION",
+                  message: `Referenced context collection '${cl.alias}' (${cl.modelId}/${lookupId}) is empty`,
+                  violations: [{ field: cl.idSourcePath, errorKey: `context.${cl.alias}.notFound` }]
+                }
+              };
+            }
+            contextData[cl.alias] = filteredMany;
+            continue;
+          }
+
           let loadedCtx: StoredRecord | null = null;
           if (lookupId) {
-            if (cl.matchField || cl.temporalValidFromField) {
+            if (cl.matchField || cl.temporalValidFromField || (cl.extraWhere?.length ?? 0) > 0) {
               const keyField = cl.matchField ?? "id";
               const ctxFilters: SearchFilterPredicate[] = [
-                { field: keyField, op: "eq", value: lookupId }
+                { field: keyField, op: "eq", value: lookupId },
+                ...buildExtraFilters()
               ];
               if (cl.temporalValidFromField) {
                 ctxFilters.push({
@@ -1136,11 +1213,19 @@ export class SkeletonMachine implements DispatchPort, QueryPort {
     if (rlsReadDeny) {
       return { ok: false, code: rlsReadDeny.code, message: rlsReadDeny.message };
     }
+    const modelPlan = this.skeleton.models[binding.modelId];
+    const readContext = await this.loadReadModelContext(
+      modelPlan?.contextLoads,
+      loaded.data,
+      principal,
+      now,
+      binding.systemBypassAccess
+    );
     const loadedState = String(loaded.data[machine?.stateField ?? "status"] ?? "");
     const enriched = applyModelDerivations(
-      this.skeleton.models[binding.modelId],
+      modelPlan,
       loaded.data,
-      { principal, now, state: loadedState },
+      { principal, now, state: loadedState, context: readContext },
       this.caps.extensions
     );
     const projected = this.decorateAndProjectResponse(
@@ -1194,25 +1279,35 @@ export class SkeletonMachine implements DispatchPort, QueryPort {
     };
     const page = await this.caps.store.search(binding.modelId, criteria);
 
-    const projectedItems = page.data.map((record) => {
-      const recState = String(record.data[machine?.stateField ?? "status"] ?? "");
-      const enriched = applyModelDerivations(
-        this.skeleton.models[binding.modelId],
-        record.data,
-        { principal, now, state: recState },
-        this.caps.extensions
-      );
-      return this.decorateAndProjectResponse(
-        binding.modelId,
-        binding.machineId,
-        enriched,
-        record.version,
-        binding.responseDelta,
-        binding.affordanceField,
-        binding.versionField,
-        { principal, now }
-      );
-    });
+    const modelPlan = this.skeleton.models[binding.modelId];
+    const projectedItems = await Promise.all(
+      page.data.map(async (record) => {
+        const readContext = await this.loadReadModelContext(
+          modelPlan?.contextLoads,
+          record.data,
+          principal,
+          criteria.asOf ?? now,
+          binding.systemBypassAccess
+        );
+        const recState = String(record.data[machine?.stateField ?? "status"] ?? "");
+        const enriched = applyModelDerivations(
+          modelPlan,
+          record.data,
+          { principal, now, state: recState, context: readContext },
+          this.caps.extensions
+        );
+        return this.decorateAndProjectResponse(
+          binding.modelId,
+          binding.machineId,
+          enriched,
+          record.version,
+          binding.responseDelta,
+          binding.affordanceField,
+          binding.versionField,
+          { principal, now }
+        );
+      })
+    );
 
     return {
       ok: true,
@@ -1284,6 +1379,104 @@ export class SkeletonMachine implements DispatchPort, QueryPort {
       id: envelope.targetId,
       entries: sanitizedEntries
     };
+  }
+
+  private async loadReadModelContext(
+    plans: readonly NonNullable<CompiledModelPlan["contextLoads"]>[number][] | undefined,
+    entityData: JsonObj,
+    principal: PrincipalContext,
+    now: string,
+    systemBypassAccess?: boolean
+  ): Promise<JsonObj> {
+    if (!plans || plans.length === 0) return {};
+    const contextData: JsonObj = {};
+    for (const cl of plans) {
+      if (cl.idSourceRoot !== "entity") continue;
+      const rawLookupId = getPathValue(entityData, cl.idSourcePath);
+      const lookupId = rawLookupId !== undefined && rawLookupId !== null ? String(rawLookupId) : "";
+      let asOfVal = now;
+      if (cl.asOfSource?.kind === "entity") {
+        const v = getPathValue(entityData, cl.asOfSource.path);
+        if (v !== undefined && v !== null && v !== "") asOfVal = String(v);
+      }
+      const ctxTenantField =
+        this.skeleton.machines[cl.modelId]?.tenantField ??
+        this.skeleton.adapterPlans.persistence?.[cl.modelId]?.tenantField;
+      const extraFilters: SearchFilterPredicate[] = [];
+      for (const ew of cl.extraWhere ?? []) {
+        if (ew.sourceRoot === "command") continue;
+        const val =
+          ew.sourceRoot === "literal"
+            ? ew.sourcePathOrValue
+            : getPathValue(entityData, String(ew.sourcePathOrValue ?? ""));
+        if (val !== undefined) {
+          extraFilters.push({ field: ew.targetField, op: "eq", value: val as string | number | boolean });
+        }
+      }
+      if (cl.many) {
+        const manyFilters: SearchFilterPredicate[] = [];
+        if (lookupId) {
+          manyFilters.push({ field: cl.matchField ?? "id", op: "eq", value: lookupId });
+        }
+        manyFilters.push(...extraFilters);
+        if (cl.temporalValidFromField) {
+          manyFilters.push({ field: cl.temporalValidFromField, op: "lte", value: asOfVal });
+        }
+        if (ctxTenantField && !systemBypassAccess && principal.tenantId) {
+          manyFilters.push({ field: ctxTenantField, op: "eq", value: principal.tenantId });
+        }
+        const ctxPage = await this.caps.store.search(cl.modelId, {
+          pageNumber: 0,
+          pageSize: 500,
+          sortBy: "id",
+          sortDirection: "ASC",
+          filters: manyFilters,
+          asOf: asOfVal
+        });
+        contextData[cl.alias] = ctxPage.data
+          .filter((candidate) => {
+            if (!cl.temporalValidToField) return true;
+            const vt = candidate.data[cl.temporalValidToField];
+            return vt === null || vt === undefined || vt === "" || String(vt) > asOfVal;
+          })
+          .map((candidate) => structuredClone(candidate.data));
+      } else {
+        let loadedCtx: StoredRecord | null = null;
+        if (lookupId) {
+          if (cl.matchField || cl.temporalValidFromField || extraFilters.length > 0) {
+            const ctxFilters: SearchFilterPredicate[] = [
+              { field: cl.matchField ?? "id", op: "eq", value: lookupId },
+              ...extraFilters
+            ];
+            if (cl.temporalValidFromField) {
+              ctxFilters.push({ field: cl.temporalValidFromField, op: "lte", value: asOfVal });
+            }
+            if (ctxTenantField && !systemBypassAccess && principal.tenantId) {
+              ctxFilters.push({ field: ctxTenantField, op: "eq", value: principal.tenantId });
+            }
+            const ctxPage = await this.caps.store.search(cl.modelId, {
+              pageNumber: 0,
+              pageSize: 25,
+              ...(cl.temporalValidFromField
+                ? { sortBy: cl.temporalValidFromField, sortDirection: "DESC" }
+                : {}),
+              filters: ctxFilters,
+              asOf: asOfVal
+            });
+            loadedCtx =
+              ctxPage.data.find((candidate) => {
+                if (!cl.temporalValidToField) return true;
+                const vt = candidate.data[cl.temporalValidToField];
+                return vt === null || vt === undefined || vt === "" || String(vt) > asOfVal;
+              }) ?? null;
+          } else {
+            loadedCtx = await this.caps.store.load(cl.modelId, lookupId, { asOf: asOfVal });
+          }
+        }
+        contextData[cl.alias] = loadedCtx ? structuredClone(loadedCtx.data) : null;
+      }
+    }
+    return contextData;
   }
 
   // --- Declarative Context-Driven Row-Level Security (SQL Pushdown + Single-Record Guard) ---
@@ -2047,7 +2240,11 @@ export class SkeletonMachine implements DispatchPort, QueryPort {
   ): Promise<EmittedEffectRecord[]> {
     const emitted: EmittedEffectRecord[] = [];
     for (const eff of effects) {
-      const entitySlice = projectDelta(nextData, eff.delta, this.caps.extensions);
+      const rawSource =
+        eff.payloadFrom !== undefined
+          ? ((getPathValue(nextData, eff.payloadFrom) as JsonObj | undefined) ?? {})
+          : nextData;
+      const entitySlice = projectDelta(rawSource, eff.delta, this.caps.extensions);
       const diffSlice = eff.includeDiff ? projectDelta(diff, eff.delta, this.caps.extensions) : undefined;
       const payload: JsonObj = eff.includeDiff
         ? { entity: entitySlice, diff: diffSlice }

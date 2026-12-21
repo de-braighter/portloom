@@ -11,7 +11,7 @@ import { validateRuleLibraryStructure } from "./structural-validator.js";
 export interface ValidatedLibraryRule {
   readonly name: string;
   readonly params: Readonly<Record<string, { readonly type: FieldType; readonly itemType?: FieldType }>>;
-  readonly returns: "boolean" | "number" | "integer" | "string";
+  readonly returns: FieldType;
   readonly defaultErrorKey?: string;
   readonly logic: JsonLogicAst;
 }
@@ -117,11 +117,12 @@ export function compileAndVerifyRuleLibrary(raw: JsonObj, sourceLabel = "RuleLib
 function verifyRuleOnlyUsesDeclaredParams(
   node: JsonLogicAst,
   params: Readonly<Record<string, unknown>>,
-  location: string
+  location: string,
+  lexicalVars: ReadonlySet<string> = new Set()
 ): void {
   if (node === null || typeof node !== "object") return;
   if (Array.isArray(node)) {
-    for (const item of node) verifyRuleOnlyUsesDeclaredParams(item, params, location);
+    for (const item of node) verifyRuleOnlyUsesDeclaredParams(item, params, location, lexicalVars);
     return;
   }
   const obj = node as Readonly<Record<string, JsonLogicAst>>;
@@ -129,6 +130,9 @@ function verifyRuleOnlyUsesDeclaredParams(
     const rawVar = obj["var"];
     const varPath = Array.isArray(rawVar) ? String(rawVar[0] ?? "") : String(rawVar ?? "");
     const rootParam = varPath.split(".")[0] ?? "";
+    if (lexicalVars.has(rootParam)) {
+      return;
+    }
     if (!rootParam || !Object.hasOwn(params, rootParam)) {
       throw new SkeletonCompileError(
         "UNKNOWN_VAR_PATH",
@@ -138,7 +142,117 @@ function verifyRuleOnlyUsesDeclaredParams(
     }
     return;
   }
+
+  const op = Object.keys(obj)[0];
+  const args = op ? obj[op] : undefined;
+
+  if (op === "let" && Array.isArray(args)) {
+    const rawBindings = args[0];
+    const nextLexical = new Set(lexicalVars);
+    if (rawBindings && typeof rawBindings === "object" && !Array.isArray(rawBindings)) {
+      for (const [bKey, bAst] of Object.entries(rawBindings as Readonly<Record<string, JsonLogicAst>>)) {
+        verifyRuleOnlyUsesDeclaredParams(bAst, params, `${location}.let.${bKey}`, nextLexical);
+        nextLexical.add(bKey);
+      }
+    }
+    if (args[1] !== undefined) {
+      verifyRuleOnlyUsesDeclaredParams(args[1], params, `${location}.let.body`, nextLexical);
+    }
+    return;
+  }
+
+  if (
+    (op === "all" ||
+      op === "every" ||
+      op === "some" ||
+      op === "none" ||
+      op === "filter" ||
+      op === "map" ||
+      op === "flatMap" ||
+      op === "find" ||
+      op === "distinct" ||
+      op === "sortBy" ||
+      op === "fromEntries" ||
+      op === "updateByKey") &&
+    Array.isArray(args)
+  ) {
+    if (args[0] !== undefined) {
+      verifyRuleOnlyUsesDeclaredParams(args[0], params, `${location}.${op}[0]`, lexicalVars);
+    }
+    const itemLexical = new Set([...lexicalVars, "item", "index"]);
+    for (let i = 1; i < args.length; i++) {
+      verifyRuleOnlyUsesDeclaredParams(args[i]!, params, `${location}.${op}[${String(i)}]`, itemLexical);
+    }
+    return;
+  }
+
+  if (op === "reduce" && Array.isArray(args)) {
+    if (args[0] !== undefined) {
+      verifyRuleOnlyUsesDeclaredParams(args[0], params, `${location}.reduce[0]`, lexicalVars);
+    }
+    if (args[2] !== undefined) {
+      verifyRuleOnlyUsesDeclaredParams(args[2], params, `${location}.reduce[2]`, lexicalVars);
+    }
+    if (args[1] !== undefined) {
+      verifyRuleOnlyUsesDeclaredParams(
+        args[1],
+        params,
+        `${location}.reduce[1]`,
+        new Set([...lexicalVars, "acc", "item", "index"])
+      );
+    }
+    return;
+  }
+
+  if (op === "groupBy" && Array.isArray(args)) {
+    if (args[0] !== undefined) {
+      verifyRuleOnlyUsesDeclaredParams(args[0], params, `${location}.groupBy[0]`, lexicalVars);
+    }
+    if (args[1] !== undefined) {
+      verifyRuleOnlyUsesDeclaredParams(
+        args[1],
+        params,
+        `${location}.groupBy[1]`,
+        new Set([...lexicalVars, "item", "index"])
+      );
+    }
+    if (args[2] !== undefined) {
+      verifyRuleOnlyUsesDeclaredParams(
+        args[2],
+        params,
+        `${location}.groupBy[2]`,
+        new Set([...lexicalVars, "groupKey", "items", "count"])
+      );
+    }
+    return;
+  }
+
+  if (op === "evalFindings" && args && typeof args === "object" && !Array.isArray(args)) {
+    const spec = args as Readonly<Record<string, JsonLogicAst>>;
+    if (spec["activeRuleIds"] !== undefined) {
+      verifyRuleOnlyUsesDeclaredParams(spec["activeRuleIds"], params, `${location}.activeRuleIds`, lexicalVars);
+    }
+    if (spec["organisationId"] !== undefined) {
+      verifyRuleOnlyUsesDeclaredParams(spec["organisationId"], params, `${location}.organisationId`, lexicalVars);
+    }
+    const rawRules = Array.isArray(spec["rules"]) ? spec["rules"] : [];
+    for (const r of rawRules) {
+      if (!r || typeof r !== "object" || Array.isArray(r)) continue;
+      const rObj = r as Readonly<Record<string, JsonLogicAst>>;
+      let rLex = lexicalVars;
+      if (rObj["forEach"] !== undefined) {
+        verifyRuleOnlyUsesDeclaredParams(rObj["forEach"], params, `${location}.forEach`, lexicalVars);
+        rLex = new Set([...lexicalVars, "item", "index"]);
+      }
+      for (const [k, v] of Object.entries(rObj)) {
+        if (k === "id" || k === "forEach") continue;
+        verifyRuleOnlyUsesDeclaredParams(v, params, `${location}.${k}`, rLex);
+      }
+    }
+    return;
+  }
+
   for (const child of Object.values(obj)) {
-    verifyRuleOnlyUsesDeclaredParams(child, params, location);
+    verifyRuleOnlyUsesDeclaredParams(child, params, location, lexicalVars);
   }
 }

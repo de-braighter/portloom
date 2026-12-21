@@ -18,6 +18,16 @@ export type ScopeModelsMap = Readonly<
   Record<string, Readonly<Record<string, CompiledFieldDescriptor>>>
 >;
 
+const DYNAMIC_SCOPE_ROOT: Readonly<Record<string, CompiledFieldDescriptor>> = Object.freeze({
+  __dynamicRoot__: {
+    name: "__dynamicRoot__",
+    type: "object",
+    required: false,
+    readOnly: true,
+    writeOnly: false
+  }
+});
+
 export interface InlinedRuleResult {
   readonly ast: JsonLogicAst;
   readonly defaultErrorKey?: string;
@@ -149,6 +159,111 @@ function expandNestedUseRules(
       localDecisionTables
     ).ast;
   }
+  const opKey = Object.keys(obj)[0];
+  if (opKey === "let" && Array.isArray(obj["let"])) {
+    const rawList = obj["let"] as readonly unknown[];
+    const rawBindings = rawList[0];
+    let letScope: ScopeModelsMap = { ...scopeModels };
+    const expandedBindings: Record<string, JsonLogicAst> = {};
+    if (rawBindings && typeof rawBindings === "object" && !Array.isArray(rawBindings)) {
+      for (const [varName, bindVal] of Object.entries(rawBindings as JsonObj)) {
+        expandedBindings[varName] = expandNestedUseRules(
+          bindVal,
+          libraries,
+          letScope,
+          requiredExtensionsOut,
+          `${location}.let.${varName}`,
+          localDecisionTables
+        );
+        letScope = { ...letScope, [varName]: DYNAMIC_SCOPE_ROOT };
+      }
+    }
+    const expandedBody = expandNestedUseRules(
+      rawList[1] ?? null,
+      libraries,
+      letScope,
+      requiredExtensionsOut,
+      `${location}.let.body`,
+      localDecisionTables
+    );
+    return { let: [expandedBindings, expandedBody] };
+  }
+  if (
+    (opKey === "map" ||
+      opKey === "flatMap" ||
+      opKey === "filter" ||
+      opKey === "find" ||
+      opKey === "all" ||
+      opKey === "every" ||
+      opKey === "some" ||
+      opKey === "none" ||
+      opKey === "distinct" ||
+      opKey === "sortBy") &&
+    Array.isArray(obj[opKey])
+  ) {
+    const rawList = obj[opKey] as readonly unknown[];
+    const colAst = expandNestedUseRules(
+      rawList[0] ?? null,
+      libraries,
+      scopeModels,
+      requiredExtensionsOut,
+      `${location}.${opKey}[0]`,
+      localDecisionTables
+    );
+    const iterScope: ScopeModelsMap = {
+      ...scopeModels,
+      item: DYNAMIC_SCOPE_ROOT,
+      index: {}
+    };
+    const restAst = rawList.slice(1).map((arg, idx) =>
+      expandNestedUseRules(
+        arg,
+        libraries,
+        iterScope,
+        requiredExtensionsOut,
+        `${location}.${opKey}[${idx + 1}]`,
+        localDecisionTables
+      )
+    );
+    return { [opKey]: [colAst, ...restAst] };
+  }
+  if (opKey === "reduce" && Array.isArray(obj["reduce"])) {
+    const rawList = obj["reduce"] as readonly unknown[];
+    const colAst = expandNestedUseRules(
+      rawList[0] ?? null,
+      libraries,
+      scopeModels,
+      requiredExtensionsOut,
+      `${location}.reduce[0]`,
+      localDecisionTables
+    );
+    const stepScope: ScopeModelsMap = {
+      ...scopeModels,
+      acc: DYNAMIC_SCOPE_ROOT,
+      item: DYNAMIC_SCOPE_ROOT,
+      index: {}
+    };
+    const stepAst = expandNestedUseRules(
+      rawList[1] ?? null,
+      libraries,
+      stepScope,
+      requiredExtensionsOut,
+      `${location}.reduce[1]`,
+      localDecisionTables
+    );
+    const initAst =
+      rawList[2] !== undefined
+        ? expandNestedUseRules(
+            rawList[2],
+            libraries,
+            scopeModels,
+            requiredExtensionsOut,
+            `${location}.reduce[2]`,
+            localDecisionTables
+          )
+        : null;
+    return { reduce: [colAst, stepAst, initAst] };
+  }
   const out: Record<string, JsonLogicAst> = {};
   for (const [op, val] of Object.entries(obj)) {
     out[op] = expandNestedUseRules(
@@ -181,14 +296,17 @@ function substituteRuleParams(
     if (bound !== undefined && parts.length === 1) {
       return structuredClone(bound);
     }
-    if (
-      bound &&
-      typeof bound === "object" &&
-      !Array.isArray(bound) &&
-      typeof (bound as Readonly<Record<string, unknown>>)["var"] === "string"
-    ) {
-      const targetRoot = String((bound as Readonly<Record<string, unknown>>)["var"]);
-      return { var: [targetRoot, ...parts.slice(1)].join(".") };
+    if (bound !== undefined && parts.length > 1) {
+      if (
+        typeof bound === "object" &&
+        bound !== null &&
+        !Array.isArray(bound) &&
+        typeof (bound as Readonly<Record<string, unknown>>)["var"] === "string"
+      ) {
+        const targetRoot = String((bound as Readonly<Record<string, unknown>>)["var"]);
+        return { var: [targetRoot, ...parts.slice(1)].join(".") };
+      }
+      return { get: [structuredClone(bound), parts.slice(1).join(".")] };
     }
   }
   const out: Record<string, JsonLogicAst> = {};
@@ -268,15 +386,194 @@ function typecheckAstNode(
     const colAst = list[0] ?? null;
     const predAst = list[1] ?? true;
     typecheckAstNode(colAst, scopeModels, requiredExtensionsOut, `${location}.${op}[0]`);
-    const itemProps = resolveArrayItemProperties(colAst, scopeModels);
-    const innerScope: ScopeModelsMap = itemProps
-      ? {
-          ...scopeModels,
-          item: itemProps,
-          index: {}
-        }
-      : scopeModels;
+    const itemProps = resolveArrayItemProperties(colAst, scopeModels) ?? DYNAMIC_SCOPE_ROOT;
+    const innerScope: ScopeModelsMap = {
+      ...scopeModels,
+      item: itemProps,
+      index: {}
+    };
     typecheckAstNode(predAst, innerScope, requiredExtensionsOut, `${location}.${op}[1]`);
+    return;
+  }
+
+  if (op === "let") {
+    const list = Array.isArray(args) ? args : [args];
+    const rawBindings = list[0];
+    const bodyAst = list[1] ?? null;
+    let letScope: ScopeModelsMap = { ...scopeModels };
+    if (rawBindings && typeof rawBindings === "object" && !Array.isArray(rawBindings)) {
+      for (const [varName, bindAst] of Object.entries(rawBindings as Readonly<Record<string, JsonLogicAst>>)) {
+        typecheckAstNode(bindAst, letScope, requiredExtensionsOut, `${location}.let.${varName}`);
+        letScope = {
+          ...letScope,
+          [varName]: DYNAMIC_SCOPE_ROOT
+        };
+      }
+    }
+    typecheckAstNode(bodyAst, letScope, requiredExtensionsOut, `${location}.let.body`);
+    return;
+  }
+
+  if (op === "obj") {
+    if (args && typeof args === "object" && !Array.isArray(args)) {
+      for (const [k, vAst] of Object.entries(args as Readonly<Record<string, JsonLogicAst>>)) {
+        typecheckAstNode(vAst, scopeModels, requiredExtensionsOut, `${location}.obj.${k}`);
+      }
+    }
+    return;
+  }
+
+  if (op === "applyCaps") {
+    if (args && typeof args === "object" && !Array.isArray(args)) {
+      const specObj = args as Readonly<Record<string, JsonLogicAst>>;
+      if (!Object.hasOwn(specObj, "obj") && !Object.hasOwn(specObj, "var")) {
+        for (const [k, vAst] of Object.entries(specObj)) {
+          typecheckAstNode(vAst, scopeModels, requiredExtensionsOut, `${location}.applyCaps.${k}`);
+        }
+        return;
+      }
+    }
+    typecheckAstNode(args, scopeModels, requiredExtensionsOut, `${location}.applyCaps`);
+    return;
+  }
+
+  if (
+    op === "filter" ||
+    op === "map" ||
+    op === "flatMap" ||
+    op === "find" ||
+    op === "distinct" ||
+    op === "sortBy"
+  ) {
+    const list = Array.isArray(args) ? args : [args];
+    const colAst = list[0] ?? null;
+    typecheckAstNode(colAst, scopeModels, requiredExtensionsOut, `${location}.${op}[0]`);
+    const itemProps = resolveArrayItemProperties(colAst, scopeModels) ?? DYNAMIC_SCOPE_ROOT;
+    const innerScope: ScopeModelsMap = {
+      ...scopeModels,
+      item: itemProps,
+      index: {}
+    };
+    if (list[1] !== undefined) {
+      typecheckAstNode(list[1], innerScope, requiredExtensionsOut, `${location}.${op}[1]`);
+    }
+    if (list[2] !== undefined) {
+      typecheckAstNode(list[2], scopeModels, requiredExtensionsOut, `${location}.${op}[2]`);
+    }
+    return;
+  }
+
+  if (op === "reduce") {
+    const list = Array.isArray(args) ? args : [args];
+    const colAst = list[0] ?? null;
+    typecheckAstNode(colAst, scopeModels, requiredExtensionsOut, `${location}.reduce[0]`);
+    if (list[2] !== undefined) {
+      typecheckAstNode(list[2], scopeModels, requiredExtensionsOut, `${location}.reduce[2]`);
+    }
+    const itemProps = resolveArrayItemProperties(colAst, scopeModels) ?? DYNAMIC_SCOPE_ROOT;
+    const innerScope: ScopeModelsMap = {
+      ...scopeModels,
+      acc: DYNAMIC_SCOPE_ROOT,
+      item: itemProps,
+      index: {}
+    };
+    if (list[1] !== undefined) {
+      typecheckAstNode(list[1], innerScope, requiredExtensionsOut, `${location}.reduce[1]`);
+    }
+    return;
+  }
+
+  if (op === "fromEntries") {
+    const list = Array.isArray(args) ? args : [args];
+    const colAst = list[0] ?? null;
+    typecheckAstNode(colAst, scopeModels, requiredExtensionsOut, `${location}.fromEntries[0]`);
+    const itemProps = resolveArrayItemProperties(colAst, scopeModels) ?? DYNAMIC_SCOPE_ROOT;
+    const innerScope: ScopeModelsMap = {
+      ...scopeModels,
+      item: itemProps,
+      index: {}
+    };
+    if (list[1] !== undefined) {
+      typecheckAstNode(list[1], innerScope, requiredExtensionsOut, `${location}.fromEntries[1]`);
+    }
+    if (list[2] !== undefined) {
+      typecheckAstNode(list[2], innerScope, requiredExtensionsOut, `${location}.fromEntries[2]`);
+    }
+    return;
+  }
+
+  if (op === "groupBy") {
+    const list = Array.isArray(args) ? args : [args];
+    const colAst = list[0] ?? null;
+    typecheckAstNode(colAst, scopeModels, requiredExtensionsOut, `${location}.groupBy[0]`);
+    const itemProps = resolveArrayItemProperties(colAst, scopeModels) ?? DYNAMIC_SCOPE_ROOT;
+    const itemScope: ScopeModelsMap = {
+      ...scopeModels,
+      item: itemProps,
+      index: {}
+    };
+    if (list[1] !== undefined) {
+      typecheckAstNode(list[1], itemScope, requiredExtensionsOut, `${location}.groupBy[1]`);
+    }
+    if (list[2] !== undefined) {
+      const groupScope: ScopeModelsMap = {
+        ...scopeModels,
+        groupKey: {},
+        count: {},
+        items: DYNAMIC_SCOPE_ROOT
+      };
+      typecheckAstNode(list[2], groupScope, requiredExtensionsOut, `${location}.groupBy[2]`);
+    }
+    return;
+  }
+
+  if (op === "evalFindings") {
+    if (args && typeof args === "object" && !Array.isArray(args)) {
+      const spec = args as Readonly<Record<string, JsonLogicAst>>;
+      if (spec["activeRuleIds"] !== undefined) {
+        typecheckAstNode(spec["activeRuleIds"], scopeModels, requiredExtensionsOut, `${location}.evalFindings.activeRuleIds`);
+      }
+      if (spec["severityOverrides"] !== undefined) {
+        typecheckAstNode(spec["severityOverrides"], scopeModels, requiredExtensionsOut, `${location}.evalFindings.severityOverrides`);
+      }
+      if (spec["organisationId"] !== undefined) {
+        typecheckAstNode(spec["organisationId"], scopeModels, requiredExtensionsOut, `${location}.evalFindings.organisationId`);
+      }
+      const rawRules = Array.isArray(spec["rules"]) ? spec["rules"] : [];
+      for (let rIdx = 0; rIdx < rawRules.length; rIdx++) {
+        const rawRule = rawRules[rIdx];
+        if (!rawRule || typeof rawRule !== "object" || Array.isArray(rawRule)) continue;
+        const rObj = rawRule as Readonly<Record<string, JsonLogicAst>>;
+        const rLoc = `${location}.evalFindings.rules[${String(rObj["id"] ?? rIdx)}]`;
+        let ruleScope: ScopeModelsMap = scopeModels;
+        if (rObj["forEach"] !== undefined) {
+          typecheckAstNode(rObj["forEach"], scopeModels, requiredExtensionsOut, `${rLoc}.forEach`);
+          const itemProps = resolveArrayItemProperties(rObj["forEach"], scopeModels) ?? DYNAMIC_SCOPE_ROOT;
+          ruleScope = {
+            ...scopeModels,
+            item: itemProps,
+            index: {}
+          };
+        }
+        for (const fieldKey of [
+          "when",
+          "title",
+          "severity",
+          "level",
+          "source",
+          "remedy",
+          "text",
+          "entryId",
+          "subjectId",
+          "organisationId",
+          "emit"
+        ]) {
+          if (rObj[fieldKey] !== undefined) {
+            typecheckAstNode(rObj[fieldKey]!, ruleScope, requiredExtensionsOut, `${rLoc}.${fieldKey}`);
+          }
+        }
+      }
+    }
     return;
   }
 
@@ -363,6 +660,12 @@ export function resolveVarFieldType(
   if (root === "index" && scopeModels["index"] !== undefined) {
     return "integer";
   }
+  if (root === "count" && scopeModels["count"] !== undefined) {
+    return "integer";
+  }
+  if (root === "groupKey" && scopeModels["groupKey"] !== undefined) {
+    return "string";
+  }
   if (root === "principal") {
     const sub = parts[1];
     if (!sub) return "object";
@@ -380,6 +683,9 @@ export function resolveVarFieldType(
       location
     );
   }
+  if (Object.hasOwn(rootFields, "__dynamicRoot__")) {
+    return undefined;
+  }
 
   let currentFields: Readonly<Record<string, CompiledFieldDescriptor>> | undefined = rootFields;
   let currentDesc: CompiledFieldDescriptor | undefined;
@@ -389,14 +695,19 @@ export function resolveVarFieldType(
     if (currentDesc && (currentDesc.type === "string" || currentDesc.type === "array") && seg === "length") {
       return "integer";
     }
-    if (!currentFields || !Object.hasOwn(currentFields, seg)) {
+    if (currentFields && Object.hasOwn(currentFields, seg)) {
+      currentDesc = currentFields[seg]!;
+    } else if (i > 1 && currentDesc?.type === "object" && currentDesc.additionalProperties) {
+      currentDesc = currentDesc.additionalProperties;
+    } else if (i > 1 && currentDesc?.type === "object" && !currentFields) {
+      return undefined;
+    } else {
       throw new SkeletonCompileError(
         "UNKNOWN_VAR_PATH",
         `Field '${seg}' in var '${varPath}' does not exist on '${root}'`,
         location
       );
     }
-    currentDesc = currentFields[seg]!;
     currentFields =
       currentDesc.type === "object"
         ? currentDesc.properties
@@ -433,11 +744,66 @@ function inferExpressionType(
     const firstRow = plan.rows[0];
     return firstRow ? inferExpressionType(firstRow.resultAst, scopeModels, location) : undefined;
   }
-  if (op === "len" || op === "count") return "integer";
-  if (op === "updateByKey") return "array";
-  if (op === "all" || op === "every" || op === "some" || op === "none") return "boolean";
-  if (op === "cat" || op === "substr") return "string";
-  if (op === "sum" || op === "sumMap" || op === "+" || op === "-" || op === "*" || op === "/") return "number";
+  if (op === "len" || op === "count" || op === "ceil" || op === "floor" || op === "daysBetween") return "integer";
+  if (
+    op === "updateByKey" ||
+    op === "filter" ||
+    op === "map" ||
+    op === "flatMap" ||
+    op === "distinct" ||
+    op === "groupBy" ||
+    op === "sortBy" ||
+    op === "slice" ||
+    op === "append" ||
+    op === "keys" ||
+    op === "values" ||
+    op === "entries" ||
+    op === "split" ||
+    op === "deterministicSample" ||
+    op === "parseCsv" ||
+    op === "evalFindings" ||
+    op === "bundleFindingsToTasks"
+  ) {
+    return "array";
+  }
+  if (op === "obj" || op === "fromEntries" || op === "setKey" || op === "omitKey" || op === "applyCaps" || op === "isoWeek") {
+    return "object";
+  }
+  if (op === "let") {
+    const list = Array.isArray(args) ? args : [args];
+    let letScope: ScopeModelsMap = { ...scopeModels };
+    if (list[0] && typeof list[0] === "object" && !Array.isArray(list[0])) {
+      for (const k of Object.keys(list[0] as JsonObj)) {
+        letScope = { ...letScope, [k]: DYNAMIC_SCOPE_ROOT };
+      }
+    }
+    return list[1] !== undefined ? inferExpressionType(list[1], letScope, location) : undefined;
+  }
+  if (op === "all" || op === "every" || op === "some" || op === "none" || op === "startsWith" || op === "regexMatch") {
+    return "boolean";
+  }
+  if (op === "cat" || op === "substr" || op === "trim" || op === "join" || op === "padStart" || op === "hashKey") {
+    return "string";
+  }
+  if (op === "reduce") {
+    const list = Array.isArray(args) ? args : [args];
+    return list[2] !== undefined ? inferExpressionType(list[2], scopeModels, location) : undefined;
+  }
+  if (
+    op === "sum" ||
+    op === "sumMap" ||
+    op === "+" ||
+    op === "-" ||
+    op === "*" ||
+    op === "/" ||
+    op === "%" ||
+    op === "min" ||
+    op === "max" ||
+    op === "round" ||
+    op === "abs"
+  ) {
+    return "number";
+  }
   if (
     op === "and" ||
     op === "or" ||

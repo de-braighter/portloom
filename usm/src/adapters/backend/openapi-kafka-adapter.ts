@@ -82,6 +82,10 @@ export class InMemoryKafkaBroker implements KafkaProducerTransportPort, KafkaCon
 
   constructor(private readonly defaultPartitions = 4) {}
 
+  hasSubscribersForTopic(topic: string): boolean {
+    return this.liveSubscribers.some((s) => s.active && s.topics.has(topic));
+  }
+
   async sendBatch(records: readonly KafkaWireRecord[]): Promise<readonly KafkaDeliveredRecord[]> {
     const delivered: KafkaDeliveredRecord[] = [];
 
@@ -370,7 +374,10 @@ export class GenericOpenApiKafkaOutboxProducerAdapter {
     this.observability = options?.observability;
   }
 
-  async publishPendingOutbox(asOfIsoTimestamp = new Date().toISOString()): Promise<number> {
+  async publishPendingOutbox(
+    asOfIsoTimestamp = new Date().toISOString(),
+    topicFilter?: (topic: string) => boolean
+  ): Promise<number> {
     return this.ledger.runPendingOutboxBatch(
       asOfIsoTimestamp,
       this.batchSize,
@@ -378,7 +385,7 @@ export class GenericOpenApiKafkaOutboxProducerAdapter {
       async (row): Promise<ClaimedWorkDisposition> => {
         const eventName = row.eventName;
         const plan = this.producerPlans[eventName];
-        if (!plan) return { action: "SKIP" };
+        if (!plan || (topicFilter && !topicFilter(plan.topic))) return { action: "SKIP" };
 
         const aggregateId = row.aggregateId;
         const aggregateVersion = row.aggregateVersion;

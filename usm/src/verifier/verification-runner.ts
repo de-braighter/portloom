@@ -4,15 +4,33 @@ import { dirname, resolve } from "node:path";
 import { parse as parseYaml } from "yaml";
 import type { McpAgentSnapshot, UsmMcpAgentAdapter } from "../adapters/frontend/mcp-agent-adapter.js";
 import { deepEqual } from "../kernel/delta-projector.js";
-import { getPathValue } from "../kernel/json-logic.js";
+import { evalJsonLogic, getPathValue, isTruthy } from "../kernel/json-logic.js";
 import type { PrincipalContext } from "../kernel/ports.js";
-import type { HttpCallPlan, JsonObj } from "../kernel/skeleton-types.js";
+import type { HttpCallPlan, JsonLogicAst, JsonObj } from "../kernel/skeleton-types.js";
 import { parseOpenApiContract, toHttpCallPlan } from "../linker/schema-folder.js";
+
+const SAMPLE_MINIMAL_PDF =
+  "%PDF-1.4\n1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj\n2 0 obj << /Type /Pages /Kids [] /Count 0 >> endobj\nxref\n0 3\n0000000000 65535 f \ntrailer << /Root 1 0 R /Size 3 >>\nstartxref\n110\n%%EOF\n";
 
 export interface VerificationActorSpec {
   readonly subject: string;
   readonly roles: readonly string[];
   readonly tenantId?: string;
+  readonly claims?: Readonly<Record<string, unknown>>;
+}
+
+export interface VerificationWireMessage {
+  readonly topic: string;
+  readonly key: string | null;
+  readonly value: string;
+  readonly headers: Readonly<Record<string, string>>;
+}
+
+export interface VerificationOutboxRecord {
+  readonly eventName: string;
+  readonly aggregateType?: string;
+  readonly aggregateId?: string;
+  readonly payload: Readonly<Record<string, unknown>>;
 }
 
 export interface VerificationScenarioReport {
@@ -32,6 +50,11 @@ export interface VerificationRunnerTarget {
   readonly mcpAdapter?: UsmMcpAgentAdapter;
   readonly setActiveFrontendActor?: (actor: VerificationActorSpec) => void;
   readonly fetchImpl?: typeof globalThis.fetch;
+  readonly publishMessages?: (messages: readonly VerificationWireMessage[]) => Promise<void>;
+  readonly readOutbox?: () =>
+    | Promise<readonly VerificationOutboxRecord[]>
+    | readonly VerificationOutboxRecord[];
+  readonly deleteBlob?: (blobId: string) => Promise<void>;
 }
 
 export async function runVerificationSuiteFromFile(
@@ -49,13 +72,14 @@ export async function runVerificationSuiteFromFile(
     contracts[alias] = parseYaml(readFileSync(resolve(baseDir, rel), "utf8")) as JsonObj;
   }
 
-  return runVerificationSuite(suiteDoc, contracts, target);
+  return runVerificationSuite(suiteDoc, contracts, target, baseDir);
 }
 
 export async function runVerificationSuite(
   suiteDoc: JsonObj,
   contractDocs: Readonly<Record<string, JsonObj>>,
-  target: VerificationRunnerTarget
+  target: VerificationRunnerTarget,
+  baseDir: string = process.cwd()
 ): Promise<VerificationSuiteReport> {
   if (suiteDoc["usmVersion"] !== "1.0" || suiteDoc["kind"] !== "VerificationSuite") {
     throw new Error("Expected usmVersion='1.0' and kind='VerificationSuite'");
@@ -64,6 +88,7 @@ export async function runVerificationSuite(
 
   const callPlans: Record<string, HttpCallPlan> = {};
   const rawContracts = (suiteDoc["contracts"] as JsonObj | undefined) ?? {};
+  const contractAliases = Object.keys(rawContracts);
   for (const [alias, cVal] of Object.entries(rawContracts)) {
     const cObj = cVal as JsonObj;
     const oaDoc = contractDocs[alias];
@@ -82,48 +107,216 @@ export async function runVerificationSuite(
   const rawActors = (suiteDoc["actors"] as JsonObj | undefined) ?? {};
   const actors: Record<string, VerificationActorSpec> = {};
   for (const [actorId, aVal] of Object.entries(rawActors)) {
-    const aObj = aVal as JsonObj;
-    actors[actorId] = {
-      subject: String(aObj["subject"] ?? actorId),
-      roles: Array.isArray(aObj["roles"]) ? (aObj["roles"] as readonly string[]) : [],
-      tenantId: typeof aObj["tenantId"] === "string" ? aObj["tenantId"] : undefined
-    };
+    actors[actorId] = parseActorSpec(actorId, aVal as JsonObj);
+  }
+
+  if (Array.isArray(suiteDoc["seedMessages"]) && suiteDoc["seedMessages"].length > 0) {
+    if (!target.publishMessages) {
+      throw new Error(`[${suiteName}] seedMessages requires publishMessages capability on runner target`);
+    }
+    const wireBatch = (suiteDoc["seedMessages"] as readonly JsonObj[]).map((m, i) =>
+      resolveWireMessageSpec(m, baseDir, `[${suiteName} / seedMessages #${i + 1}]`)
+    );
+    await target.publishMessages(wireBatch);
   }
 
   const rawScenarios = (suiteDoc["scenarios"] as readonly JsonObj[] | undefined) ?? [];
   const reports: VerificationScenarioReport[] = [];
+  const execCtx: StepExecutionContext = {
+    suiteName,
+    baseDir,
+    defaultContractAlias: contractAliases[0],
+    actors,
+    callPlans,
+    target
+  };
 
   for (const scenario of rawScenarios) {
     const scenarioName = String(scenario["name"] ?? "scenario");
     const steps = (scenario["steps"] as readonly JsonObj[] | undefined) ?? [];
     const captured: Record<string, unknown> = {};
+    let stepsExecuted = 0;
 
     for (let idx = 0; idx < steps.length; idx++) {
-      const rawStep = steps[idx]!;
-      const step = interpolateCaptured(rawStep, captured) as JsonObj;
       const stepLabel = `[${suiteName} / ${scenarioName} / step #${idx + 1}]`;
-
-      const actorName = typeof step["actor"] === "string" ? step["actor"] : undefined;
-      const actor = actorName ? actors[actorName] : undefined;
-      if (actorName && !actor) {
-        throw new Error(`${stepLabel} Unknown actor '${actorName}'`);
-      }
-
-      if (typeof step["callOperation"] === "string") {
-        await executeApiStep(step, actor, callPlans, target, captured, stepLabel);
-      } else {
-        await executeSemanticUiMcpStep(step, actor, target, captured, stepLabel);
-      }
+      stepsExecuted += await executeStepNode(steps[idx]!, captured, stepLabel, execCtx);
     }
 
     reports.push({
       name: scenarioName,
-      stepsExecuted: steps.length,
+      stepsExecuted,
       captured
     });
   }
 
   return { suite: suiteName, scenarios: reports };
+}
+
+interface StepExecutionContext {
+  readonly suiteName: string;
+  readonly baseDir: string;
+  readonly defaultContractAlias: string | undefined;
+  readonly actors: Readonly<Record<string, VerificationActorSpec>>;
+  readonly callPlans: Readonly<Record<string, HttpCallPlan>>;
+  readonly target: VerificationRunnerTarget;
+}
+
+function parseActorSpec(fallbackSubject: string, aObj: JsonObj): VerificationActorSpec {
+  const claims =
+    aObj["claims"] && typeof aObj["claims"] === "object" && !Array.isArray(aObj["claims"])
+      ? (aObj["claims"] as Readonly<Record<string, unknown>>)
+      : undefined;
+  return {
+    subject: String(aObj["subject"] ?? fallbackSubject),
+    roles: Array.isArray(aObj["roles"]) ? (aObj["roles"] as readonly string[]).map(String) : [],
+    ...(typeof aObj["tenantId"] === "string" ? { tenantId: aObj["tenantId"] } : {}),
+    ...(claims ? { claims } : {})
+  };
+}
+
+function resolveWireMessageSpec(
+  spec: JsonObj,
+  baseDir: string,
+  label: string
+): VerificationWireMessage {
+  const topic = typeof spec["topic"] === "string" ? spec["topic"] : "";
+  if (!topic) {
+    throw new Error(`${label} Missing required 'topic' on message specification`);
+  }
+  let payload: unknown;
+  if (typeof spec["fromYaml"] === "string") {
+    payload = parseYaml(readFileSync(resolve(baseDir, spec["fromYaml"]), "utf8"));
+  } else if (spec["value"] !== undefined) {
+    payload = spec["value"];
+  } else {
+    throw new Error(`${label} Message requires either 'fromYaml' or 'value'`);
+  }
+
+  let key: string | null = null;
+  if (typeof spec["key"] === "string") {
+    key = spec["key"];
+  } else if (typeof spec["keyField"] === "string") {
+    const extracted = getPathValue(payload, spec["keyField"]);
+    key = extracted !== undefined && extracted !== null ? String(extracted) : null;
+  }
+
+  const rawHeaders =
+    spec["headers"] && typeof spec["headers"] === "object" && !Array.isArray(spec["headers"])
+      ? (spec["headers"] as JsonObj)
+      : {};
+  const headers: Record<string, string> = {};
+  for (const [hk, hv] of Object.entries(rawHeaders)) {
+    headers[hk] = String(hv);
+  }
+
+  return {
+    topic,
+    key,
+    value: typeof payload === "string" ? payload : JSON.stringify(payload),
+    headers
+  };
+}
+
+async function executeStepNode(
+  rawStep: JsonObj,
+  captured: Record<string, unknown>,
+  stepLabel: string,
+  ctx: StepExecutionContext
+): Promise<number> {
+  if (rawStep["forEach"] && typeof rawStep["forEach"] === "object") {
+    const fe = rawStep["forEach"] as JsonObj;
+    const asVar = typeof fe["as"] === "string" ? fe["as"] : "item";
+    const resolvedItems = interpolateCaptured(fe["items"], captured);
+    if (!Array.isArray(resolvedItems)) {
+      throw new Error(`${stepLabel} forEach.items must resolve to an array`);
+    }
+    const innerSteps = (fe["steps"] as readonly JsonObj[] | undefined) ?? [];
+    const hadPrev = Object.prototype.hasOwnProperty.call(captured, asVar);
+    const prevVal = captured[asVar];
+    let count = 0;
+
+    try {
+      for (let itemIdx = 0; itemIdx < resolvedItems.length; itemIdx++) {
+        captured[asVar] = resolvedItems[itemIdx];
+        if (fe["when"] !== undefined) {
+          const interpolatedWhen = interpolateCaptured(fe["when"], captured) as JsonLogicAst;
+          if (!isTruthy(evalJsonLogic(interpolatedWhen, captured))) {
+            continue;
+          }
+        }
+        for (let innerIdx = 0; innerIdx < innerSteps.length; innerIdx++) {
+          const innerLabel = `${stepLabel}[${asVar}#${itemIdx + 1}.${innerIdx + 1}]`;
+          count += await executeStepNode(innerSteps[innerIdx]!, captured, innerLabel, ctx);
+        }
+      }
+    } finally {
+      if (hadPrev) {
+        captured[asVar] = prevVal;
+      } else {
+        delete captured[asVar];
+      }
+    }
+    return count;
+  }
+
+  const step = interpolateCaptured(rawStep, captured) as JsonObj;
+  const actor = resolveStepActor(step["actor"], ctx.actors, stepLabel);
+
+  if (step["publishMessage"] !== undefined) {
+    if (!ctx.target.publishMessages) {
+      throw new Error(`${stepLabel} publishMessage requires publishMessages capability on runner target`);
+    }
+    const list = Array.isArray(step["publishMessage"])
+      ? (step["publishMessage"] as readonly JsonObj[])
+      : [step["publishMessage"] as JsonObj];
+    const batch = list.map((m, idx) =>
+      resolveWireMessageSpec(m, ctx.baseDir, `${stepLabel}/publishMessage#${idx + 1}`)
+    );
+    await ctx.target.publishMessages(batch);
+    return 1;
+  }
+
+  if (step["uploadDocument"] && typeof step["uploadDocument"] === "object") {
+    await executeUploadDocumentStep(step, actor, ctx, captured, stepLabel);
+    return 1;
+  }
+
+  if (step["assertWormLocked"] && typeof step["assertWormLocked"] === "object") {
+    await executeAssertWormLockedStep(step["assertWormLocked"] as JsonObj, ctx.target, stepLabel);
+    return 1;
+  }
+
+  if (step["expectOutbox"] && typeof step["expectOutbox"] === "object") {
+    await executeExpectOutboxStep(step["expectOutbox"] as JsonObj, ctx.target, stepLabel);
+    return 1;
+  }
+
+  if (typeof step["callOperation"] === "string") {
+    await executeApiStep(step, actor, ctx.callPlans, ctx.target, captured, stepLabel);
+    return 1;
+  }
+
+  await executeSemanticUiMcpStep(step, actor, ctx.target, captured, stepLabel);
+  return 1;
+}
+
+function resolveStepActor(
+  actorRaw: unknown,
+  actors: Readonly<Record<string, VerificationActorSpec>>,
+  stepLabel: string
+): VerificationActorSpec | undefined {
+  if (actorRaw === undefined || actorRaw === null) return undefined;
+  if (typeof actorRaw === "string") {
+    const found = actors[actorRaw];
+    if (!found) {
+      throw new Error(`${stepLabel} Unknown actor '${actorRaw}'`);
+    }
+    return found;
+  }
+  if (typeof actorRaw === "object" && !Array.isArray(actorRaw)) {
+    return parseActorSpec("inline-actor", actorRaw as JsonObj);
+  }
+  throw new Error(`${stepLabel} Invalid actor specification`);
 }
 
 async function executeApiStep(
@@ -156,7 +349,7 @@ async function executeApiStep(
   }
 
   const headers: Record<string, string> = {
-    Accept: "application/json, application/problem+json",
+    Accept: "application/json, application/problem+json, */*",
     ...(actor ? target.authHeaderForActor(actor) : {})
   };
   if (step["ifMatch"] !== undefined) {
@@ -175,14 +368,102 @@ async function executeApiStep(
     headers,
     body: bodyStr
   });
-  const text = await res.text();
-  const body = text ? (JSON.parse(text) as JsonObj) : {};
+
+  await verifyHttpResponseAndCapture(
+    res,
+    step,
+    captured,
+    label,
+    plan.affordanceField
+  );
+}
+
+async function executeUploadDocumentStep(
+  step: JsonObj,
+  actor: VerificationActorSpec | undefined,
+  ctx: StepExecutionContext,
+  captured: Record<string, unknown>,
+  label: string
+): Promise<void> {
+  const up = step["uploadDocument"] as JsonObj;
+  const contractAlias =
+    typeof up["contract"] === "string" ? up["contract"] : ctx.defaultContractAlias;
+  if (!contractAlias) {
+    throw new Error(`${label} uploadDocument requires a configured contract in suite.contracts`);
+  }
+  const baseUrl = ctx.target.baseUrls[contractAlias];
+  if (!baseUrl) {
+    throw new Error(`${label} No baseUrl configured for '${contractAlias}'`);
+  }
+
+  const path =
+    typeof up["path"] === "string"
+      ? up["path"]
+      : `/api/documents/${encodeURIComponent(String(up["slot"] ?? "default"))}`;
+  const url = new URL(path, baseUrl.endsWith("/") ? baseUrl : `${baseUrl}/`);
+  const contentType =
+    typeof up["contentType"] === "string" ? up["contentType"] : "application/pdf";
+  const filename =
+    typeof up["filename"] === "string" ? up["filename"] : "document.pdf";
+
+  let payloadBytes: Buffer;
+  if (up["samplePdf"] === true) {
+    payloadBytes = Buffer.from(SAMPLE_MINIMAL_PDF, "utf8");
+  } else if (typeof up["base64"] === "string") {
+    payloadBytes = Buffer.from(up["base64"], "base64");
+  } else {
+    payloadBytes = Buffer.from(String(up["content"] ?? ""), "utf8");
+  }
+
+  const headers: Record<string, string> = {
+    Accept: "application/json, application/problem+json",
+    ...(actor ? ctx.target.authHeaderForActor(actor) : {}),
+    "Content-Type": contentType,
+    "x-usm-filename": filename
+  };
+
+  const fetchFn = ctx.target.fetchImpl ?? globalThis.fetch;
+  const res = await fetchFn(url.toString(), {
+    method: "POST",
+    headers,
+    body: new Uint8Array(payloadBytes)
+  });
+
+  await verifyHttpResponseAndCapture(res, step, captured, label, "_actions");
+}
+
+async function verifyHttpResponseAndCapture(
+  res: Response,
+  step: JsonObj,
+  captured: Record<string, unknown>,
+  label: string,
+  affordanceField: string
+): Promise<void> {
+  const rawBytes = new Uint8Array(await res.arrayBuffer());
+  const rawText = Buffer.from(rawBytes).toString("utf8");
+  const contentType = res.headers.get("content-type") ?? "";
+  const trimmed = rawText.trim();
+  const isJsonResponse =
+    contentType.includes("json") ||
+    (contentType.length === 0 && (trimmed.startsWith("{") || trimmed.startsWith("[")));
+
+  let body: JsonObj = {};
+  if (isJsonResponse && trimmed.length > 0) {
+    body = JSON.parse(rawText) as JsonObj;
+  }
 
   if (typeof step["expectStatus"] === "number") {
     assert.equal(
       res.status,
       step["expectStatus"],
-      `${label} Expected HTTP ${step["expectStatus"]}, got ${res.status}: ${text}`
+      `${label} Expected HTTP ${step["expectStatus"]}, got ${res.status}: ${rawText}`
+    );
+  }
+  if (typeof step["expectContentType"] === "string") {
+    assert.equal(
+      contentType.includes(step["expectContentType"]),
+      true,
+      `${label} Expected Content-Type containing '${step["expectContentType"]}', got '${contentType}'`
     );
   }
   if (typeof step["expectProblemCode"] === "string") {
@@ -202,6 +483,25 @@ async function executeApiStep(
       );
     }
   }
+  if (step["expectWhere"] !== undefined) {
+    assertJsonLogicPredicates(step["expectWhere"], body, label);
+  }
+  if (typeof step["expectTextStartsWith"] === "string") {
+    assert.equal(
+      rawText.startsWith(step["expectTextStartsWith"]),
+      true,
+      `${label} Expected response text to start with '${step["expectTextStartsWith"]}', got '${rawText.slice(0, 64)}'`
+    );
+  }
+  if (Array.isArray(step["expectTextNotContains"])) {
+    for (const forbiddenText of step["expectTextNotContains"] as readonly string[]) {
+      assert.equal(
+        rawText.includes(String(forbiddenText)),
+        false,
+        `${label} Forbidden PII/substring '${String(forbiddenText)}' found in serialized response`
+      );
+    }
+  }
   if (Array.isArray(step["expectAbsentFields"])) {
     for (const forbidden of step["expectAbsentFields"] as readonly string[]) {
       assert.equal(
@@ -213,15 +513,124 @@ async function executeApiStep(
   }
   if (Array.isArray(step["expectActions"])) {
     assert.deepEqual(
-      body[plan.affordanceField],
+      body[affordanceField],
       step["expectActions"],
       `${label} HATEOAS _actions mismatch`
     );
   }
   if (step["capture"] && typeof step["capture"] === "object") {
-    for (const [varName, jsonPath] of Object.entries(step["capture"] as JsonObj)) {
-      captured[varName] = getPathValue(body, String(jsonPath));
+    for (const [varName, spec] of Object.entries(step["capture"] as JsonObj)) {
+      if (typeof spec === "string") {
+        captured[varName] = spec === "$root" || spec === "" ? body : getPathValue(body, spec);
+      } else if (spec && typeof spec === "object" && (spec as JsonObj)["expr"] !== undefined) {
+        captured[varName] = evalJsonLogic((spec as JsonObj)["expr"] as JsonLogicAst, body);
+      }
     }
+  }
+}
+
+function assertJsonLogicPredicates(
+  predicatesRaw: unknown,
+  contextObj: JsonObj,
+  label: string
+): void {
+  const list = Array.isArray(predicatesRaw) ? predicatesRaw : [predicatesRaw];
+  for (let i = 0; i < list.length; i++) {
+    const entry = list[i];
+    const hasWrapper =
+      entry !== null &&
+      typeof entry === "object" &&
+      !Array.isArray(entry) &&
+      Object.prototype.hasOwnProperty.call(entry, "expr");
+    const expr = (hasWrapper ? (entry as JsonObj)["expr"] : entry) as JsonLogicAst;
+    const desc =
+      hasWrapper && typeof (entry as JsonObj)["label"] === "string"
+        ? ` (${String((entry as JsonObj)["label"])})`
+        : "";
+    const outcome = evalJsonLogic(expr, contextObj);
+    assert.equal(
+      isTruthy(outcome),
+      true,
+      `${label} expectWhere predicate #${i + 1}${desc} evaluated to falsy (${JSON.stringify(outcome)}) for expr ${JSON.stringify(expr)}`
+    );
+  }
+}
+
+async function executeAssertWormLockedStep(
+  spec: JsonObj,
+  target: VerificationRunnerTarget,
+  label: string
+): Promise<void> {
+  if (!target.deleteBlob) {
+    throw new Error(`${label} assertWormLocked requires deleteBlob capability on runner target`);
+  }
+  const blobId = String(spec["blobId"] ?? "");
+  if (!blobId) {
+    throw new Error(`${label} assertWormLocked requires a non-empty blobId`);
+  }
+  await assert.rejects(
+    async () => await target.deleteBlob!(blobId),
+    /WORM/i,
+    `${label} Expected WORM lock rejection when attempting to delete blob '${blobId}'`
+  );
+}
+
+async function executeExpectOutboxStep(
+  spec: JsonObj,
+  target: VerificationRunnerTarget,
+  label: string
+): Promise<void> {
+  if (!target.readOutbox) {
+    throw new Error(`${label} expectOutbox requires readOutbox capability on runner target`);
+  }
+  const rows = await target.readOutbox();
+  const eventName = typeof spec["eventName"] === "string" ? spec["eventName"] : undefined;
+  const aggregateId = typeof spec["aggregateId"] === "string" ? spec["aggregateId"] : undefined;
+
+  const matching = rows.filter(
+    (r) =>
+      (eventName === undefined || r.eventName === eventName) &&
+      (aggregateId === undefined || r.aggregateId === aggregateId)
+  );
+
+  if (typeof spec["expectCount"] === "number") {
+    assert.equal(
+      matching.length,
+      spec["expectCount"],
+      `${label} Expected ${spec["expectCount"]} matching outbox event(s), found ${matching.length}`
+    );
+    if (spec["expectCount"] === 0) return;
+  }
+
+  const latest = matching.at(-1);
+  assert.ok(
+    latest,
+    `${label} Expected outbox event${eventName ? ` '${eventName}'` : ""}, but none found among ${rows.length} row(s)`
+  );
+
+  if (Array.isArray(spec["expectPayloadKeys"])) {
+    const expectedSorted = [...(spec["expectPayloadKeys"] as readonly string[])].map(String).sort();
+    const actualSorted = Object.keys(latest.payload).sort();
+    assert.deepEqual(
+      actualSorted,
+      expectedSorted,
+      `${label} Outbox payload keys mismatch`
+    );
+  }
+
+  if (spec["expectPayload"] && typeof spec["expectPayload"] === "object") {
+    for (const [k, expectedVal] of Object.entries(spec["expectPayload"] as JsonObj)) {
+      const actualVal = getPathValue(latest.payload, k);
+      assert.equal(
+        deepEqual(actualVal, expectedVal),
+        true,
+        `${label} Outbox payload mismatch at '${k}': expected ${JSON.stringify(expectedVal)}, got ${JSON.stringify(actualVal)}`
+      );
+    }
+  }
+
+  if (spec["expectWhere"] !== undefined) {
+    assertJsonLogicPredicates(spec["expectWhere"], latest.payload, label);
   }
 }
 
@@ -343,20 +752,30 @@ async function executeSemanticUiMcpStep(
 
 function interpolateCaptured(value: unknown, captured: Readonly<Record<string, unknown>>): unknown {
   if (typeof value === "string") {
-    if (value.startsWith("$captured.")) {
-      const key = value.slice("$captured.".length);
-      return captured[key];
+    if (value === "$captured") {
+      return captured;
     }
-    return value.replace(/\$captured\.([a-zA-Z0-9_]+)/g, (_, key: string) =>
-      String(captured[key] ?? "")
+    const exactMatch = /^\$captured\.([a-zA-Z0-9_]+(?:\.[a-zA-Z0-9_]+)*)$/.exec(value);
+    if (exactMatch) {
+      return getPathValue(captured, exactMatch[1]!);
+    }
+    return value.replace(
+      /\$captured\.([a-zA-Z0-9_]+(?:\.[a-zA-Z0-9_]+)*)/g,
+      (_, dottedKey: string) => String(getPathValue(captured, dottedKey) ?? "")
     );
   }
   if (Array.isArray(value)) {
     return value.map((v) => interpolateCaptured(v, captured));
   }
   if (value && typeof value === "object") {
+    const rawObj = value as JsonObj;
+    const keys = Object.keys(rawObj);
+    if (keys.length === 1 && keys[0] === "$expr") {
+      const interpolatedAst = interpolateCaptured(rawObj["$expr"], captured) as JsonLogicAst;
+      return evalJsonLogic(interpolatedAst, captured);
+    }
     const out: JsonObj = {};
-    for (const [k, v] of Object.entries(value as JsonObj)) {
+    for (const [k, v] of Object.entries(rawObj)) {
       out[k] = interpolateCaptured(v, captured);
     }
     return out;

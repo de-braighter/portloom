@@ -13,6 +13,7 @@ import { SqliteBackendLifecycleEffectAdapter } from "./adapters/backend/event-an
 import { GenericOpenApiHttpAdapter } from "./adapters/backend/openapi-http-server.js";
 import {
   GenericOpenApiKafkaConsumerAdapter,
+  GenericOpenApiKafkaOutboxProducerAdapter,
   InMemoryKafkaBroker
 } from "./adapters/backend/openapi-kafka-adapter.js";
 import { NodeBackendContextAdapter } from "./adapters/backend/runtime-context.js";
@@ -25,7 +26,7 @@ import {
 } from "./adapters/backend/sqlite-store-and-outbox.js";
 import { MapExtensionAdapter } from "./adapters/common/in-memory-adapters.js";
 import { USM_WEB_DESIGN_SYSTEM_CSS } from "./adapters/frontend/web-dom-design-system.js";
-import type { Violation } from "./kernel/ports.js";
+import type { PrincipalContext, Violation } from "./kernel/ports.js";
 import { SkeletonMachine } from "./kernel/skeleton-machine.js";
 import type { ApplicationSkeleton, JsonObj } from "./kernel/skeleton-types.js";
 import { generateMermaidDiagrams } from "./linker/diagram-generator.js";
@@ -38,6 +39,7 @@ export interface WorkbenchServerOptions {
   readonly host?: string;
   readonly dbPath?: string;
   readonly seedDemoData?: boolean;
+  readonly defaultPrincipal?: PrincipalContext;
   readonly blobStore?: BlobClaimCheckPort;
   readonly kafkaBroker?: InMemoryKafkaBroker;
 }
@@ -100,6 +102,7 @@ export async function startUsmWorkbenchServer(opts: WorkbenchServerOptions): Pro
   readonly baseUrl: string;
   readonly kafkaBroker: InMemoryKafkaBroker;
   readonly blobStore: BlobClaimCheckPort;
+  readonly outbox: TransactionalOutboxEffectAdapter;
   readonly close: () => Promise<void>;
 }> {
   const frontendSkeleton = compileFromFile(opts.frontendFile);
@@ -114,17 +117,18 @@ export async function startUsmWorkbenchServer(opts: WorkbenchServerOptions): Pro
 
   const isGoldenMission = backendSkeletons.some((s) => s.moduleId === "customs-mission-service");
   const contextAdapter = new NodeBackendContextAdapter(
-    isGoldenMission
-      ? {
-          subject: "lead-bern",
-          roles: ["TEAM_LEAD", "AUDITOR"],
-          claims: { teamId: "TEAM-BERN" }
-        }
-      : {
-          subject: "clara-creator",
-          roles: ["ORDER_CREATOR", "ORDER_APPROVER"],
-          claims: {}
-        }
+    opts.defaultPrincipal ??
+      (isGoldenMission
+        ? {
+            subject: "lead-bern",
+            roles: ["TEAM_LEAD", "AUDITOR"],
+            claims: { teamId: "TEAM-BERN" }
+          }
+        : {
+            subject: "clara-creator",
+            roles: ["ORDER_CREATOR", "ORDER_APPROVER"],
+            claims: {}
+          })
   );
   const uow = new SqliteUnitOfWorkAdapter(db);
   const outbox = new TransactionalOutboxEffectAdapter(db);
@@ -139,7 +143,15 @@ export async function startUsmWorkbenchServer(opts: WorkbenchServerOptions): Pro
 
   const httpAdapters: GenericOpenApiHttpAdapter[] = [];
   const kafkaConsumers: GenericOpenApiKafkaConsumerAdapter[] = [];
+  const outboxProducers: GenericOpenApiKafkaOutboxProducerAdapter[] = [];
   const machinesByModule = new Map<string, SkeletonMachine>();
+  uow.addAfterCommitHook(async () => {
+    for (const prod of outboxProducers) {
+      await prod.publishPendingOutbox(new Date().toISOString(), (topic) =>
+        kafkaBroker.hasSubscribersForTopic(topic)
+      );
+    }
+  });
 
   for (const skel of backendSkeletons) {
     const store = new GenericSqliteJsonStoreAdapter(db, skel);
@@ -168,6 +180,9 @@ export async function startUsmWorkbenchServer(opts: WorkbenchServerOptions): Pro
     });
     machinesByModule.set(skel.moduleId, machine);
 
+    if (Object.keys(skel.adapterPlans.kafkaProducers ?? {}).length > 0) {
+      outboxProducers.push(new GenericOpenApiKafkaOutboxProducerAdapter(db, skel, kafkaBroker));
+    }
     if ((skel.adapterPlans.kafkaConsumers?.length ?? 0) > 0) {
       const consumer = new GenericOpenApiKafkaConsumerAdapter(machine, db, contextAdapter, {
         dltProducer: kafkaBroker,
@@ -234,6 +249,7 @@ export async function startUsmWorkbenchServer(opts: WorkbenchServerOptions): Pro
     baseUrl: `http://${host}:${port}`,
     kafkaBroker,
     blobStore,
+    outbox,
     close: async () => {
       for (const c of kafkaConsumers) {
         await c.stop();
