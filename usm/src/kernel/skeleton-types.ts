@@ -1,0 +1,315 @@
+export type JsonObj = Record<string, unknown>;
+
+export type JsonLogicAst =
+  | boolean
+  | number
+  | string
+  | null
+  | readonly JsonLogicAst[]
+  | { readonly [operator: string]: JsonLogicAst };
+
+export type FieldType = "string" | "number" | "integer" | "boolean" | "object" | "array";
+
+export interface CompiledFieldSemantics {
+  readonly kind: string;
+  readonly currencyField?: string;
+  readonly searchPort?: string;
+  readonly displayField?: string;
+  readonly valueField?: string;
+}
+
+export interface CompiledFieldDescriptor {
+  readonly name: string;
+  readonly type: FieldType;
+  readonly format?: string;
+  readonly required: boolean;
+  readonly readOnly: boolean;
+  readonly writeOnly: boolean;
+  readonly enumValues?: readonly (string | number)[];
+  readonly minimum?: number;
+  readonly maximum?: number;
+  readonly minLength?: number;
+  readonly maxLength?: number;
+  readonly pattern?: string;
+  readonly defaultValue?: unknown;
+  readonly semantics?: CompiledFieldSemantics;
+  readonly properties?: Readonly<Record<string, CompiledFieldDescriptor>>;
+  readonly items?: CompiledFieldDescriptor;
+}
+
+export interface CompiledModelPlan {
+  readonly id: string;
+  readonly ephemeral: boolean;
+  readonly fields: Readonly<Record<string, CompiledFieldDescriptor>>;
+  readonly derivations: Readonly<Record<string, JsonLogicAst>>;
+  readonly derivationOrder: readonly string[];
+}
+
+export interface CompiledDeltaPlan {
+  readonly targetWhitelist: readonly string[];
+  readonly renames: Readonly<Record<string, string>>;
+  readonly defaults: Readonly<Record<string, unknown>>;
+  readonly constants: Readonly<Record<string, unknown>>;
+  readonly enumMaps: Readonly<Record<string, Readonly<Record<string, string>>>>;
+  readonly customMapper?: string;
+}
+
+export interface CompiledInvariant {
+  readonly id: string;
+  readonly field?: string;
+  readonly errorKey: string;
+  readonly assertAst: JsonLogicAst;
+}
+
+export interface CompiledEffectPlan {
+  readonly effectId: string;
+  readonly portId: string;
+  readonly kind: "outbox" | "http" | "notify";
+  readonly ownerState?: string;
+  readonly includeDiff: boolean;
+  readonly inputModel?: string;
+  readonly outputModel?: string;
+  readonly paramBindings?: Readonly<Record<string, string>>;
+  readonly delta: CompiledDeltaPlan;
+  readonly onSuccessTargetState?: string;
+  readonly onSuccessNotify?: {
+    readonly level: "info" | "success" | "warning" | "error";
+    readonly key: string;
+  };
+}
+
+export interface CompiledExternalCallPlan {
+  readonly portName: string;
+  readonly operationRef: string;
+  readonly requestDelta: CompiledDeltaPlan;
+  readonly responseDelta: CompiledDeltaPlan;
+}
+
+export interface CompiledTransitionPlan {
+  readonly intent: string;
+  readonly sourceState: string | null;
+  readonly targetState: string;
+  readonly advertisedOperationId?: string;
+  readonly affordanceCheck?: {
+    readonly model: string;
+    readonly operationId: string;
+    readonly affordanceField: string;
+  };
+  readonly accessAst?: JsonLogicAst;
+  readonly guardAst?: JsonLogicAst;
+  readonly invariants: readonly CompiledInvariant[];
+  readonly commandModelId?: string;
+  readonly patchPath?: string;
+  readonly resetModels: readonly string[];
+  readonly commandDelta: CompiledDeltaPlan;
+  readonly patchDelta: CompiledDeltaPlan;
+  readonly outboundCalls?: readonly CompiledExternalCallPlan[];
+  readonly computed: Readonly<Record<string, JsonLogicAst>>;
+  readonly computedOrder: readonly string[];
+  readonly effects: readonly CompiledEffectPlan[];
+  readonly customHandler?: string;
+}
+
+export interface CompiledTimerPlan {
+  readonly id: string;
+  readonly state: string;
+  readonly afterIso: string;
+  readonly delayMs: number;
+  readonly intent: string;
+  readonly bindingId: string;
+}
+
+export interface CompiledStateNodePlan {
+  readonly id: string;
+  readonly final: boolean;
+  readonly entryEffects: readonly CompiledEffectPlan[];
+  readonly timers?: readonly CompiledTimerPlan[];
+  readonly transitions: Readonly<Record<string, CompiledTransitionPlan>>;
+}
+
+export interface CompiledMachinePlan {
+  readonly id: string;
+  readonly singletonId?: string;
+  readonly stateField: string;
+  readonly tenantField?: string;
+  readonly initialState: string;
+  readonly idStrategy: "uuidv7" | "uuidv4" | "assigned";
+  readonly createTransition?: CompiledTransitionPlan;
+  readonly states: Readonly<Record<string, CompiledStateNodePlan>>;
+}
+
+export interface CompiledBindingPlan {
+  readonly bindingId: string;
+  readonly machineId: string;
+  readonly modelId: string;
+  readonly kind: "create" | "read" | "search" | "transition" | "delete" | "history";
+  readonly transitionIntent?: string;
+  readonly systemBypassAccess?: boolean;
+  readonly requestDelta: CompiledDeltaPlan;
+  readonly responseDelta: CompiledDeltaPlan;
+  readonly affordanceField?: string;
+  readonly versionField?: string;
+  readonly customService?: string;
+}
+
+export interface CompiledEventTriggerPlan {
+  readonly eventName: string;
+  readonly bindingId: string;
+  readonly targetIdPath?: string;
+}
+
+export interface CompiledReadPolicyPlan {
+  readonly modelId: string;
+  readonly fieldName: string;
+  readonly visibleWhen: JsonLogicAst;
+  readonly maskValue?: unknown;
+  readonly hasMask: boolean;
+}
+
+export interface CompiledHttpRoutePlan {
+  readonly method: "GET" | "POST" | "PUT" | "PATCH" | "DELETE";
+  readonly pathTemplate: string;
+  readonly pathParamNames: readonly string[];
+  readonly queryParamNames: readonly string[];
+  readonly operationId: string;
+  readonly bindingId: string;
+  readonly targetIdParam?: string;
+  readonly successStatus: number;
+}
+
+export interface StorageColumnPlan {
+  readonly domainField: string;
+  readonly columnName: string;
+  readonly sqlKind: "TEXT" | "REAL" | "INTEGER" | "JSON";
+  readonly sourcePath: string;
+}
+
+export interface StorageChildTablePlan {
+  readonly domainField: string;
+  readonly table: string;
+  readonly foreignKey: string;
+  readonly delta: CompiledDeltaPlan;
+}
+
+export interface StorageTablePlan {
+  readonly modelId: string;
+  readonly table: string;
+  readonly idColumn: string;
+  readonly tenantField?: string;
+  readonly tenantColumn?: string;
+  readonly idStrategy: "uuidv7" | "uuidv4" | "assigned";
+  readonly optimisticLockColumn: string;
+  readonly auditColumns: boolean;
+  readonly auditTrail: boolean;
+  readonly columns: readonly StorageColumnPlan[];
+  readonly columnByDomainField: Readonly<Record<string, StorageColumnPlan>>;
+  readonly jsonColumns: readonly string[];
+  readonly childTables: readonly StorageChildTablePlan[];
+  readonly customAdapter?: string;
+}
+
+export interface HttpCallPlan {
+  readonly portKey: string;
+  readonly contractAlias: string;
+  readonly operationId: string;
+  readonly method: "GET" | "POST" | "PUT" | "PATCH" | "DELETE";
+  readonly pathTemplate: string;
+  readonly pathParams: readonly string[];
+  readonly queryParams: readonly string[];
+  readonly hasRequestBody: boolean;
+  readonly versionField: string;
+  readonly affordanceField: string;
+}
+
+export interface CompiledUrlRoutePlan {
+  readonly pathTemplate: string;
+  readonly state: string;
+  readonly paramBindings: Readonly<Record<string, string>>;
+  readonly queryBindings: Readonly<Record<string, string>>;
+}
+
+export interface CompiledFieldPolicyPlan {
+  readonly modelId: string;
+  readonly fieldName: string;
+  readonly visibleWhen?: JsonLogicAst;
+  readonly editableWhen?: JsonLogicAst;
+  readonly requiredWhen?: JsonLogicAst;
+  readonly validWhen?: JsonLogicAst;
+  readonly errorKey?: string;
+}
+
+export interface CompiledTriggerPlan {
+  readonly intent: string;
+  readonly role: "primary" | "destructive" | "neutral";
+}
+
+export interface CompiledSurfaceNode {
+  readonly id?: string;
+  readonly archetype:
+    | "Workspace"
+    | "Dialog"
+    | "Sheet"
+    | "Section"
+    | "Steps"
+    | "Tabs"
+    | "Split"
+    | "Collection"
+    | "ReadView"
+    | "Form"
+    | "ActionBar"
+    | "FeedbackRegion";
+  readonly activeInStates?: readonly string[];
+  readonly visibleInStates?: readonly string[];
+  readonly model?: string;
+  readonly bindPort?: string;
+  readonly filterModel?: string;
+  readonly rowIntent?: string;
+  readonly customComponent?: string;
+  readonly uiDelta?: {
+    readonly columns?: readonly string[];
+    readonly fields?: readonly string[];
+    readonly hidden?: readonly string[];
+    readonly groups?: readonly { readonly id: string; readonly fields: readonly string[] }[];
+    readonly widgets?: Readonly<Record<string, string>>;
+  };
+  readonly triggers?: readonly CompiledTriggerPlan[];
+  readonly regions?: Readonly<Record<string, CompiledSurfaceNode>>;
+  readonly content?: CompiledSurfaceNode;
+  readonly steps?: readonly {
+    readonly state: string;
+    readonly content: CompiledSurfaceNode;
+    readonly triggers?: readonly CompiledTriggerPlan[];
+  }[];
+}
+
+export interface CompiledSurfaceTree {
+  readonly root: CompiledSurfaceNode;
+  readonly overlays: readonly CompiledSurfaceNode[];
+}
+
+export interface CapabilityManifest {
+  readonly stores: readonly string[];
+  readonly effectPorts: readonly string[];
+  readonly extensions: readonly string[];
+}
+
+export interface ApplicationSkeleton {
+  readonly skeletonVersion: "1.0";
+  readonly kind: "BackendModule" | "FrontendModule";
+  readonly moduleId: string;
+  readonly sourceHash: string;
+  readonly requiredCapabilities: CapabilityManifest;
+  readonly models: Readonly<Record<string, CompiledModelPlan>>;
+  readonly machines: Readonly<Record<string, CompiledMachinePlan>>;
+  readonly bindings: Readonly<Record<string, CompiledBindingPlan>>;
+  readonly fieldPolicies: Readonly<Record<string, CompiledFieldPolicyPlan>>;
+  readonly readPolicies?: Readonly<Record<string, CompiledReadPolicyPlan>>;
+  readonly adapterPlans: {
+    readonly httpRoutes?: readonly CompiledHttpRoutePlan[];
+    readonly eventTriggers?: readonly CompiledEventTriggerPlan[];
+    readonly persistence?: Readonly<Record<string, StorageTablePlan>>;
+    readonly openapiCalls?: Readonly<Record<string, HttpCallPlan>>;
+    readonly urlRoutes?: readonly CompiledUrlRoutePlan[];
+    readonly surfaces?: CompiledSurfaceTree;
+  };
+}

@@ -1,0 +1,595 @@
+import { AsyncLocalStorage } from "node:async_hooks";
+import { setPathValue } from "../../kernel/delta-projector.js";
+import { getPathValue } from "../../kernel/json-logic.js";
+import {
+  OptimisticLockConflictError,
+  type AuditHistoryEntry,
+  type AuditWriteContext,
+  type EffectMetadata,
+  type EffectOutPort,
+  type SearchCriteria,
+  type SearchPage,
+  type StateStorePort,
+  type StoredRecord,
+  type UnitOfWorkPort
+} from "../../kernel/ports.js";
+import type {
+  ApplicationSkeleton,
+  CompiledModelPlan,
+  JsonObj,
+  StorageColumnPlan,
+  StorageTablePlan
+} from "../../kernel/skeleton-types.js";
+import { generateUuidV7 } from "./runtime-context.js";
+import type { OutboxEntry } from "./sqlite-store-and-outbox.js";
+
+// Structural interface 100% compatible with `pg.Pool` and `pg.PoolClient`
+export interface PgQueryResult<TRow = Record<string, unknown>> {
+  readonly rows: readonly TRow[];
+  readonly rowCount: number | null;
+}
+
+export interface PgClientLike {
+  query<TRow = Record<string, unknown>>(
+    text: string,
+    values?: readonly unknown[]
+  ): Promise<PgQueryResult<TRow>>;
+  release(): void;
+}
+
+export interface PgPoolLike {
+  query<TRow = Record<string, unknown>>(
+    text: string,
+    values?: readonly unknown[]
+  ): Promise<PgQueryResult<TRow>>;
+  connect(): Promise<PgClientLike>;
+}
+
+function quotePgIdent(ident: string): string {
+  if (!/^[a-zA-Z_][a-zA-Z0-9_]*$/.test(ident)) {
+    throw new Error(`Unsafe PostgreSQL identifier '${ident}'`);
+  }
+  return `"${ident}"`;
+}
+
+export function generatePostgresDdl(skeleton: ApplicationSkeleton, schemaName = "public"): string[] {
+  const qSchema = quotePgIdent(schemaName);
+  const statements: string[] = [];
+  const persistence = skeleton.adapterPlans.persistence ?? {};
+
+  for (const plan of Object.values(persistence)) {
+    const model = skeleton.models[plan.modelId];
+    const colDefs: string[] = [];
+    for (const col of plan.columns) {
+      const fieldDesc = model?.fields[col.domainField];
+      const pgType =
+        col.sqlKind === "JSON"
+          ? "JSONB"
+          : fieldDesc?.type === "boolean"
+            ? "BOOLEAN"
+            : col.sqlKind === "INTEGER"
+              ? "BIGINT"
+              : col.sqlKind === "REAL"
+                ? "DOUBLE PRECISION"
+                : "TEXT";
+      const pk = col.columnName === plan.idColumn ? " PRIMARY KEY" : "";
+      colDefs.push(`${quotePgIdent(col.columnName)} ${pgType}${pk}`);
+    }
+    colDefs.push(`${quotePgIdent(plan.optimisticLockColumn)} INTEGER NOT NULL DEFAULT 1`);
+    if (plan.auditColumns) {
+      colDefs.push(`"created_at" TIMESTAMPTZ NOT NULL DEFAULT NOW()`);
+      colDefs.push(`"updated_at" TIMESTAMPTZ NOT NULL DEFAULT NOW()`);
+    }
+    statements.push(
+      `CREATE TABLE IF NOT EXISTS ${qSchema}.${quotePgIdent(plan.table)} (${colDefs.join(", ")})`
+    );
+  }
+
+  statements.push(
+    `CREATE TABLE IF NOT EXISTS ${qSchema}."usm_outbox" (
+      "id" TEXT PRIMARY KEY,
+      "event_name" TEXT NOT NULL,
+      "module_id" TEXT NOT NULL,
+      "aggregate_model" TEXT NOT NULL,
+      "aggregate_id" TEXT NOT NULL,
+      "aggregate_version" INTEGER NOT NULL,
+      "principal_subject" TEXT NOT NULL,
+      "payload" JSONB NOT NULL,
+      "created_at" TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+      "published_at" TIMESTAMPTZ
+    )`
+  );
+
+  statements.push(
+    `CREATE INDEX IF NOT EXISTS "idx_usm_outbox_pending" ON ${qSchema}."usm_outbox" ("created_at") WHERE "published_at" IS NULL`
+  );
+
+  statements.push(
+    `CREATE TABLE IF NOT EXISTS ${qSchema}."usm_audit_log" (
+      "id" TEXT PRIMARY KEY,
+      "model_id" TEXT NOT NULL,
+      "aggregate_id" TEXT NOT NULL,
+      "version" INTEGER NOT NULL,
+      "intent" TEXT NOT NULL,
+      "state" TEXT NOT NULL,
+      "principal_subject" TEXT NOT NULL,
+      "timestamp" TIMESTAMPTZ NOT NULL,
+      "diff" JSONB NOT NULL
+    )`
+  );
+
+  return statements;
+}
+
+export class PostgresUnitOfWorkAdapter implements UnitOfWorkPort {
+  private readonly txClientAls = new AsyncLocalStorage<PgClientLike>();
+
+  constructor(private readonly pool: PgPoolLike) {}
+
+  currentClientOrPool(): Pick<PgClientLike, "query"> {
+    return this.txClientAls.getStore() ?? this.pool;
+  }
+
+  async executeAtomically<T>(work: () => Promise<T>): Promise<T> {
+    if (this.txClientAls.getStore()) {
+      return work();
+    }
+    const client = await this.pool.connect();
+    try {
+      await client.query("BEGIN");
+      const out = await this.txClientAls.run(client, work);
+      await client.query("COMMIT");
+      return out;
+    } catch (err) {
+      try {
+        await client.query("ROLLBACK");
+      } catch {
+        // ignore rollback error on broken connection
+      }
+      throw err;
+    } finally {
+      client.release();
+    }
+  }
+}
+
+export class GenericPostgresJsonbStoreAdapter implements StateStorePort {
+  public readonly executedSqlLog: { readonly sql: string; readonly values: readonly unknown[] }[] = [];
+  private readonly plans: Readonly<Record<string, StorageTablePlan>>;
+  private readonly models: Readonly<Record<string, CompiledModelPlan>>;
+  private readonly qSchema: string;
+
+  constructor(
+    private readonly uow: PostgresUnitOfWorkAdapter,
+    skeleton: ApplicationSkeleton,
+    private readonly schemaName = "public"
+  ) {
+    this.plans = skeleton.adapterPlans.persistence ?? {};
+    this.models = skeleton.models;
+    this.qSchema = quotePgIdent(schemaName);
+  }
+
+  async verifyDatabaseSchema(): Promise<void> {
+    const exec = this.uow.currentClientOrPool();
+    for (const plan of Object.values(this.plans)) {
+      const res = await exec.query<{ column_name: string; data_type: string; udt_name: string }>(
+        `SELECT column_name, data_type, udt_name
+           FROM information_schema.columns
+          WHERE table_schema = $1 AND table_name = $2`,
+        [this.schemaName, plan.table]
+      );
+      if (res.rows.length === 0) {
+        throw new Error(
+          `Postgres boot check failed: table '${this.schemaName}.${plan.table}' does not exist`
+        );
+      }
+      const colMap = new Map(res.rows.map((r) => [r.column_name, r]));
+      for (const col of plan.columns) {
+        const meta = colMap.get(col.columnName);
+        if (!meta) {
+          throw new Error(
+            `Postgres boot check failed: missing column '${plan.table}.${col.columnName}'`
+          );
+        }
+        if (col.sqlKind === "JSON" && meta.udt_name !== "jsonb" && meta.data_type !== "jsonb") {
+          throw new Error(
+            `Postgres boot check failed: column '${plan.table}.${col.columnName}' must be JSONB, found '${meta.udt_name}'`
+          );
+        }
+      }
+      if (!colMap.has(plan.optimisticLockColumn)) {
+        throw new Error(
+          `Postgres boot check failed: missing optimistic lock column '${plan.table}.${plan.optimisticLockColumn}'`
+        );
+      }
+    }
+  }
+
+  async load(model: string, id: string): Promise<StoredRecord | null> {
+    const plan = this.requirePlan(model);
+    const sql = `SELECT * FROM ${this.qSchema}.${quotePgIdent(plan.table)} WHERE ${quotePgIdent(plan.idColumn)} = $1`;
+    const res = await this.runQuery(sql, [id]);
+    const row = res.rows[0];
+    return row ? this.hydrateRow(plan, row) : null;
+  }
+
+  async search(model: string, criteria: SearchCriteria): Promise<SearchPage<StoredRecord>> {
+    const plan = this.requirePlan(model);
+    const whereClauses: string[] = [];
+    const values: unknown[] = [];
+
+    for (const filter of criteria.filters ?? []) {
+      // Support dotted JSONB path queries (e.g. "items.sku" -> "items" @> '[{"sku": ...}]'::jsonb or "meta"->>'key' = $n)
+      if (filter.field.includes(".") && !plan.columnByDomainField[filter.field]) {
+        const [rootField, subKey] = filter.field.split(".") as [string, string];
+        const jsonCol = plan.columnByDomainField[rootField];
+        if (jsonCol && jsonCol.sqlKind === "JSON") {
+          const isArrayField = this.models[model]?.fields[rootField]?.type === "array";
+          values.push(
+            isArrayField
+              ? JSON.stringify([{ [subKey]: filter.value }])
+              : String(filter.value ?? "")
+          );
+          const idx = values.length;
+          if (isArrayField) {
+            whereClauses.push(`${quotePgIdent(jsonCol.columnName)} @> $${idx}::jsonb`);
+          } else {
+            whereClauses.push(`${quotePgIdent(jsonCol.columnName)}->>'${subKey.replace(/[^a-zA-Z0-9_]/g, "")}' = $${idx}`);
+          }
+          continue;
+        }
+      }
+
+      const colPlan = plan.columnByDomainField[filter.field];
+      if (!colPlan) continue;
+      const colSql = quotePgIdent(colPlan.columnName);
+
+      switch (filter.op) {
+        case "eq":
+          values.push(this.serializePgValue(colPlan, filter.value, model));
+          whereClauses.push(`${colSql} = $${values.length}`);
+          break;
+        case "neq":
+          values.push(this.serializePgValue(colPlan, filter.value, model));
+          whereClauses.push(`${colSql} != $${values.length}`);
+          break;
+        case "like":
+          values.push(`%${String(filter.value ?? "")}%`);
+          whereClauses.push(`${colSql} ILIKE $${values.length}`);
+          break;
+        case "gt":
+          values.push(Number(filter.value));
+          whereClauses.push(`${colSql} > $${values.length}`);
+          break;
+        case "gte":
+          values.push(Number(filter.value));
+          whereClauses.push(`${colSql} >= $${values.length}`);
+          break;
+        case "lt":
+          values.push(Number(filter.value));
+          whereClauses.push(`${colSql} < $${values.length}`);
+          break;
+        case "lte":
+          values.push(Number(filter.value));
+          whereClauses.push(`${colSql} <= $${values.length}`);
+          break;
+        case "in":
+          if (Array.isArray(filter.value)) {
+            values.push(filter.value);
+            whereClauses.push(`${colSql} = ANY($${values.length})`);
+          }
+          break;
+      }
+    }
+
+    const whereSql = whereClauses.length > 0 ? ` WHERE ${whereClauses.join(" AND ")}` : "";
+    const countSql = `SELECT COUNT(*)::int AS cnt FROM ${this.qSchema}.${quotePgIdent(plan.table)}${whereSql}`;
+    const countRes = await this.runQuery<{ cnt: number }>(countSql, values);
+    const totalCount = Number(countRes.rows[0]?.cnt ?? 0);
+
+    const sortCol =
+      (criteria.sortBy ? plan.columnByDomainField[criteria.sortBy]?.columnName : undefined) ??
+      (plan.auditColumns ? "created_at" : plan.idColumn);
+    const sortDir = criteria.sortDirection === "DESC" ? "DESC" : "ASC";
+    const pageNumber = criteria.pageNumber ?? 0;
+    const pageSize = criteria.pageSize ?? 20;
+    const offset = pageNumber * pageSize;
+
+    const dataValues = [...values, pageSize, offset];
+    const limitParam = `$${values.length + 1}`;
+    const offsetParam = `$${values.length + 2}`;
+    const dataSql = `SELECT * FROM ${this.qSchema}.${quotePgIdent(plan.table)}${whereSql} ORDER BY ${quotePgIdent(sortCol)} ${sortDir} LIMIT ${limitParam} OFFSET ${offsetParam}`;
+    const rowsRes = await this.runQuery(dataSql, dataValues);
+
+    return {
+      pageNumber,
+      pageSize,
+      totalCount,
+      data: rowsRes.rows.map((r) => this.hydrateRow(plan, r))
+    };
+  }
+
+  async save(
+    model: string,
+    id: string,
+    expectedVersion: number | null,
+    nextData: JsonObj,
+    diff: JsonObj,
+    audit?: AuditWriteContext
+  ): Promise<number> {
+    const plan = this.requirePlan(model);
+    const nowIso = audit?.timestamp ?? new Date().toISOString();
+
+    if (expectedVersion === null) {
+      const colNames: string[] = [];
+      const placeholders: string[] = [];
+      const values: unknown[] = [];
+
+      for (const col of plan.columns) {
+        colNames.push(quotePgIdent(col.columnName));
+        const rawVal = col.domainField === "id" ? id : getPathValue(nextData, col.sourcePath);
+        values.push(this.serializePgValue(col, rawVal, model));
+        placeholders.push(col.sqlKind === "JSON" ? `$${values.length}::jsonb` : `$${values.length}`);
+      }
+      colNames.push(quotePgIdent(plan.optimisticLockColumn));
+      values.push(1);
+      placeholders.push(`$${values.length}`);
+
+      if (plan.auditColumns) {
+        colNames.push(`"created_at"`, `"updated_at"`);
+        values.push(nowIso, nowIso);
+        placeholders.push(`$${values.length - 1}::timestamptz`, `$${values.length}::timestamptz`);
+      }
+
+      const insertSql = `INSERT INTO ${this.qSchema}.${quotePgIdent(plan.table)} (${colNames.join(", ")}) VALUES (${placeholders.join(", ")})`;
+      await this.runQuery(insertSql, values);
+      if (plan.auditTrail && audit) {
+        await this.appendPgAuditEntry(model, id, 1, diff, audit);
+      }
+      return 1;
+    }
+
+    // Diff-only partial UPDATE with PostgreSQL $n parameters & ::jsonb casts
+    const changedKeys = new Set(Object.keys(diff));
+    const assignments: string[] = [];
+    const values: unknown[] = [];
+
+    for (const col of plan.columns) {
+      if (col.columnName === plan.idColumn) continue;
+      const rootField = col.sourcePath.split(".")[0]!;
+      if (!changedKeys.has(col.domainField) && !changedKeys.has(rootField)) continue;
+      values.push(this.serializePgValue(col, getPathValue(nextData, col.sourcePath), model));
+      const cast = col.sqlKind === "JSON" ? "::jsonb" : "";
+      assignments.push(`${quotePgIdent(col.columnName)} = $${values.length}${cast}`);
+    }
+
+    if (plan.auditColumns) {
+      values.push(nowIso);
+      assignments.push(`"updated_at" = $${values.length}::timestamptz`);
+    }
+    const nextVersion = expectedVersion + 1;
+    values.push(nextVersion);
+    assignments.push(`${quotePgIdent(plan.optimisticLockColumn)} = $${values.length}`);
+
+    values.push(id, expectedVersion);
+    const idParam = `$${values.length - 1}`;
+    const verParam = `$${values.length}`;
+
+    const updateSql = `UPDATE ${this.qSchema}.${quotePgIdent(plan.table)} SET ${assignments.join(", ")} WHERE ${quotePgIdent(plan.idColumn)} = ${idParam} AND ${quotePgIdent(plan.optimisticLockColumn)} = ${verParam}`;
+    const res = await this.runQuery(updateSql, values);
+    if ((res.rowCount ?? 0) === 0) {
+      throw new OptimisticLockConflictError(model, id, expectedVersion);
+    }
+    if (plan.auditTrail && audit) {
+      await this.appendPgAuditEntry(model, id, nextVersion, diff, audit);
+    }
+    return nextVersion;
+  }
+
+  async loadHistory(model: string, id: string): Promise<readonly AuditHistoryEntry[]> {
+    const res = await this.runQuery<Record<string, unknown>>(
+      `SELECT * FROM ${this.qSchema}."usm_audit_log" WHERE "model_id" = $1 AND "aggregate_id" = $2 ORDER BY "version" ASC`,
+      [model, id]
+    );
+    return res.rows.map((r) => ({
+      version: Number(r["version"]),
+      intent: String(r["intent"]),
+      state: String(r["state"]),
+      principalSubject: String(r["principal_subject"]),
+      timestamp: String(r["timestamp"]),
+      diff:
+        typeof r["diff"] === "string"
+          ? (JSON.parse(r["diff"]) as JsonObj)
+          : ((r["diff"] as JsonObj) ?? {})
+    }));
+  }
+
+  private async appendPgAuditEntry(
+    model: string,
+    id: string,
+    version: number,
+    diff: JsonObj,
+    audit: AuditWriteContext
+  ): Promise<void> {
+    await this.runQuery(
+      `INSERT INTO ${this.qSchema}."usm_audit_log" (
+        "id", "model_id", "aggregate_id", "version", "intent",
+        "state", "principal_subject", "timestamp", "diff"
+      ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8::timestamptz, $9::jsonb)`,
+      [
+        generateUuidV7(),
+        model,
+        id,
+        version,
+        audit.intent,
+        audit.state,
+        audit.principalSubject,
+        audit.timestamp,
+        JSON.stringify(diff)
+      ]
+    );
+  }
+
+  private async runQuery<TRow = Record<string, unknown>>(
+    sql: string,
+    values: readonly unknown[]
+  ): Promise<PgQueryResult<TRow>> {
+    this.executedSqlLog.push({ sql, values: [...values] });
+    return this.uow.currentClientOrPool().query<TRow>(sql, values);
+  }
+
+  private requirePlan(model: string): StorageTablePlan {
+    const plan = this.plans[model];
+    if (!plan) throw new Error(`No StorageTablePlan configured for '${model}'`);
+    return plan;
+  }
+
+  private serializePgValue(col: StorageColumnPlan, val: unknown, modelId: string): unknown {
+    if (val === undefined || val === null) return null;
+    if (col.sqlKind === "JSON") return JSON.stringify(val);
+    const fieldDesc = this.models[modelId]?.fields[col.domainField];
+    if (fieldDesc?.type === "boolean") return Boolean(val);
+    return val;
+  }
+
+  private hydrateRow(plan: StorageTablePlan, row: Record<string, unknown>): StoredRecord {
+    const data: JsonObj = {};
+    const modelFields = this.models[plan.modelId]?.fields ?? {};
+
+    for (const col of plan.columns) {
+      const raw = row[col.columnName];
+      if (raw === null || raw === undefined) continue;
+      let val: unknown = raw;
+      if (col.sqlKind === "JSON" && typeof raw === "string") {
+        val = JSON.parse(raw);
+      } else if (modelFields[col.domainField]?.type === "boolean") {
+        val = Boolean(raw);
+      } else if (
+        (modelFields[col.domainField]?.type === "number" ||
+          modelFields[col.domainField]?.type === "integer") &&
+        typeof raw === "string"
+      ) {
+        val = Number(raw);
+      }
+      setPathValue(data, col.sourcePath, val);
+    }
+
+    return {
+      id: String(row[plan.idColumn]),
+      data,
+      version: Number(row[plan.optimisticLockColumn] ?? 1)
+    };
+  }
+}
+
+export class PostgresTransactionalOutboxAdapter implements EffectOutPort {
+  private readonly qSchema: string;
+
+  constructor(
+    private readonly uow: PostgresUnitOfWorkAdapter,
+    schemaName = "public"
+  ) {
+    this.qSchema = quotePgIdent(schemaName);
+  }
+
+  async emit(portId: string, payload: JsonObj, metadata: EffectMetadata): Promise<unknown> {
+    if (!portId.startsWith("outbox.")) {
+      throw new Error(`PostgresTransactionalOutboxAdapter handles 'outbox.*', got '${portId}'`);
+    }
+    const eventName = portId.slice("outbox.".length);
+    const id = generateUuidV7();
+    await this.uow.currentClientOrPool().query(
+      `INSERT INTO ${this.qSchema}."usm_outbox" (
+        "id", "event_name", "module_id", "aggregate_model", "aggregate_id",
+        "aggregate_version", "principal_subject", "payload", "created_at"
+      ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8::jsonb, $9::timestamptz)`,
+      [
+        id,
+        eventName,
+        metadata.moduleId,
+        metadata.modelId,
+        metadata.aggregateId,
+        metadata.version,
+        metadata.principalSubject,
+        JSON.stringify(payload),
+        metadata.timestamp
+      ]
+    );
+    return { outboxId: id };
+  }
+}
+
+export type OutboxRelaySink = (entry: OutboxEntry) => Promise<void>;
+
+export class PostgresOutboxRelayWorker {
+  private readonly qSchema: string;
+
+  constructor(
+    private readonly pool: PgPoolLike,
+    private readonly sink: OutboxRelaySink,
+    schemaName = "public"
+  ) {
+    this.qSchema = quotePgIdent(schemaName);
+  }
+
+  async drainBatch(batchSize = 50): Promise<number> {
+    const client = await this.pool.connect();
+    try {
+      await client.query("BEGIN");
+      const claimed = await client.query<Record<string, unknown>>(
+        `SELECT *
+           FROM ${this.qSchema}."usm_outbox"
+          WHERE "published_at" IS NULL
+          ORDER BY "created_at" ASC
+          LIMIT $1
+          FOR UPDATE SKIP LOCKED`,
+        [batchSize]
+      );
+
+      if (claimed.rows.length === 0) {
+        await client.query("COMMIT");
+        return 0;
+      }
+
+      const deliveredIds: string[] = [];
+      for (const row of claimed.rows) {
+        const rawPayload = row["payload"];
+        const parsedPayload =
+          typeof rawPayload === "string"
+            ? (JSON.parse(rawPayload) as JsonObj)
+            : ((rawPayload as JsonObj) ?? {});
+        const entry: OutboxEntry = {
+          id: String(row["id"]),
+          eventName: String(row["event_name"]),
+          moduleId: String(row["module_id"]),
+          aggregateModel: String(row["aggregate_model"]),
+          aggregateId: String(row["aggregate_id"]),
+          aggregateVersion: Number(row["aggregate_version"]),
+          principalSubject: String(row["principal_subject"]),
+          payload: parsedPayload,
+          createdAt: String(row["created_at"])
+        };
+        await this.sink(entry);
+        deliveredIds.push(entry.id);
+      }
+
+      await client.query(
+        `UPDATE ${this.qSchema}."usm_outbox"
+            SET "published_at" = NOW()
+          WHERE "id" = ANY($1)`,
+        [deliveredIds]
+      );
+      await client.query("COMMIT");
+      return deliveredIds.length;
+    } catch (err) {
+      try {
+        await client.query("ROLLBACK");
+      } catch {
+        // ignore rollback failure
+      }
+      throw err;
+    } finally {
+      client.release();
+    }
+  }
+}

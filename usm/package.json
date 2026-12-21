@@ -1,0 +1,27 @@
+{
+  "name": "@portloom/usm-runtime",
+  "version": "1.0.0",
+  "license": "Apache-2.0",
+  "private": true,
+  "type": "module",
+  "description": "Unified System Metamodel (USM v1.0) 5-pass Skeleton Compiler, Zero-I/O SkeletonMachine Microkernel, and Standard Backend/Frontend Capability Adapters.",
+  "engines": {
+    "node": ">=24.0.0"
+  },
+  "bin": {
+    "usm": "./dist/src/cli.js"
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "test": "tsc -p tsconfig.json && node --disable-warning=ExperimentalWarning --test dist/test/*.test.js",
+    "start": "tsc -p tsconfig.json && node --disable-warning=ExperimentalWarning dist/src/serve.js",
+    "usm": "tsc -p tsconfig.json && node --disable-warning=ExperimentalWarning dist/src/cli.js"
+  },
+  "dependencies": {
+    "yaml": "^2.7.1"
+  },
+  "devDependencies": {
+    "@types/node": "^24.0.0",
+    "typescript": "^5.8.3"
+  }
+}

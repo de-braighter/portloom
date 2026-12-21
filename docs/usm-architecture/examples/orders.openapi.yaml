@@ -1,0 +1,115 @@
+openapi: 3.1.0
+info:
+  title: Orders API
+  version: 1.0.0
+paths:
+  /api/orders:
+    get:
+      operationId: searchOrders
+      parameters:
+        - { name: status, in: query, schema: { $ref: "#/components/schemas/OrderStatus" } }
+        - { name: pageNumber, in: query, schema: { type: integer, default: 0 } }
+        - { name: pageSize, in: query, schema: { type: integer, default: 20 } }
+      responses:
+        "200":
+          description: Paginierte Suchantwort
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/OrderSearchResponse" }
+    post:
+      operationId: createOrder
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/CreateOrderRequest" }
+      responses:
+        "201":
+          description: Erstellt
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Order" }
+
+  /api/orders/{id}:
+    get:
+      operationId: getOrder
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+      responses:
+        "200":
+          description: Auftrag inkl. erlaubter _actions
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Order" }
+
+  /api/orders/{id}/transitions/reject:
+    post:
+      operationId: rejectOrder
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/RejectOrderRequest" }
+      responses:
+        "200":
+          description: Abgelehnt
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Order" }
+
+components:
+  schemas:
+    OrderStatus:
+      type: string
+      enum: [SUBMITTED, APPROVED, REJECTED]
+
+    OrderLine:
+      type: object
+      required: [sku, quantity, unitPrice]
+      properties:
+        sku: { type: string, minLength: 1 }
+        quantity: { type: integer, minimum: 1 }
+        unitPrice: { type: number, minimum: 0 }
+
+    CreateOrderRequest:
+      type: object
+      required: [customerId, deliveryType, currency, items]
+      properties:
+        customerId: { type: string, format: uuid }
+        deliveryType: { type: string, enum: [STANDARD, EXPRESS] }
+        currency: { type: string, enum: [CHF, EUR] }
+        items: { type: array, items: { $ref: "#/components/schemas/OrderLine" } }
+
+    RejectOrderRequest:
+      type: object
+      required: [reason, _version]
+      properties:
+        reason: { type: string, minLength: 5, maxLength: 500 }
+        _version: { type: integer }
+
+    Order:
+      type: object
+      required: [id, orderNumber, status, customerId, deliveryType, currency, totalAmount, items, _actions, _version]
+      properties:
+        id: { type: string, format: uuid, readOnly: true }
+        orderNumber: { type: string, readOnly: true }
+        status: { $ref: "#/components/schemas/OrderStatus" }
+        customerId: { type: string, format: uuid }
+        deliveryType: { type: string, enum: [STANDARD, EXPRESS] }
+        currency: { type: string, enum: [CHF, EUR] }
+        totalAmount: { type: number, readOnly: true }
+        rejectionReason: { type: string, readOnly: true }
+        items: { type: array, items: { $ref: "#/components/schemas/OrderLine" } }
+        _actions: { type: array, readOnly: true, items: { type: string } }
+        _version: { type: integer, readOnly: true }
+
+    OrderSearchResponse:
+      type: object
+      required: [pageNumber, pageSize, totalCount, data]
+      properties:
+        pageNumber: { type: integer }
+        pageSize: { type: integer }
+        totalCount: { type: integer }
+        data: { type: array, items: { $ref: "#/components/schemas/Order" } }

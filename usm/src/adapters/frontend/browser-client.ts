@@ -1,0 +1,103 @@
+import { SkeletonMachine } from "../../kernel/skeleton-machine.js";
+import type { ApplicationSkeleton } from "../../kernel/skeleton-types.js";
+import {
+  DeterministicContextAdapter,
+  MapExtensionAdapter
+} from "../common/in-memory-adapters.js";
+import { GenericOpenApiFetchAdapter } from "./openapi-fetch-adapter.js";
+import { ReactiveSnapshotStore } from "./reactive-snapshot-store.js";
+import { SurfaceProjector } from "./surface-projector.js";
+import { UrlRouterSyncAdapter } from "./url-router-adapter.js";
+import { WebDomDesignSystemAdapter } from "./web-dom-design-system.js";
+
+export interface BrowserBootOptions {
+  readonly skeletonUrl?: string;
+  readonly mountElement: HTMLElement;
+  readonly initialRoute?: string;
+  readonly getHeaders?: () => Readonly<Record<string, string>>;
+  readonly messages?: Readonly<Record<string, string>>;
+}
+
+export async function bootBrowserFrontendApp(opts: BrowserBootOptions): Promise<{
+  readonly machine: SkeletonMachine;
+  readonly store: ReactiveSnapshotStore;
+  readonly router: UrlRouterSyncAdapter;
+  readonly reloadCurrentRoute: () => Promise<void>;
+}> {
+  const res = await fetch(opts.skeletonUrl ?? "/__usm/skeleton.json");
+  if (!res.ok) {
+    throw new Error(`Failed to fetch frontend ApplicationSkeleton: HTTP ${res.status}`);
+  }
+  const skeleton = (await res.json()) as ApplicationSkeleton;
+
+  const store = new ReactiveSnapshotStore();
+  const context = new DeterministicContextAdapter();
+  const extensions = new MapExtensionAdapter();
+
+  const origin = globalThis.location?.origin ?? "http://127.0.0.1:8080";
+  const baseUrls: Record<string, string> = {};
+  for (const call of Object.values(skeleton.adapterPlans.openapiCalls ?? {})) {
+    baseUrls[call.contractAlias] = origin;
+  }
+
+  const fetchAdapter = new GenericOpenApiFetchAdapter(skeleton, store, {
+    baseUrls,
+    getHeaders: opts.getHeaders
+  });
+
+  const machine = new SkeletonMachine(skeleton, {
+    store,
+    uow: store,
+    effects: fetchAdapter,
+    context,
+    extensions
+  });
+
+  const router = new UrlRouterSyncAdapter(machine, store);
+  const projector = new SurfaceProjector(skeleton, store, context, extensions);
+
+  const domAdapter = new WebDomDesignSystemAdapter({
+    machine,
+    store,
+    projector,
+    effects: fetchAdapter,
+    messages: opts.messages
+  });
+  domAdapter.mount(opts.mountElement);
+
+  // Sync browser History API with UrlRouterSyncAdapter
+  let lastPushed = "";
+  store.subscribe(() => {
+    const nextUrl = router.getUrl();
+    if (nextUrl && nextUrl !== lastPushed && globalThis.history) {
+      lastPushed = nextUrl;
+      globalThis.history.pushState(null, "", `#${nextUrl}`);
+    }
+  });
+
+  if (globalThis.window) {
+    globalThis.window.addEventListener("hashchange", () => {
+      const hashRoute = globalThis.location.hash.replace(/^#/, "") || "/orders";
+      if (hashRoute !== router.getUrl()) {
+        void router.navigate(hashRoute);
+      }
+    });
+  }
+
+  const startRoute =
+    opts.initialRoute ??
+    (globalThis.location?.hash ? globalThis.location.hash.replace(/^#/, "") : undefined) ??
+    skeleton.adapterPlans.urlRoutes?.[0]?.pathTemplate ??
+    "/";
+
+  await router.navigate(startRoute);
+
+  return {
+    machine,
+    store,
+    router,
+    reloadCurrentRoute: async () => {
+      await router.navigate(router.getUrl());
+    }
+  };
+}

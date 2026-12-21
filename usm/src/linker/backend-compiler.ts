@@ -1,0 +1,1032 @@
+import type {
+  ApplicationSkeleton,
+  CompiledBindingPlan,
+  CompiledEffectPlan,
+  CompiledEventTriggerPlan,
+  CompiledExternalCallPlan,
+  CompiledFieldDescriptor,
+  CompiledHttpRoutePlan,
+  CompiledInvariant,
+  CompiledMachinePlan,
+  CompiledModelPlan,
+  CompiledReadPolicyPlan,
+  CompiledStateNodePlan,
+  CompiledTimerPlan,
+  CompiledTransitionPlan,
+  HttpCallPlan,
+  JsonLogicAst,
+  JsonObj,
+  StorageColumnPlan,
+  StorageTablePlan
+} from "../kernel/skeleton-types.js";
+import { SkeletonCompileError } from "./errors.js";
+import {
+  inlineAndTypecheckRule,
+  sortDerivationsTopologically,
+  type ScopeModelsMap
+} from "./rule-inliner.js";
+import type { ValidatedRuleLibrary } from "./rule-library.js";
+import {
+  buildFieldFromSchemaNode,
+  compilePortDeltaPlan,
+  foldModelFields,
+  resolveContractOperation,
+  resolveSchemaRefFields,
+  toHttpCallPlan,
+  type ParsedOpenApiContract
+} from "./schema-folder.js";
+
+export function camelToSnakeCase(input: string): string {
+  return input.replace(/([a-z0-9])([A-Z])/g, "$1_$2").toLowerCase();
+}
+
+export function compileBackendModule(
+  raw: JsonObj,
+  contracts: Readonly<Record<string, ParsedOpenApiContract>>,
+  libraries: Readonly<Record<string, ValidatedRuleLibrary>>,
+  sourceHash: string
+): ApplicationSkeleton {
+  const moduleId = String(raw["module"] ?? "");
+  if (raw["usmVersion"] !== "1.0" || raw["kind"] !== "BackendModule" || !moduleId) {
+    throw new SkeletonCompileError("INVALID_MODULE_HEADER", "Invalid BackendModule header");
+  }
+
+  const requiredExtensions = new Set<string>();
+  const requiredEffectPorts = new Set<string>();
+  const models: Record<string, CompiledModelPlan> = {};
+  const machines: Record<string, CompiledMachinePlan> = {};
+  const bindings: Record<string, CompiledBindingPlan> = {};
+  const readPolicies: Record<string, CompiledReadPolicyPlan> = {};
+  const httpRoutes: CompiledHttpRoutePlan[] = [];
+  const eventTriggers: CompiledEventTriggerPlan[] = [];
+  const openapiCalls: Record<string, HttpCallPlan> = {};
+  const persistencePlans: Record<string, StorageTablePlan> = {};
+
+  const domain = (raw["domain"] as JsonObj | undefined) ?? {};
+  const rawAggregates = (domain["aggregates"] as JsonObj | undefined) ?? {};
+  const rawRules = (raw["rules"] as JsonObj | undefined) ?? {};
+  const rawAccessPolicies = (rawRules["accessPolicies"] as JsonObj | undefined) ?? {};
+  const rawGuards = (rawRules["guards"] as JsonObj | undefined) ?? {};
+  const rawInvariants = (rawRules["invariants"] as JsonObj | undefined) ?? {};
+  const rawDerivations = (rawRules["derivations"] as JsonObj | undefined) ?? {};
+  const rawReadPolicies = (rawRules["readPolicies"] as JsonObj | undefined) ?? {};
+  const rawInboundSection = (raw["inbound"] as JsonObj | undefined) ?? {};
+  const rawInbound = (rawInboundSection["openapiBindings"] as JsonObj | undefined) ?? {};
+  const rawEventBindings = (rawInboundSection["eventBindings"] as JsonObj | undefined) ?? {};
+  const rawOutbound = (raw["outbound"] as JsonObj | undefined) ?? {};
+  const rawPersistence = (rawOutbound["persistence"] as JsonObj | undefined) ?? {};
+  const rawOutbox = (rawOutbound["outboxEvents"] as JsonObj | undefined) ?? {};
+  const rawExtPorts = (rawOutbound["externalPorts"] as JsonObj | undefined) ?? {};
+
+  // Pre-resolve externalPorts declarations
+  const extPortDefs = new Map<
+    string,
+    {
+      readonly opRef: string;
+      readonly reqFields: readonly string[];
+      readonly rawReqDelta?: JsonObj;
+      readonly rawRespDelta?: JsonObj;
+    }
+  >();
+  for (const [extName, extRawVal] of Object.entries(rawExtPorts)) {
+    const extRaw = extRawVal as JsonObj;
+    const opRef = String(extRaw["operation"] ?? "");
+    const { contract, operation } = resolveContractOperation(
+      contracts,
+      opRef,
+      `outbound.externalPorts.${extName}`
+    );
+    openapiCalls[opRef] = toHttpCallPlan(contract, operation);
+    requiredEffectPorts.add(opRef);
+    const reqFields = operation.requestSchema
+      ? Object.keys(operation.requestSchema)
+      : Object.keys({ ...operation.queryParams, ...operation.pathParams });
+    extPortDefs.set(extName, {
+      opRef,
+      reqFields,
+      rawReqDelta: extRaw["requestDelta"] as JsonObj | undefined,
+      rawRespDelta: extRaw["responseDelta"] as JsonObj | undefined
+    });
+  }
+
+  // Map transitionIntent -> operationId from inbound bindings for HATEOAS-light _actions
+  const transitionOpIdMap = new Map<string, string>();
+  for (const [portRef, bindRaw] of Object.entries(rawInbound)) {
+    const b = bindRaw as JsonObj;
+    const { operation } = resolveContractOperation(contracts, portRef, `inbound.openapiBindings.${portRef}`);
+    if (b["kind"] === "transition" && typeof b["transitionIntent"] === "string") {
+      transitionOpIdMap.set(`${String(b["aggregate"])}::${b["transitionIntent"]}`, operation.operationId);
+    }
+  }
+
+  // Pass 2 & 3 & 4 per Aggregate
+  for (const [aggName, aggRawVal] of Object.entries(rawAggregates)) {
+    const aggRaw = aggRawVal as JsonObj;
+    const schemaSpec = (aggRaw["schema"] as JsonObj | undefined) ?? {};
+    let baseFields: Readonly<Record<string, CompiledFieldDescriptor>>;
+
+    if (typeof schemaSpec["$fromSchema"] === "string") {
+      baseFields = resolveSchemaRefFields(
+        schemaSpec["$fromSchema"],
+        contracts,
+        `domain.aggregates.${aggName}.schema`
+      );
+    } else {
+      const built = buildFieldFromSchemaNode({}, aggName, schemaSpec, false);
+      baseFields = built.properties ?? {};
+    }
+
+    const aggFields = foldModelFields(
+      `domain.aggregates.${aggName}`,
+      baseFields,
+      schemaSpec["delta"] as JsonObj | undefined,
+      contracts
+    );
+    if (!aggFields["id"]) {
+      aggFields["id"] = {
+        name: "id",
+        type: "string",
+        format: "uuid",
+        required: true,
+        readOnly: true,
+        writeOnly: false
+      };
+    }
+
+    // Fold Command models for this aggregate
+    const rawCommands = (aggRaw["commands"] as JsonObj | undefined) ?? {};
+    const commandModels: Record<string, CompiledModelPlan> = {};
+    for (const [cmdName, cmdRawVal] of Object.entries(rawCommands)) {
+      const cmdRaw = cmdRawVal as JsonObj;
+      const cmdId = `${aggName}.${cmdName}`;
+      let cmdBase: Readonly<Record<string, CompiledFieldDescriptor>> = {};
+      if (typeof cmdRaw["$fromOperation"] === "string") {
+        const { operation } = resolveContractOperation(
+          contracts,
+          cmdRaw["$fromOperation"],
+          `domain.aggregates.${aggName}.commands.${cmdName}`
+        );
+        cmdBase = operation.requestSchema ?? {};
+      } else if (cmdRaw["schema"] && typeof cmdRaw["schema"] === "object") {
+        cmdBase = buildFieldFromSchemaNode({}, cmdName, cmdRaw["schema"] as JsonObj, false).properties ?? {};
+      }
+      const foldedCmdFields = foldModelFields(
+        `domain.aggregates.${aggName}.commands.${cmdName}`,
+        cmdBase,
+        cmdRaw["delta"] as JsonObj | undefined,
+        contracts
+      );
+      commandModels[cmdName] = {
+        id: cmdId,
+        ephemeral: true,
+        fields: foldedCmdFields,
+        derivations: {},
+        derivationOrder: []
+      };
+      models[cmdId] = commandModels[cmdName]!;
+    }
+
+    // Aggregate-level derivations (e.g. "Order.someField" or unqualified)
+    const aggDerivations: Record<string, JsonLogicAst> = {};
+    const baseScope: ScopeModelsMap = { entity: aggFields, [aggName]: aggFields };
+    for (const [derivKey, derivExpr] of Object.entries(rawDerivations)) {
+      const targetField = derivKey.startsWith(`${aggName}.`)
+        ? derivKey.slice(aggName.length + 1)
+        : !derivKey.includes(".")
+          ? derivKey
+          : undefined;
+      if (!targetField) continue;
+      aggDerivations[targetField] = inlineAndTypecheckRule(
+        derivExpr,
+        libraries,
+        baseScope,
+        requiredExtensions,
+        `rules.derivations.${derivKey}`
+      ).ast;
+    }
+    const derivationOrder = sortDerivationsTopologically(
+      "entity",
+      aggDerivations,
+      `domain.aggregates.${aggName}.derivations`
+    );
+
+    models[aggName] = {
+      id: aggName,
+      ephemeral: false,
+      fields: aggFields,
+      derivations: aggDerivations,
+      derivationOrder
+    };
+
+    const persistRaw = (rawPersistence[aggName] as JsonObj | undefined);
+    const tenantField =
+      typeof persistRaw?.["tenantField"] === "string" ? persistRaw["tenantField"] : undefined;
+    if (tenantField && !aggFields[tenantField]) {
+      aggFields[tenantField] = {
+        name: tenantField,
+        type: "string",
+        required: true,
+        readOnly: true,
+        writeOnly: false
+      };
+    }
+    const idStrategy =
+      (persistRaw?.["idStrategy"] as "uuidv7" | "uuidv4" | "assigned" | undefined) ?? "uuidv7";
+
+    const compileOutboundCalls = (
+      portNames: readonly string[] | undefined,
+      loc: string
+    ): CompiledExternalCallPlan[] => {
+      if (!portNames || portNames.length === 0) return [];
+      return portNames.map((pName) => {
+        const def = extPortDefs.get(pName);
+        if (!def) {
+          throw new SkeletonCompileError(
+            "PORT_CONTRACT_MISMATCH",
+            `External port '${pName}' is not declared under outbound.externalPorts`,
+            loc
+          );
+        }
+        return {
+          portName: pName,
+          operationRef: def.opRef,
+          requestDelta: compilePortDeltaPlan(def.reqFields, def.rawReqDelta, requiredExtensions),
+          responseDelta: compilePortDeltaPlan(
+            Object.keys(aggFields).filter((f) => f !== "id" && f !== tenantField),
+            def.rawRespDelta,
+            requiredExtensions
+          )
+        };
+      });
+    };
+
+    // Pass 4: Compile StateMachine (or Delta = 0 single-state ACTIVE CRUD machine!)
+    const rawSm = aggRaw["stateMachine"] as JsonObj | undefined;
+    if (!rawSm) {
+      if (!aggFields["status"]) {
+        aggFields["status"] = {
+          name: "status",
+          type: "string",
+          required: true,
+          readOnly: true,
+          writeOnly: false
+        };
+      }
+      const writableFields = Object.keys(aggFields).filter((f) => f !== "id" && f !== "status");
+      const defaultDelta = compilePortDeltaPlan(writableFields, undefined, requiredExtensions);
+      const createTrans: CompiledTransitionPlan = {
+        intent: "CREATE",
+        sourceState: null,
+        targetState: "ACTIVE",
+        invariants: [],
+        resetModels: [],
+        commandDelta: defaultDelta,
+        patchDelta: defaultDelta,
+        computed: {},
+        computedOrder: [],
+        effects: []
+      };
+      const updateTrans: CompiledTransitionPlan = {
+        intent: "UPDATE",
+        sourceState: "ACTIVE",
+        targetState: "ACTIVE",
+        advertisedOperationId: transitionOpIdMap.get(`${aggName}::UPDATE`),
+        invariants: [],
+        resetModels: [],
+        commandDelta: defaultDelta,
+        patchDelta: defaultDelta,
+        computed: {},
+        computedOrder: [],
+        effects: []
+      };
+      machines[aggName] = {
+        id: aggName,
+        stateField: "status",
+        tenantField,
+        initialState: "ACTIVE",
+        idStrategy,
+        createTransition: createTrans,
+        states: {
+          ACTIVE: {
+            id: "ACTIVE",
+            final: false,
+            entryEffects: [],
+            transitions: { UPDATE: updateTrans }
+          }
+        }
+      };
+    } else {
+      const stateField = typeof rawSm["stateField"] === "string" ? rawSm["stateField"] : "status";
+      const initialState = String(rawSm["initial"] ?? "");
+      const rawStates = (rawSm["states"] as JsonObj | undefined) ?? {};
+      if (!initialState || !Object.hasOwn(rawStates, initialState)) {
+        throw new SkeletonCompileError(
+          "UNKNOWN_STATE_TARGET",
+          `Initial state '${initialState}' is not defined in states of '${aggName}'`,
+          `domain.aggregates.${aggName}.stateMachine`
+        );
+      }
+
+      const compileEffect = (emitEventName: string | undefined, loc: string): CompiledEffectPlan[] => {
+        if (!emitEventName) return [];
+        const obxSpec = rawOutbox[emitEventName] as JsonObj | undefined;
+        if (!obxSpec) {
+          throw new SkeletonCompileError(
+            "PORT_CONTRACT_MISMATCH",
+            `Outbox event '${emitEventName}' is not declared under outbound.outboxEvents`,
+            loc
+          );
+        }
+        const portId = `outbox.${emitEventName}`;
+        requiredEffectPorts.add(portId);
+        return [
+          {
+            effectId: emitEventName,
+            portId,
+            kind: "outbox",
+            includeDiff: obxSpec["includeDiff"] !== false,
+            delta: compilePortDeltaPlan(
+              Object.keys(aggFields),
+              obxSpec["delta"] as JsonObj | undefined,
+              requiredExtensions
+            )
+          }
+        ];
+      };
+
+      let createTransition: CompiledTransitionPlan | undefined;
+      if (rawSm["createCommand"] && typeof rawSm["createCommand"] === "object") {
+        const cc = rawSm["createCommand"] as JsonObj;
+        const cmdName = String(cc["command"] ?? "");
+        const cmdModel = commandModels[cmdName];
+        if (!cmdModel) {
+          throw new SkeletonCompileError(
+            "PORT_CONTRACT_MISMATCH",
+            `Unknown create command '${cmdName}' on '${aggName}'`,
+            `domain.aggregates.${aggName}.stateMachine.createCommand`
+          );
+        }
+        const stepScope: ScopeModelsMap = { entity: aggFields, command: cmdModel.fields };
+        const accessAst = typeof cc["accessPolicy"] === "string"
+          ? compileNamedRule(cc["accessPolicy"], rawAccessPolicies, libraries, { entity: aggFields }, requiredExtensions, "rules.accessPolicies")
+          : undefined;
+        const invariants = compileInvariantRefs(
+          (cc["invariants"] as readonly string[] | undefined) ?? [],
+          rawInvariants,
+          libraries,
+          stepScope,
+          requiredExtensions
+        );
+        const computed: Record<string, JsonLogicAst> = {};
+        for (const [compField, compExpr] of Object.entries((cc["computed"] as JsonObj | undefined) ?? {})) {
+          if (!Object.hasOwn(aggFields, compField)) {
+            throw new SkeletonCompileError(
+              "UNKNOWN_VAR_PATH",
+              `Computed field '${compField}' does not exist on aggregate '${aggName}'`,
+              `domain.aggregates.${aggName}.stateMachine.createCommand.computed`
+            );
+          }
+          computed[compField] = inlineAndTypecheckRule(
+            compExpr,
+            libraries,
+            stepScope,
+            requiredExtensions,
+            `createCommand.computed.${compField}`
+          ).ast;
+        }
+        const computedOrder = sortDerivationsTopologically("entity", computed, `${aggName}.createCommand.computed`);
+        const cmdDelta = compilePortDeltaPlan(Object.keys(cmdModel.fields), undefined, requiredExtensions);
+        const patchDelta = compilePortDeltaPlan(Object.keys(aggFields), cc["patchDelta"] as JsonObj | undefined, requiredExtensions);
+
+        createTransition = {
+          intent: "CREATE",
+          sourceState: null,
+          targetState: initialState,
+          accessAst,
+          invariants,
+          commandModelId: cmdModel.id,
+          resetModels: [],
+          commandDelta: cmdDelta,
+          patchDelta,
+          outboundCalls: compileOutboundCalls(
+            cc["invokeOutbound"] as readonly string[] | undefined,
+            `${aggName}.createCommand.invokeOutbound`
+          ),
+          computed,
+          computedOrder,
+          effects: compileEffect(
+            typeof cc["emitEvent"] === "string" ? cc["emitEvent"] : undefined,
+            `${aggName}.createCommand`
+          )
+        };
+      }
+
+      const compiledStates: Record<string, CompiledStateNodePlan> = {};
+      for (const [stateName, stateRawVal] of Object.entries(rawStates)) {
+        const stateRaw = (stateRawVal as JsonObj | undefined) ?? {};
+        const rawOn = (stateRaw["on"] as JsonObj | undefined) ?? {};
+        const transitions: Record<string, CompiledTransitionPlan> = {};
+
+        for (const [intent, transRawVal] of Object.entries(rawOn)) {
+          const tRaw = transRawVal as JsonObj;
+          const target = String(tRaw["target"] ?? "");
+          if (!Object.hasOwn(rawStates, target)) {
+            throw new SkeletonCompileError(
+              "UNKNOWN_STATE_TARGET",
+              `Transition '${stateName} -> ${intent}' targets unknown state '${target}'`,
+              `domain.aggregates.${aggName}.stateMachine.states.${stateName}.on.${intent}`
+            );
+          }
+
+          const cmdName = typeof tRaw["command"] === "string" ? tRaw["command"] : undefined;
+          const cmdModel = cmdName ? commandModels[cmdName] : undefined;
+          if (cmdName && !cmdModel) {
+            throw new SkeletonCompileError(
+              "PORT_CONTRACT_MISMATCH",
+              `Unknown command '${cmdName}' referenced by transition '${intent}'`,
+              `domain.aggregates.${aggName}.stateMachine.states.${stateName}.on.${intent}`
+            );
+          }
+
+          const preScope: ScopeModelsMap = { entity: aggFields };
+          const stepScope: ScopeModelsMap = {
+            entity: aggFields,
+            command: cmdModel?.fields ?? {}
+          };
+
+          const accessAst = typeof tRaw["accessPolicy"] === "string"
+            ? compileNamedRule(tRaw["accessPolicy"], rawAccessPolicies, libraries, preScope, requiredExtensions, "rules.accessPolicies")
+            : undefined;
+          const guardAst = typeof tRaw["guard"] === "string"
+            ? compileNamedRule(tRaw["guard"], rawGuards, libraries, preScope, requiredExtensions, "rules.guards")
+            : undefined;
+          const invariants = compileInvariantRefs(
+            (tRaw["invariants"] as readonly string[] | undefined) ?? [],
+            rawInvariants,
+            libraries,
+            stepScope,
+            requiredExtensions
+          );
+
+          const computed: Record<string, JsonLogicAst> = {};
+          for (const [compField, compExpr] of Object.entries((tRaw["computed"] as JsonObj | undefined) ?? {})) {
+            if (!Object.hasOwn(aggFields, compField)) {
+              throw new SkeletonCompileError(
+                "UNKNOWN_VAR_PATH",
+                `Computed field '${compField}' does not exist on aggregate '${aggName}'`,
+                `states.${stateName}.on.${intent}.computed`
+              );
+            }
+            computed[compField] = inlineAndTypecheckRule(
+              compExpr,
+              libraries,
+              stepScope,
+              requiredExtensions,
+              `states.${stateName}.on.${intent}.computed.${compField}`
+            ).ast;
+          }
+          const computedOrder = sortDerivationsTopologically("entity", computed, `${aggName}.${intent}.computed`);
+
+          const rawPatchDelta = tRaw["patchDelta"] as JsonObj | undefined;
+          if (rawPatchDelta?.["rename"] && cmdModel) {
+            for (const [src, dst] of Object.entries(rawPatchDelta["rename"] as JsonObj)) {
+              const srcRoot = src.split(".")[0]!;
+              const dstRoot = String(dst).split(".")[0]!;
+              if (!Object.hasOwn(cmdModel.fields, srcRoot)) {
+                throw new SkeletonCompileError(
+                  "UNKNOWN_VAR_PATH",
+                  `patchDelta.rename source '${src}' does not exist on command '${cmdName}'`,
+                  `states.${stateName}.on.${intent}.patchDelta`
+                );
+              }
+              if (!Object.hasOwn(aggFields, dstRoot)) {
+                throw new SkeletonCompileError(
+                  "UNKNOWN_VAR_PATH",
+                  `patchDelta.rename target '${String(dst)}' does not exist on aggregate '${aggName}'`,
+                  `states.${stateName}.on.${intent}.patchDelta`
+                );
+              }
+            }
+          }
+
+          if (typeof tRaw["customHandler"] === "string") {
+            requiredExtensions.add(tRaw["customHandler"]);
+          }
+
+          transitions[intent] = {
+            intent,
+            sourceState: stateName,
+            targetState: target,
+            advertisedOperationId: transitionOpIdMap.get(`${aggName}::${intent}`),
+            accessAst,
+            guardAst,
+            invariants,
+            commandModelId: cmdModel?.id,
+            resetModels: [],
+            commandDelta: compilePortDeltaPlan(
+              cmdModel ? Object.keys(cmdModel.fields) : [],
+              undefined,
+              requiredExtensions
+            ),
+            patchDelta: compilePortDeltaPlan(Object.keys(aggFields), rawPatchDelta, requiredExtensions),
+            outboundCalls: compileOutboundCalls(
+              tRaw["invokeOutbound"] as readonly string[] | undefined,
+              `${aggName}.${stateName}.${intent}.invokeOutbound`
+            ),
+            computed,
+            computedOrder,
+            effects: compileEffect(
+              typeof tRaw["emitEvent"] === "string" ? tRaw["emitEvent"] : undefined,
+              `${aggName}.${stateName}.${intent}`
+            ),
+            customHandler: typeof tRaw["customHandler"] === "string" ? tRaw["customHandler"] : undefined
+          };
+        }
+
+        const rawTimers = (stateRaw["timers"] as readonly JsonObj[] | undefined) ?? [];
+        const timers: CompiledTimerPlan[] = rawTimers.map((tmrRaw, idx) => {
+          const timerId = String(tmrRaw["id"] ?? `timer_${idx}`);
+          const afterIso = String(tmrRaw["after"] ?? "");
+          const intent = String(tmrRaw["intent"] ?? "");
+          const loc = `domain.aggregates.${aggName}.stateMachine.states.${stateName}.timers[${idx}]`;
+          const delayMs = parseIsoDurationToMs(afterIso, loc);
+          if (!Object.hasOwn(transitions, intent)) {
+            throw new SkeletonCompileError(
+              "UNKNOWN_STATE_TARGET",
+              `Timer '${timerId}' references intent '${intent}' which is not defined on state '${stateName}'`,
+              loc
+            );
+          }
+          const bindingId = `timer::${aggName}::${stateName}::${timerId}`;
+          const emptyDelta = compilePortDeltaPlan(Object.keys(aggFields), undefined, requiredExtensions);
+          bindings[bindingId] = {
+            bindingId,
+            machineId: aggName,
+            modelId: aggName,
+            kind: "transition",
+            transitionIntent: intent,
+            systemBypassAccess: true,
+            requestDelta: emptyDelta,
+            responseDelta: emptyDelta
+          };
+          requiredEffectPorts.add("timer.schedule");
+          requiredEffectPorts.add("timer.cancel");
+          return {
+            id: timerId,
+            state: stateName,
+            afterIso,
+            delayMs,
+            intent,
+            bindingId
+          };
+        });
+
+        compiledStates[stateName] = {
+          id: stateName,
+          final: Boolean(stateRaw["final"]),
+          entryEffects: [],
+          timers: timers.length > 0 ? timers : undefined,
+          transitions
+        };
+      }
+
+      verifyBackendStateReachability(aggName, initialState, compiledStates);
+
+      machines[aggName] = {
+        id: aggName,
+        stateField,
+        tenantField,
+        initialState,
+        idStrategy,
+        createTransition,
+        states: compiledStates
+      };
+    }
+
+    // Pass 5a: Compile StorageTablePlan
+    if (persistRaw) {
+      persistencePlans[aggName] = compileStorageTablePlan(aggName, aggFields, persistRaw, requiredExtensions);
+    }
+  }
+
+  // Pass 3b: Compile Backend RBAC / PII readPolicies
+  for (const [policyKey, pRawVal] of Object.entries(rawReadPolicies)) {
+    const dotIdx = policyKey.indexOf(".");
+    if (dotIdx <= 0) {
+      throw new SkeletonCompileError(
+        "UNKNOWN_VAR_PATH",
+        `readPolicy key '${policyKey}' must have format '<Aggregate>.<field>'`,
+        `rules.readPolicies.${policyKey}`
+      );
+    }
+    const modelId = policyKey.slice(0, dotIdx);
+    const fieldName = policyKey.slice(dotIdx + 1);
+    const aggModel = models[modelId];
+    if (!aggModel || !aggModel.fields[fieldName]) {
+      throw new SkeletonCompileError(
+        "UNKNOWN_VAR_PATH",
+        `readPolicy '${policyKey}' references unknown aggregate field`,
+        `rules.readPolicies.${policyKey}`
+      );
+    }
+    const pRaw = pRawVal as JsonObj;
+    const scope: ScopeModelsMap = { entity: aggModel.fields, [modelId]: aggModel.fields };
+    const visibleWhen = inlineAndTypecheckRule(
+      pRaw["visibleWhen"],
+      libraries,
+      scope,
+      requiredExtensions,
+      `rules.readPolicies.${policyKey}.visibleWhen`
+    ).ast;
+    readPolicies[policyKey] = {
+      modelId,
+      fieldName,
+      visibleWhen,
+      hasMask: Object.hasOwn(pRaw, "mask"),
+      maskValue: pRaw["mask"]
+    };
+  }
+
+  // Pass 5b: Compile Inbound OpenAPI Bindings & HTTP Route Table
+  for (const [portRef, bindRawVal] of Object.entries(rawInbound)) {
+    const b = bindRawVal as JsonObj;
+    const { contract, operation } = resolveContractOperation(
+      contracts,
+      portRef,
+      `inbound.openapiBindings.${portRef}`
+    );
+    const aggName = String(b["aggregate"] ?? "");
+    const aggModel = models[aggName];
+    const machine = machines[aggName];
+    if (!aggModel || !machine) {
+      throw new SkeletonCompileError(
+        "PORT_CONTRACT_MISMATCH",
+        `Inbound binding '${portRef}' references unknown aggregate '${aggName}'`,
+        `inbound.openapiBindings.${portRef}`
+      );
+    }
+
+    const kind = b["kind"] as CompiledBindingPlan["kind"];
+    const transitionIntent = typeof b["transitionIntent"] === "string" ? b["transitionIntent"] : undefined;
+
+    const reqTargetFields = operation.requestSchema
+      ? Object.keys(operation.requestSchema)
+      : Object.keys(aggModel.fields);
+    const respTargetFields =
+      kind === "history"
+        ? Object.keys(aggModel.fields)
+        : extractEntityFieldsFromResponse(operation, aggModel, contract);
+
+    if (typeof b["customService"] === "string") {
+      requiredExtensions.add(b["customService"]);
+    }
+
+    bindings[portRef] = {
+      bindingId: portRef,
+      machineId: aggName,
+      modelId: aggName,
+      kind,
+      transitionIntent,
+      requestDelta: compilePortDeltaPlan(
+        reqTargetFields,
+        b["requestDelta"] as JsonObj | undefined,
+        requiredExtensions
+      ),
+      responseDelta: compilePortDeltaPlan(
+        respTargetFields,
+        b["responseDelta"] as JsonObj | undefined,
+        requiredExtensions
+      ),
+      affordanceField: contract.affordanceField,
+      versionField: contract.versionField,
+      customService: typeof b["customService"] === "string" ? b["customService"] : undefined
+    };
+
+    const pathParamKeys = Object.keys(operation.pathParams);
+    httpRoutes.push({
+      method: operation.method,
+      pathTemplate: operation.pathTemplate,
+      pathParamNames: pathParamKeys,
+      queryParamNames: Object.keys(operation.queryParams),
+      operationId: operation.operationId,
+      bindingId: portRef,
+      targetIdParam: pathParamKeys[0],
+      successStatus: operation.successStatus
+    });
+  }
+
+  // Pass 5c: Compile Asynchronous Inbound Event Bindings (Saga / Choreography triggers)
+  for (const [eventName, evRawVal] of Object.entries(rawEventBindings)) {
+    const evRaw = evRawVal as JsonObj;
+    const aggName = String(evRaw["aggregate"] ?? "");
+    const aggModel = models[aggName];
+    const machine = machines[aggName];
+    if (!aggModel || !machine) {
+      throw new SkeletonCompileError(
+        "PORT_CONTRACT_MISMATCH",
+        `inbound.eventBindings.${eventName} references unknown aggregate '${aggName}'`,
+        `inbound.eventBindings.${eventName}`
+      );
+    }
+    const kind = evRaw["kind"] as "create" | "transition";
+    const transitionIntent =
+      typeof evRaw["transitionIntent"] === "string" ? evRaw["transitionIntent"] : undefined;
+    const bindingId = `event::${eventName}`;
+
+    const targetTransition =
+      kind === "create"
+        ? machine.createTransition
+        : Object.values(machine.states)
+            .map((s) => (transitionIntent ? s.transitions[transitionIntent] : undefined))
+            .find(Boolean);
+    const cmdFields = targetTransition?.commandModelId
+      ? Object.keys(models[targetTransition.commandModelId]?.fields ?? {})
+      : Object.keys(aggModel.fields);
+
+    bindings[bindingId] = {
+      bindingId,
+      machineId: aggName,
+      modelId: aggName,
+      kind,
+      transitionIntent,
+      systemBypassAccess: true,
+      requestDelta: compilePortDeltaPlan(
+        cmdFields,
+        evRaw["requestDelta"] as JsonObj | undefined,
+        requiredExtensions
+      ),
+      responseDelta: compilePortDeltaPlan(Object.keys(aggModel.fields), undefined, requiredExtensions)
+    };
+
+    eventTriggers.push({
+      eventName,
+      bindingId,
+      targetIdPath: typeof evRaw["targetIdFrom"] === "string" ? evRaw["targetIdFrom"] : undefined
+    });
+  }
+
+  // External outbound ports were pre-compiled above
+  return {
+    skeletonVersion: "1.0",
+    kind: "BackendModule",
+    moduleId,
+    sourceHash,
+    requiredCapabilities: {
+      stores: Object.keys(persistencePlans),
+      effectPorts: [...requiredEffectPorts],
+      extensions: [...requiredExtensions]
+    },
+    models,
+    machines,
+    bindings,
+    fieldPolicies: {},
+    readPolicies,
+    adapterPlans: {
+      httpRoutes,
+      eventTriggers,
+      persistence: persistencePlans,
+      openapiCalls
+    }
+  };
+}
+
+function extractEntityFieldsFromResponse(
+  operation: ReturnType<typeof resolveContractOperation>["operation"],
+  aggModel: CompiledModelPlan,
+  contract: ParsedOpenApiContract
+): string[] {
+  const resp = operation.responseSchema;
+  if (!resp) return Object.keys(aggModel.fields);
+  // For search responses { pageNumber, pageSize, totalCount, data: Order[] }
+  if (resp["data"]?.type === "array" && resp["data"].items?.properties) {
+    return Object.keys(resp["data"].items.properties).filter(
+      (f) => f !== contract.affordanceField && f !== contract.versionField
+    );
+  }
+  return Object.keys(resp).filter(
+    (f) => f !== contract.affordanceField && f !== contract.versionField
+  );
+}
+
+function compileNamedRule(
+  ruleName: string,
+  pool: JsonObj,
+  libraries: Readonly<Record<string, ValidatedRuleLibrary>>,
+  scope: ScopeModelsMap,
+  requiredExtensions: Set<string>,
+  sectionLabel: string
+): JsonLogicAst {
+  if (!Object.hasOwn(pool, ruleName)) {
+    throw new SkeletonCompileError(
+      "UNKNOWN_RULE_REFERENCE",
+      `Rule '${ruleName}' is not defined in ${sectionLabel}`,
+      `${sectionLabel}.${ruleName}`
+    );
+  }
+  return inlineAndTypecheckRule(
+    pool[ruleName],
+    libraries,
+    scope,
+    requiredExtensions,
+    `${sectionLabel}.${ruleName}`
+  ).ast;
+}
+
+function compileInvariantRefs(
+  refs: readonly string[],
+  pool: JsonObj,
+  libraries: Readonly<Record<string, ValidatedRuleLibrary>>,
+  scope: ScopeModelsMap,
+  requiredExtensions: Set<string>
+): CompiledInvariant[] {
+  return refs.map((invId) => {
+    const rawInv = pool[invId] as JsonObj | undefined;
+    if (!rawInv) {
+      throw new SkeletonCompileError(
+        "UNKNOWN_RULE_REFERENCE",
+        `Invariant '${invId}' is not defined in rules.invariants`,
+        `rules.invariants.${invId}`
+      );
+    }
+    const inlined = inlineAndTypecheckRule(
+      rawInv["assert"],
+      libraries,
+      scope,
+      requiredExtensions,
+      `rules.invariants.${invId}.assert`
+    );
+    return {
+      id: invId,
+      field: typeof rawInv["field"] === "string" ? rawInv["field"] : undefined,
+      errorKey:
+        typeof rawInv["errorKey"] === "string"
+          ? rawInv["errorKey"]
+          : (inlined.defaultErrorKey ?? `invariant.${invId}.failed`),
+      assertAst: inlined.ast
+    };
+  });
+}
+
+function verifyBackendStateReachability(
+  aggName: string,
+  initial: string,
+  states: Readonly<Record<string, CompiledStateNodePlan>>
+): void {
+  const visited = new Set<string>([initial]);
+  const queue = [initial];
+  while (queue.length > 0) {
+    const cur = queue.shift()!;
+    const node = states[cur];
+    if (!node) continue;
+    for (const trans of Object.values(node.transitions)) {
+      if (!visited.has(trans.targetState)) {
+        visited.add(trans.targetState);
+        queue.push(trans.targetState);
+      }
+    }
+  }
+  // Note: In a backend aggregate, states like APPROVED may exist in the contract enum even before all transitions are added,
+  // so only check states that themselves define outgoing transitions (non-final unreachable subgraphs)
+  for (const [stName, node] of Object.entries(states)) {
+    if (!visited.has(stName) && !node.final && Object.keys(node.transitions).length > 0) {
+      throw new SkeletonCompileError(
+        "UNREACHABLE_STATE",
+        `Non-final state '${stName}' in aggregate '${aggName}' is unreachable from '${initial}'`,
+        `domain.aggregates.${aggName}.stateMachine.states.${stName}`
+      );
+    }
+  }
+}
+
+function compileStorageTablePlan(
+  modelId: string,
+  fields: Readonly<Record<string, CompiledFieldDescriptor>>,
+  persistRaw: JsonObj,
+  requiredExtensions: Set<string>
+): StorageTablePlan {
+  const table = String(persistRaw["table"] ?? camelToSnakeCase(modelId));
+  const camelToSnake = persistRaw["camelToSnake"] !== false;
+  const optimisticLockColumn =
+    typeof persistRaw["optimisticLockColumn"] === "string"
+      ? persistRaw["optimisticLockColumn"]
+      : "version";
+  const auditColumns = persistRaw["auditColumns"] !== false;
+  const auditTrail = persistRaw["auditTrail"] !== false;
+  const idStrategy =
+    (persistRaw["idStrategy"] as "uuidv7" | "uuidv4" | "assigned" | undefined) ?? "uuidv7";
+  const jsonSet = new Set(
+    Array.isArray(persistRaw["jsonbColumns"])
+      ? (persistRaw["jsonbColumns"] as readonly string[])
+      : []
+  );
+  const rawChildTables = (persistRaw["childTables"] as JsonObj | undefined) ?? {};
+  const rawFlatten = (persistRaw["flatten"] as JsonObj | undefined) ?? {};
+  const rawDelta = persistRaw["delta"] as JsonObj | undefined;
+  const deltaRenames = (rawDelta?.["rename"] as JsonObj | undefined) ?? {};
+  const excluded = new Set(
+    Array.isArray(rawDelta?.["exclude"]) ? (rawDelta["exclude"] as readonly string[]) : []
+  );
+
+  const columns: StorageColumnPlan[] = [];
+  const columnByDomainField: Record<string, StorageColumnPlan> = {};
+
+  for (const [srcPath, colName] of Object.entries(rawFlatten)) {
+    const col: StorageColumnPlan = {
+      domainField: srcPath,
+      columnName: String(colName),
+      sqlKind: "TEXT",
+      sourcePath: srcPath
+    };
+    columns.push(col);
+    columnByDomainField[srcPath] = col;
+  }
+
+  for (const [fieldName, desc] of Object.entries(fields)) {
+    if (excluded.has(fieldName) || Object.hasOwn(rawChildTables, fieldName)) continue;
+    const explicitCol = typeof deltaRenames[fieldName] === "string"
+      ? (deltaRenames[fieldName] as string)
+      : undefined;
+    const columnName = explicitCol ?? (camelToSnake ? camelToSnakeCase(fieldName) : fieldName);
+    const isJson = jsonSet.has(fieldName) || desc.type === "array" || desc.type === "object";
+    const sqlKind: StorageColumnPlan["sqlKind"] = isJson
+      ? "JSON"
+      : desc.type === "integer" || desc.type === "boolean"
+        ? "INTEGER"
+        : desc.type === "number"
+          ? "REAL"
+          : "TEXT";
+
+    const col: StorageColumnPlan = {
+      domainField: fieldName,
+      columnName,
+      sqlKind,
+      sourcePath: fieldName
+    };
+    columns.push(col);
+    columnByDomainField[fieldName] = col;
+  }
+
+  const childTables = Object.entries(rawChildTables).map(([domainField, ctRawVal]) => {
+    const ctRaw = ctRawVal as JsonObj;
+    const itemProps = fields[domainField]?.items?.properties ?? {};
+    return {
+      domainField,
+      table: String(ctRaw["table"]),
+      foreignKey: String(ctRaw["foreignKey"]),
+      delta: compilePortDeltaPlan(
+        Object.keys(itemProps),
+        ctRaw["delta"] as JsonObj | undefined,
+        requiredExtensions
+      )
+    };
+  });
+
+  const customAdapter =
+    typeof persistRaw["customAdapter"] === "string" ? persistRaw["customAdapter"] : undefined;
+  if (customAdapter) requiredExtensions.add(customAdapter);
+
+  const tenantField =
+    typeof persistRaw["tenantField"] === "string" ? persistRaw["tenantField"] : undefined;
+
+  return {
+    modelId,
+    table,
+    idColumn: columnByDomainField["id"]?.columnName ?? "id",
+    tenantField,
+    tenantColumn: tenantField ? columnByDomainField[tenantField]?.columnName : undefined,
+    idStrategy,
+    optimisticLockColumn,
+    auditColumns,
+    auditTrail,
+    columns,
+    columnByDomainField,
+    jsonColumns: columns.filter((c) => c.sqlKind === "JSON").map((c) => c.domainField),
+    childTables,
+    customAdapter
+  };
+}
+
+export function parseIsoDurationToMs(iso: string, location: string): number {
+  const match =
+    /^P(?:(\d+)D)?(?:T(?:(\d+)H)?(?:(\d+)M)?(?:(\d+(?:\.\d+)?)S)?)?$/.exec(iso.trim());
+  if (!match) {
+    throw new SkeletonCompileError(
+      "INVALID_TIMER_DURATION",
+      `Invalid ISO-8601 duration '${iso}' (expected e.g. 'PT30S', 'PT15M', 'PT24H', 'P2D')`,
+      location
+    );
+  }
+  const days = Number(match[1] ?? 0);
+  const hours = Number(match[2] ?? 0);
+  const minutes = Number(match[3] ?? 0);
+  const seconds = Number(match[4] ?? 0);
+  const totalMs = Math.round(((days * 24 + hours) * 3600 + minutes * 60 + seconds) * 1000);
+  if (!Number.isFinite(totalMs) || totalMs <= 0) {
+    throw new SkeletonCompileError(
+      "INVALID_TIMER_DURATION",
+      `Timer duration '${iso}' must be greater than 0ms`,
+      location
+    );
+  }
+  return totalMs;
+}

@@ -1,0 +1,1097 @@
+import { checkFrontendTransitionAllowed, computeAllowedActions } from "./affordance-calc.js";
+import {
+  applyModelDerivations,
+  computeFieldDiff,
+  projectDelta,
+  setPathValue
+} from "./delta-projector.js";
+import { evalJsonLogic, evalPredicate, getPathValue } from "./json-logic.js";
+import {
+  OptimisticLockConflictError,
+  type AuditHistoryEntry,
+  type CapabilityBundle,
+  type DispatchEnvelope,
+  type DispatchPort,
+  type EmittedEffectRecord,
+  type ExecutionResult,
+  type HistoryResult,
+  type QueryPort,
+  type QueryResult,
+  type SearchCriteria,
+  type SearchResult
+} from "./ports.js";
+import type {
+  ApplicationSkeleton,
+  CompiledEffectPlan,
+  CompiledModelPlan,
+  CompiledTransitionPlan,
+  JsonObj
+} from "./skeleton-types.js";
+
+export class SkeletonMachine implements DispatchPort, QueryPort {
+  constructor(
+    public readonly skeleton: ApplicationSkeleton,
+    private readonly caps: CapabilityBundle
+  ) {
+    for (const ext of skeleton.requiredCapabilities.extensions) {
+      if (!caps.extensions.has(ext)) {
+        throw new Error(
+          `Boot capability handshake failed for module '${skeleton.moduleId}': missing extension '${ext}'`
+        );
+      }
+    }
+  }
+
+  async dispatch(envelope: DispatchEnvelope): Promise<ExecutionResult> {
+    const binding = this.skeleton.bindings[envelope.bindingId];
+    if (!binding) {
+      return {
+        ok: false,
+        code: "NOT_FOUND",
+        message: `Unknown binding '${envelope.bindingId}' in module '${this.skeleton.moduleId}'`
+      };
+    }
+
+    const machine = this.skeleton.machines[binding.machineId];
+    if (!machine) {
+      return {
+        ok: false,
+        code: "NOT_FOUND",
+        message: `Unknown machine '${binding.machineId}'`
+      };
+    }
+
+    if (machine.singletonId) {
+      return this.dispatchSingletonUiStep(envelope, binding.transitionIntent ?? envelope.bindingId, machine.id);
+    }
+
+    const principal = this.caps.context.principal();
+    const now = this.caps.context.now();
+
+    if (machine.tenantField && !principal.tenantId) {
+      return {
+        ok: false,
+        code: "FORBIDDEN",
+        message: `Tenant claim required for tenant-scoped aggregate '${binding.modelId}'`
+      };
+    }
+
+    try {
+      return await this.caps.uow.executeAtomically(async () => {
+        if (binding.kind === "delete") {
+          if (!envelope.targetId) {
+            return { ok: false, code: "NOT_FOUND", message: "Missing targetId for delete" };
+          }
+          const existing = await this.caps.store.load(binding.modelId, envelope.targetId);
+          if (
+            !existing ||
+            (machine.tenantField && existing.data[machine.tenantField] !== principal.tenantId)
+          ) {
+            return { ok: false, code: "NOT_FOUND", message: `${binding.modelId}/${envelope.targetId} not found` };
+          }
+          if (this.caps.store.delete) {
+            await this.caps.store.delete(
+              binding.modelId,
+              envelope.targetId,
+              envelope.expectedVersion ?? existing.version
+            );
+          }
+          return {
+            ok: true,
+            status: "OK",
+            id: envelope.targetId,
+            version: existing.version + 1,
+            state: "DELETED",
+            data: {},
+            diff: {},
+            emittedEffects: []
+          };
+        }
+
+        const isCreate = binding.kind === "create";
+        const providedId = typeof envelope.payload?.["id"] === "string" ? envelope.payload["id"] : undefined;
+        const id = isCreate
+          ? this.caps.context.newId(machine.idStrategy, providedId)
+          : envelope.targetId ?? "";
+
+        if (!id) {
+          return { ok: false, code: "NOT_FOUND", message: "Missing targetId" };
+        }
+
+        // Stroke 3: Load current state
+        const loaded = isCreate
+          ? { id, data: this.buildModelDefaults(this.skeleton.models[binding.modelId], id), version: 0 }
+          : await this.caps.store.load(binding.modelId, id);
+
+        if (
+          !loaded ||
+          (!isCreate && machine.tenantField && loaded.data[machine.tenantField] !== principal.tenantId)
+        ) {
+          return { ok: false, code: "NOT_FOUND", message: `${binding.modelId}/${id} not found` };
+        }
+
+        const currentState = isCreate ? null : String(loaded.data[machine.stateField] ?? "");
+        const transition = isCreate
+          ? machine.createTransition
+          : machine.states[currentState!]?.transitions[binding.transitionIntent ?? ""];
+
+        if (!transition) {
+          return {
+            ok: false,
+            code: "STATE_CONFLICT",
+            message: `Transition '${binding.transitionIntent ?? binding.bindingId}' is not allowed in state '${String(currentState)}'`,
+            currentState: currentState ?? undefined
+          };
+        }
+
+        // Extract optimistic locking version from envelope or payload._version if configured
+        const payloadVersion =
+          binding.versionField && typeof envelope.payload?.[binding.versionField] === "number"
+            ? (envelope.payload[binding.versionField] as number)
+            : undefined;
+        const expectedVersion = isCreate
+          ? null
+          : (envelope.expectedVersion ?? payloadVersion ?? loaded.version);
+
+        if (!isCreate && expectedVersion !== loaded.version) {
+          return {
+            ok: false,
+            code: "VERSION_CONFLICT",
+            message: `Version mismatch on ${binding.modelId}/${id}: expected ${String(expectedVersion)}, actual ${String(loaded.version)}`,
+            currentState: currentState ?? undefined
+          };
+        }
+
+        // Stroke 4: AccessPolicy & State-Guard (system timer/event bindings bypass user RBAC)
+        const preScope: JsonObj = { entity: loaded.data, principal, now };
+        if (
+          !binding.systemBypassAccess &&
+          !evalPredicate(transition.accessAst, preScope, this.caps.extensions)
+        ) {
+          return {
+            ok: false,
+            code: "FORBIDDEN",
+            message: `Access denied for '${binding.bindingId}'`
+          };
+        }
+        if (!evalPredicate(transition.guardAst, preScope, this.caps.extensions)) {
+          return {
+            ok: false,
+            code: "STATE_CONFLICT",
+            message: `Guard rejected transition '${transition.intent}' in state '${String(currentState)}'`,
+            currentState: currentState ?? undefined
+          };
+        }
+
+        // Stroke 5: Inbound & Command Whitelist Projection + Schema/Invariant Checks
+        const inboundProjected = projectDelta(envelope.payload, binding.requestDelta, this.caps.extensions);
+        const cleanCommand = projectDelta(inboundProjected, transition.commandDelta, this.caps.extensions);
+        const schemaViolations = this.validateAgainstModel(
+          cleanCommand,
+          transition.commandModelId ? this.skeleton.models[transition.commandModelId] : undefined
+        );
+        if (schemaViolations.length > 0) {
+          return {
+            ok: false,
+            code: "INVARIANT_VIOLATION",
+            message: "Command schema validation failed",
+            violations: schemaViolations
+          };
+        }
+
+        const stepScope: JsonObj = { ...preScope, command: cleanCommand };
+        const invariantViolations = transition.invariants
+          .filter((inv) => !evalPredicate(inv.assertAst, stepScope, this.caps.extensions))
+          .map((inv) => ({ field: inv.field, errorKey: inv.errorKey }));
+
+        if (invariantViolations.length > 0) {
+          return {
+            ok: false,
+            code: "INVARIANT_VIOLATION",
+            message: "Domain invariant violation",
+            violations: invariantViolations
+          };
+        }
+
+        // Stroke 6: Compute Next State, Synchronous External Ports, Computed Fields, Derivations & Exact Diff
+        let nextData: JsonObj;
+        if (transition.customHandler) {
+          const customOut = await this.caps.extensions.callHandler(transition.customHandler, stepScope);
+          nextData = { ...loaded.data, ...customOut, id, [machine.stateField]: transition.targetState };
+        } else {
+          const commandPatch = projectDelta(cleanCommand, transition.patchDelta, this.caps.extensions);
+          nextData = {
+            ...loaded.data,
+            ...commandPatch,
+            id,
+            ...(isCreate && machine.tenantField ? { [machine.tenantField]: principal.tenantId } : {}),
+            [machine.stateField]: transition.targetState
+          };
+
+          for (const extCall of transition.outboundCalls ?? []) {
+            const extReq = projectDelta(
+              { ...nextData, ...cleanCommand },
+              extCall.requestDelta,
+              this.caps.extensions
+            );
+            const rawExtResp = await this.caps.effects.emit(extCall.operationRef, extReq, {
+              moduleId: this.skeleton.moduleId,
+              modelId: binding.modelId,
+              aggregateId: id,
+              version: loaded.version + 1,
+              principalSubject: principal.subject,
+              timestamp: now
+            });
+            if (rawExtResp && typeof rawExtResp === "object") {
+              const extPatch = projectDelta(
+                rawExtResp as JsonObj,
+                extCall.responseDelta,
+                this.caps.extensions
+              );
+              nextData = { ...nextData, ...extPatch };
+            }
+          }
+
+          for (const compField of transition.computedOrder) {
+            const ast = transition.computed[compField];
+            if (ast !== undefined) {
+              const compScope: JsonObj = { entity: nextData, command: cleanCommand, principal, now };
+              nextData[compField] = evalJsonLogic(ast, compScope, this.caps.extensions);
+            }
+          }
+        }
+        if (isCreate && machine.tenantField) {
+          nextData[machine.tenantField] = principal.tenantId;
+        }
+
+        nextData = applyModelDerivations(
+          this.skeleton.models[binding.modelId],
+          nextData,
+          { principal, now },
+          this.caps.extensions
+        );
+
+        const diff = computeFieldDiff(isCreate ? {} : loaded.data, nextData);
+
+        // Stroke 7a & 7b: Save Atomically (incl. Audit Log) & Emit Outbox + Transactional SLA Timers
+        const savedVersion = await this.caps.store.save(
+          binding.modelId,
+          id,
+          expectedVersion,
+          nextData,
+          diff,
+          {
+            intent: transition.intent,
+            state: transition.targetState,
+            principalSubject: principal.subject,
+            timestamp: now
+          }
+        );
+
+        const emittedEffects = await this.emitEffects(
+          transition.effects,
+          binding.modelId,
+          id,
+          savedVersion,
+          nextData,
+          diff,
+          principal.subject,
+          now
+        );
+
+        // Cancel previous state's SLA timers on state exit
+        if (!isCreate && currentState && currentState !== transition.targetState) {
+          const prevTimers = machine.states[currentState]?.timers;
+          if (prevTimers && prevTimers.length > 0) {
+            const cancelPayload: JsonObj = { state: currentState, targetId: id };
+            await this.caps.effects.emit("timer.cancel", cancelPayload, {
+              moduleId: this.skeleton.moduleId,
+              modelId: binding.modelId,
+              aggregateId: id,
+              version: savedVersion,
+              principalSubject: principal.subject,
+              timestamp: now
+            });
+            emittedEffects.push({
+              effectId: `timer.cancel::${currentState}`,
+              portId: "timer.cancel",
+              payload: cancelPayload
+            });
+          }
+        }
+
+        // Arm new state's SLA timers on state entry
+        if (isCreate || currentState !== transition.targetState) {
+          const nextTimers = machine.states[transition.targetState]?.timers;
+          for (const tmr of nextTimers ?? []) {
+            const baseMs = Number.isFinite(Date.parse(now)) ? Date.parse(now) : Date.now();
+            const dueAt = new Date(baseMs + tmr.delayMs).toISOString();
+            const schedulePayload: JsonObj = {
+              timerId: tmr.id,
+              state: tmr.state,
+              delayMs: tmr.delayMs,
+              dueAt,
+              bindingId: tmr.bindingId,
+              targetId: id
+            };
+            await this.caps.effects.emit("timer.schedule", schedulePayload, {
+              moduleId: this.skeleton.moduleId,
+              modelId: binding.modelId,
+              aggregateId: id,
+              version: savedVersion,
+              principalSubject: principal.subject,
+              timestamp: now
+            });
+            emittedEffects.push({
+              effectId: `timer.schedule::${tmr.id}`,
+              portId: "timer.schedule",
+              payload: schedulePayload
+            });
+          }
+        }
+
+        // Stroke 7c: Compute HATEOAS-light Affordances & Project Response
+        const responseData = this.decorateAndProjectResponse(
+          binding.modelId,
+          machine.id,
+          nextData,
+          savedVersion,
+          binding.responseDelta,
+          binding.affordanceField,
+          binding.versionField,
+          { principal, now }
+        );
+
+        return {
+          ok: true,
+          status: isCreate ? "CREATED" : "OK",
+          id,
+          version: savedVersion,
+          state: transition.targetState,
+          data: responseData,
+          diff,
+          emittedEffects
+        };
+      });
+    } catch (err) {
+      if (err instanceof OptimisticLockConflictError) {
+        return {
+          ok: false,
+          code: "VERSION_CONFLICT",
+          message: err.message
+        };
+      }
+      throw err;
+    }
+  }
+
+  async read(envelope: { readonly bindingId: string; readonly targetId: string }): Promise<QueryResult> {
+    const binding = this.skeleton.bindings[envelope.bindingId];
+    if (!binding) {
+      return { ok: false, code: "NOT_FOUND", message: `Unknown binding '${envelope.bindingId}'` };
+    }
+    const machine = this.skeleton.machines[binding.machineId];
+    const principal = this.caps.context.principal();
+    const now = this.caps.context.now();
+    if (machine?.tenantField && !principal.tenantId) {
+      return { ok: false, code: "FORBIDDEN", message: "Tenant claim required" };
+    }
+    const loaded = await this.caps.store.load(binding.modelId, envelope.targetId);
+    if (
+      !loaded ||
+      (machine?.tenantField && loaded.data[machine.tenantField] !== principal.tenantId)
+    ) {
+      return {
+        ok: false,
+        code: "NOT_FOUND",
+        message: `${binding.modelId}/${envelope.targetId} not found`
+      };
+    }
+    const enriched = applyModelDerivations(
+      this.skeleton.models[binding.modelId],
+      loaded.data,
+      { principal, now },
+      this.caps.extensions
+    );
+    const projected = this.decorateAndProjectResponse(
+      binding.modelId,
+      binding.machineId,
+      enriched,
+      loaded.version,
+      binding.responseDelta,
+      binding.affordanceField,
+      binding.versionField,
+      { principal, now }
+    );
+    return { ok: true, id: loaded.id, version: loaded.version, data: projected };
+  }
+
+  async search(envelope: {
+    readonly bindingId: string;
+    readonly criteria?: SearchCriteria;
+  }): Promise<SearchResult> {
+    const binding = this.skeleton.bindings[envelope.bindingId];
+    if (!binding) {
+      return { ok: false, code: "NOT_FOUND", message: `Unknown binding '${envelope.bindingId}'` };
+    }
+    const machine = this.skeleton.machines[binding.machineId];
+    const principal = this.caps.context.principal();
+    const now = this.caps.context.now();
+    if (machine?.tenantField && !principal.tenantId) {
+      return { ok: false, code: "FORBIDDEN", message: "Tenant claim required" };
+    }
+    const baseCriteria: SearchCriteria = envelope.criteria ?? { pageNumber: 0, pageSize: 20 };
+    const criteria: SearchCriteria = machine?.tenantField
+      ? {
+          ...baseCriteria,
+          filters: [
+            ...(baseCriteria.filters ?? []),
+            { field: machine.tenantField, op: "eq", value: principal.tenantId }
+          ]
+        }
+      : baseCriteria;
+    const page = await this.caps.store.search(binding.modelId, criteria);
+
+    const projectedItems = page.data.map((record) => {
+      const enriched = applyModelDerivations(
+        this.skeleton.models[binding.modelId],
+        record.data,
+        { principal, now },
+        this.caps.extensions
+      );
+      return this.decorateAndProjectResponse(
+        binding.modelId,
+        binding.machineId,
+        enriched,
+        record.version,
+        binding.responseDelta,
+        binding.affordanceField,
+        binding.versionField,
+        { principal, now }
+      );
+    });
+
+    return {
+      ok: true,
+      page: {
+        pageNumber: page.pageNumber,
+        pageSize: page.pageSize,
+        totalCount: page.totalCount,
+        data: projectedItems
+      }
+    };
+  }
+
+  async history(envelope: {
+    readonly bindingId: string;
+    readonly targetId: string;
+  }): Promise<HistoryResult> {
+    const binding = this.skeleton.bindings[envelope.bindingId];
+    if (!binding) {
+      return { ok: false, code: "NOT_FOUND", message: `Unknown binding '${envelope.bindingId}'` };
+    }
+    const machine = this.skeleton.machines[binding.machineId];
+    const principal = this.caps.context.principal();
+    const now = this.caps.context.now();
+    if (machine?.tenantField && !principal.tenantId) {
+      return { ok: false, code: "FORBIDDEN", message: "Tenant claim required" };
+    }
+    const loaded = await this.caps.store.load(binding.modelId, envelope.targetId);
+    if (
+      !loaded ||
+      (machine?.tenantField && loaded.data[machine.tenantField] !== principal.tenantId)
+    ) {
+      return {
+        ok: false,
+        code: "NOT_FOUND",
+        message: `${binding.modelId}/${envelope.targetId} not found`
+      };
+    }
+
+    const rawHistory: readonly AuditHistoryEntry[] = this.caps.store.loadHistory
+      ? await this.caps.store.loadHistory(binding.modelId, envelope.targetId)
+      : [];
+
+    const sanitizedEntries: AuditHistoryEntry[] = rawHistory.map((entry) => {
+      const whitelistedDiff = projectDelta(entry.diff, binding.responseDelta, this.caps.extensions);
+      const maskedDiff = this.applyReadPolicies(
+        binding.modelId,
+        loaded.data,
+        whitelistedDiff,
+        { principal, now }
+      );
+      return {
+        ...entry,
+        diff: maskedDiff
+      };
+    });
+
+    return {
+      ok: true,
+      id: envelope.targetId,
+      entries: sanitizedEntries
+    };
+  }
+
+  // --- Frontend Singleton Statechart Execution (same 7-stroke cycle over UIModels bundle) ---
+
+  private async dispatchSingletonUiStep(
+    envelope: DispatchEnvelope,
+    intent: string,
+    machineId: string
+  ): Promise<ExecutionResult> {
+    const machine = this.skeleton.machines[machineId]!;
+    const singletonKey = machine.singletonId!;
+    const principal = this.caps.context.principal();
+    const now = this.caps.context.now();
+
+    return this.caps.uow.executeAtomically(async () => {
+      const loaded =
+        (await this.caps.store.load(machineId, singletonKey)) ??
+        this.createInitialUiBundle(machineId);
+
+      const currentState = String(loaded.data[machine.stateField] ?? machine.initialState);
+
+      // Direct navigation / synchronization intent (from URL router adapter)
+      if (intent === "__NAVIGATE__" && typeof envelope.payload?.["targetState"] === "string") {
+        const targetState = envelope.payload["targetState"];
+        if (!machine.states[targetState]) {
+          return { ok: false, code: "NOT_FOUND", message: `Unknown UI state '${targetState}'` };
+        }
+        const nextBundle: JsonObj = structuredClone(loaded.data);
+        const bindings = (envelope.payload["bindings"] as JsonObj | undefined) ?? {};
+        for (const [dottedTarget, val] of Object.entries(bindings)) {
+          setPathValue(nextBundle, dottedTarget, val);
+        }
+        nextBundle[machine.stateField] = targetState;
+        const recomputed = this.recomputeAllUiDerivations(nextBundle, { principal, now });
+        const diff = computeFieldDiff(loaded.data, recomputed);
+        const ver = await this.caps.store.save(machineId, singletonKey, null, recomputed, diff);
+        const entryEmitted = await this.runUiEffects(
+          machine.states[targetState]!.entryEffects,
+          machineId,
+          singletonKey,
+          ver,
+          recomputed,
+          principal.subject,
+          now
+        );
+        const finalStored = (await this.caps.store.load(machineId, singletonKey))!;
+        return {
+          ok: true,
+          status: "OK",
+          id: singletonKey,
+          version: finalStored.version,
+          state: String(finalStored.data[machine.stateField]),
+          data: finalStored.data,
+          diff,
+          emittedEffects: entryEmitted
+        };
+      }
+
+      // Direct model field edit intent (live typing in Forms)
+      if (intent === "__PATCH_MODEL__" && typeof envelope.payload?.["model"] === "string") {
+        const modelName = envelope.payload["model"];
+        const patchObj = (envelope.payload["patch"] as JsonObj | undefined) ?? {};
+        const modelPlan = this.skeleton.models[modelName];
+        if (!modelPlan) {
+          return { ok: false, code: "NOT_FOUND", message: `Unknown UI model '${modelName}'` };
+        }
+        const nextBundle: JsonObj = structuredClone(loaded.data);
+        const currentModel = (nextBundle[modelName] as JsonObj | undefined) ?? {};
+        const updatedModel: JsonObj = { ...currentModel };
+        for (const [field, val] of Object.entries(patchObj)) {
+          if (Object.hasOwn(modelPlan.fields, field) && !modelPlan.fields[field]!.readOnly) {
+            updatedModel[field] = structuredClone(val);
+          }
+        }
+        nextBundle[modelName] = updatedModel;
+        const recomputed = this.recomputeAllUiDerivations(nextBundle, { principal, now });
+        const diff = computeFieldDiff(loaded.data, recomputed);
+        const ver = await this.caps.store.save(machineId, singletonKey, null, recomputed, diff);
+        return {
+          ok: true,
+          status: "OK",
+          id: singletonKey,
+          version: ver,
+          state: currentState,
+          data: recomputed,
+          diff,
+          emittedEffects: []
+        };
+      }
+
+      const stateNode = machine.states[currentState];
+      const transition: CompiledTransitionPlan | undefined = stateNode?.transitions[intent];
+      if (!transition) {
+        return {
+          ok: false,
+          code: "STATE_CONFLICT",
+          message: `UI intent '${intent}' is not handled in state '${currentState}'`,
+          currentState
+        };
+      }
+
+      // Apply local patch/reset BEFORE affordance/guard evaluation ONLY if patch is input-driven?
+      // Guards evaluate against current snapshot first:
+      const guardCheck = checkFrontendTransitionAllowed(
+        transition,
+        loaded.data,
+        { principal, now },
+        this.caps.extensions
+      );
+      if (!guardCheck.allowed) {
+        return {
+          ok: false,
+          code: guardCheck.reason === "FORBIDDEN" ? "FORBIDDEN" : "STATE_CONFLICT",
+          message: `UI transition '${intent}' blocked (${String(guardCheck.reason)})`,
+          currentState
+        };
+      }
+
+      // Check fieldPolicies validWhen / requiredWhen if invoking an outbound command model
+      let workingLoadedData: JsonObj = loaded.data;
+      for (const eff of transition.effects) {
+        if (eff.kind === "http" && eff.inputModel) {
+          const callPlan = this.skeleton.adapterPlans.openapiCalls?.[eff.portId];
+          if (callPlan && this.skeleton.models[eff.inputModel]?.fields[callPlan.versionField]) {
+            const existingCmd = (workingLoadedData[eff.inputModel] as JsonObj | undefined) ?? {};
+            if (existingCmd[callPlan.versionField] === undefined) {
+              for (const modelVal of Object.values(workingLoadedData)) {
+                if (
+                  modelVal &&
+                  typeof modelVal === "object" &&
+                  typeof (modelVal as JsonObj)[callPlan.versionField] === "number"
+                ) {
+                  workingLoadedData = {
+                    ...workingLoadedData,
+                    [eff.inputModel]: {
+                      ...existingCmd,
+                      [callPlan.versionField]: (modelVal as JsonObj)[callPlan.versionField]
+                    }
+                  };
+                  break;
+                }
+              }
+            }
+          }
+          const violations = this.validateUiModelBeforeInvoke(
+            eff.inputModel,
+            workingLoadedData,
+            { principal, now }
+          );
+          if (violations.length > 0) {
+            return {
+              ok: false,
+              code: "INVARIANT_VIOLATION",
+              message: `Validation failed on '${eff.inputModel}'`,
+              violations,
+              currentState
+            };
+          }
+        }
+      }
+
+      let nextBundle: JsonObj = structuredClone(workingLoadedData);
+      for (const resetId of transition.resetModels) {
+        nextBundle[resetId] = this.buildModelDefaults(this.skeleton.models[resetId]);
+      }
+      if (transition.patchPath && envelope.payload) {
+        const valueToPatch = Object.hasOwn(envelope.payload, "value")
+          ? envelope.payload["value"]
+          : envelope.payload;
+        const existingAtPath = getPathValue(nextBundle, transition.patchPath);
+        if (
+          existingAtPath &&
+          typeof existingAtPath === "object" &&
+          !Array.isArray(existingAtPath) &&
+          valueToPatch &&
+          typeof valueToPatch === "object" &&
+          !Array.isArray(valueToPatch)
+        ) {
+          setPathValue(nextBundle, transition.patchPath, {
+            ...(existingAtPath as JsonObj),
+            ...(valueToPatch as JsonObj)
+          });
+        } else {
+          setPathValue(nextBundle, transition.patchPath, structuredClone(valueToPatch));
+        }
+      }
+
+      const enteredNewState = transition.targetState !== currentState;
+      nextBundle[machine.stateField] = transition.targetState;
+      nextBundle = this.recomputeAllUiDerivations(nextBundle, { principal, now });
+
+      const diff = computeFieldDiff(loaded.data, nextBundle);
+      let ver = await this.caps.store.save(machineId, singletonKey, null, nextBundle, diff);
+
+      const emitted = await this.runUiEffects(
+        transition.effects,
+        machineId,
+        singletonKey,
+        ver,
+        nextBundle,
+        principal.subject,
+        now
+      );
+
+      // Re-load bundle in case runUiEffects updated outputTo or transitioned via onSuccessTargetState
+      const afterEffects = (await this.caps.store.load(machineId, singletonKey))!;
+      const effectiveState = String(afterEffects.data[machine.stateField]);
+      ver = afterEffects.version;
+
+      // Harel Statechart LCA rule: when entering effectiveState from stateBeforeEffects,
+      // only run entryEffects whose ownerState was NOT already active before entering effectiveState.
+      const stateBeforeTargetEntry =
+        effectiveState !== transition.targetState ? transition.targetState : currentState;
+
+      if (enteredNewState || effectiveState !== transition.targetState) {
+        const targetNode = machine.states[effectiveState];
+        const newlyEnteredEffects = (targetNode?.entryEffects ?? []).filter((eff) => {
+          if (!eff.ownerState) return true;
+          return (
+            stateBeforeTargetEntry !== eff.ownerState &&
+            !stateBeforeTargetEntry.startsWith(`${eff.ownerState}.`)
+          );
+        });
+        if (newlyEnteredEffects.length > 0) {
+          const entryEmitted = await this.runUiEffects(
+            newlyEnteredEffects,
+            machineId,
+            singletonKey,
+            ver,
+            afterEffects.data,
+            principal.subject,
+            now
+          );
+          emitted.push(...entryEmitted);
+        }
+      }
+
+      const finalRecord = (await this.caps.store.load(machineId, singletonKey))!;
+      return {
+        ok: true,
+        status: "OK",
+        id: singletonKey,
+        version: finalRecord.version,
+        state: String(finalRecord.data[machine.stateField]),
+        data: finalRecord.data,
+        diff: computeFieldDiff(loaded.data, finalRecord.data),
+        emittedEffects: emitted
+      };
+    });
+  }
+
+  private async runUiEffects(
+    effects: readonly CompiledEffectPlan[],
+    machineId: string,
+    singletonKey: string,
+    currentVer: number,
+    bundleSnapshot: JsonObj,
+    principalSubject: string,
+    now: string
+  ): Promise<EmittedEffectRecord[]> {
+    const machine = this.skeleton.machines[machineId]!;
+    const principal = this.caps.context.principal();
+    const records: EmittedEffectRecord[] = [];
+    let workingBundle: JsonObj = structuredClone(bundleSnapshot);
+    let ver = currentVer;
+
+    for (const eff of effects) {
+      const rawInput = eff.inputModel
+        ? ((workingBundle[eff.inputModel] as JsonObj | undefined) ?? {})
+        : {};
+      const projected = projectDelta(rawInput, eff.delta, this.caps.extensions);
+
+      const resolvedParams: Record<string, string> = {};
+      if (eff.paramBindings) {
+        for (const [paramName, modelPath] of Object.entries(eff.paramBindings)) {
+          const resolved = getPathValue(workingBundle, modelPath);
+          if (resolved !== undefined && resolved !== null) {
+            resolvedParams[paramName] = String(resolved);
+          }
+        }
+      }
+
+      // Automatically inject optimistic locking _version if input schema expects it and OrderView carries it
+      const callPlan = this.skeleton.adapterPlans.openapiCalls?.[eff.portId];
+      if (
+        callPlan &&
+        eff.inputModel &&
+        this.skeleton.models[eff.inputModel]?.fields[callPlan.versionField] &&
+        projected[callPlan.versionField] === undefined
+      ) {
+        for (const modelVal of Object.values(workingBundle)) {
+          if (
+            modelVal &&
+            typeof modelVal === "object" &&
+            typeof (modelVal as JsonObj)[callPlan.versionField] === "number"
+          ) {
+            projected[callPlan.versionField] = (modelVal as JsonObj)[callPlan.versionField];
+            break;
+          }
+        }
+      }
+
+      const response = await this.caps.effects.emit(eff.portId, projected, {
+        moduleId: this.skeleton.moduleId,
+        modelId: eff.inputModel ?? machineId,
+        aggregateId: resolvedParams["id"] ?? singletonKey,
+        version: ver,
+        principalSubject,
+        timestamp: now,
+        params: resolvedParams
+      });
+
+      records.push({ effectId: eff.effectId, portId: eff.portId, payload: projected });
+
+      let bundleChanged = false;
+      if (eff.outputModel && response && typeof response === "object") {
+        workingBundle[eff.outputModel] = structuredClone(response);
+        bundleChanged = true;
+      } else if (callPlan && !eff.outputModel && response && typeof response === "object") {
+        // Default output collection store under __collections[portId] for Collection surfaces
+        const colls = ((workingBundle["__collections"] as JsonObj | undefined) ?? {});
+        workingBundle["__collections"] = { ...colls, [eff.portId]: structuredClone(response) };
+        bundleChanged = true;
+      }
+
+      if (eff.onSuccessNotify) {
+        await this.caps.effects.emit(
+          "system.notify",
+          { level: eff.onSuccessNotify.level, key: eff.onSuccessNotify.key },
+          {
+            moduleId: this.skeleton.moduleId,
+            modelId: machineId,
+            aggregateId: singletonKey,
+            version: ver,
+            principalSubject,
+            timestamp: now
+          }
+        );
+      }
+
+      if (eff.onSuccessTargetState) {
+        workingBundle[machine.stateField] = eff.onSuccessTargetState;
+        bundleChanged = true;
+      }
+
+      if (bundleChanged) {
+        workingBundle = this.recomputeAllUiDerivations(workingBundle, { principal, now });
+        const diff = computeFieldDiff(bundleSnapshot, workingBundle);
+        ver = await this.caps.store.save(machineId, singletonKey, null, workingBundle, diff);
+      }
+    }
+
+    return records;
+  }
+
+  private createInitialUiBundle(machineId: string): { id: string; data: JsonObj; version: number } {
+    const machine = this.skeleton.machines[machineId]!;
+    const bundle: JsonObj = {
+      [machine.stateField]: machine.initialState,
+      __collections: {}
+    };
+    for (const [modelId, modelPlan] of Object.entries(this.skeleton.models)) {
+      bundle[modelId] = this.buildModelDefaults(modelPlan);
+    }
+    return { id: machine.singletonId!, data: bundle, version: 0 };
+  }
+
+  private recomputeAllUiDerivations(
+    bundle: JsonObj,
+    ctx: { readonly principal: ReturnType<CapabilityBundle["context"]["principal"]>; readonly now: string }
+  ): JsonObj {
+    const next: JsonObj = { ...bundle };
+    for (const [modelId, modelPlan] of Object.entries(this.skeleton.models)) {
+      const currentModel = (next[modelId] as JsonObj | undefined) ?? {};
+      next[modelId] = applyModelDerivations(
+        modelPlan,
+        currentModel,
+        { ...next, principal: ctx.principal, now: ctx.now },
+        this.caps.extensions
+      );
+    }
+    return next;
+  }
+
+  private validateUiModelBeforeInvoke(
+    modelId: string,
+    bundle: JsonObj,
+    ctx: { readonly principal: ReturnType<CapabilityBundle["context"]["principal"]>; readonly now: string }
+  ): { field?: string; errorKey: string }[] {
+    const modelPlan = this.skeleton.models[modelId];
+    const modelData = (bundle[modelId] as JsonObj | undefined) ?? {};
+    const violations = this.validateAgainstModel(modelData, modelPlan);
+    const scope: JsonObj = { ...bundle, principal: ctx.principal, now: ctx.now };
+
+    for (const policy of Object.values(this.skeleton.fieldPolicies)) {
+      if (policy.modelId !== modelId) continue;
+      const val = modelData[policy.fieldName];
+      if (policy.requiredWhen && evalPredicate(policy.requiredWhen, scope, this.caps.extensions)) {
+        if (val === undefined || val === null || val === "") {
+          violations.push({
+            field: policy.fieldName,
+            errorKey: policy.errorKey ?? `${modelId}.${policy.fieldName}.required`
+          });
+          continue;
+        }
+      }
+      if (policy.validWhen && !evalPredicate(policy.validWhen, scope, this.caps.extensions)) {
+        violations.push({
+          field: policy.fieldName,
+          errorKey: policy.errorKey ?? `${modelId}.${policy.fieldName}.invalid`
+        });
+      }
+    }
+    return violations;
+  }
+
+  private buildModelDefaults(model: CompiledModelPlan | undefined, id?: string): JsonObj {
+    const data: JsonObj = id ? { id } : {};
+    if (!model) return data;
+    for (const [fieldName, desc] of Object.entries(model.fields)) {
+      if (desc.defaultValue !== undefined) {
+        data[fieldName] = structuredClone(desc.defaultValue);
+      }
+    }
+    return data;
+  }
+
+  private validateAgainstModel(
+    data: JsonObj,
+    model: CompiledModelPlan | undefined
+  ): { field?: string; errorKey: string }[] {
+    if (!model) return [];
+    const violations: { field?: string; errorKey: string }[] = [];
+    for (const [fieldName, field] of Object.entries(model.fields)) {
+      if (field.readOnly) continue;
+      const val = data[fieldName];
+      if (field.required && (val === undefined || val === null || val === "")) {
+        violations.push({ field: fieldName, errorKey: `schema.${fieldName}.required` });
+        continue;
+      }
+      if (val === undefined || val === null) continue;
+      if (typeof val === "string") {
+        if (field.minLength !== undefined && val.length < field.minLength) {
+          violations.push({ field: fieldName, errorKey: `schema.${fieldName}.minLength` });
+        }
+        if (field.maxLength !== undefined && val.length > field.maxLength) {
+          violations.push({ field: fieldName, errorKey: `schema.${fieldName}.maxLength` });
+        }
+      }
+      if (typeof val === "number") {
+        if (field.minimum !== undefined && val < field.minimum) {
+          violations.push({ field: fieldName, errorKey: `schema.${fieldName}.minimum` });
+        }
+        if (field.maximum !== undefined && val > field.maximum) {
+          violations.push({ field: fieldName, errorKey: `schema.${fieldName}.maximum` });
+        }
+      }
+      if (field.enumValues && !field.enumValues.includes(val as string | number)) {
+        violations.push({ field: fieldName, errorKey: `schema.${fieldName}.enum` });
+      }
+    }
+    return violations;
+  }
+
+  private async emitEffects(
+    effects: readonly CompiledEffectPlan[],
+    modelId: string,
+    id: string,
+    version: number,
+    nextData: JsonObj,
+    diff: JsonObj,
+    principalSubject: string,
+    now: string
+  ): Promise<EmittedEffectRecord[]> {
+    const emitted: EmittedEffectRecord[] = [];
+    for (const eff of effects) {
+      const entitySlice = projectDelta(nextData, eff.delta, this.caps.extensions);
+      const diffSlice = eff.includeDiff ? projectDelta(diff, eff.delta, this.caps.extensions) : undefined;
+      const payload: JsonObj = eff.includeDiff
+        ? { entity: entitySlice, diff: diffSlice }
+        : entitySlice;
+
+      await this.caps.effects.emit(eff.portId, payload, {
+        moduleId: this.skeleton.moduleId,
+        modelId,
+        aggregateId: id,
+        version,
+        principalSubject,
+        timestamp: now
+      });
+      emitted.push({ effectId: eff.effectId, portId: eff.portId, payload });
+    }
+    return emitted;
+  }
+
+  private decorateAndProjectResponse(
+    modelId: string,
+    machineId: string,
+    entityData: JsonObj,
+    version: number,
+    responseDelta: CompiledBindingPlan["responseDelta"],
+    affordanceField: string | undefined,
+    versionField: string | undefined,
+    ctx: {
+      readonly principal: ReturnType<CapabilityBundle["context"]["principal"]>;
+      readonly now: string;
+    }
+  ): JsonObj {
+    const machine = this.skeleton.machines[machineId]!;
+    const projectedRaw = projectDelta(entityData, responseDelta, this.caps.extensions);
+    const projected = this.applyReadPolicies(modelId, entityData, projectedRaw, ctx);
+    const currentState = String(entityData[machine.stateField] ?? "");
+    if (affordanceField) {
+      projected[affordanceField] = computeAllowedActions(
+        machine,
+        currentState,
+        entityData,
+        ctx,
+        this.caps.extensions
+      );
+    }
+    if (versionField) {
+      projected[versionField] = version;
+    }
+    return projected;
+  }
+
+  private applyReadPolicies(
+    modelId: string,
+    fullEntityData: JsonObj,
+    projected: JsonObj,
+    ctx: {
+      readonly principal: ReturnType<CapabilityBundle["context"]["principal"]>;
+      readonly now: string;
+    }
+  ): JsonObj {
+    const policies = this.skeleton.readPolicies;
+    if (!policies || Object.keys(policies).length === 0) return projected;
+
+    const out: JsonObj = { ...projected };
+    const scope: JsonObj = {
+      entity: fullEntityData,
+      [modelId]: fullEntityData,
+      principal: ctx.principal,
+      now: ctx.now
+    };
+
+    for (const policy of Object.values(policies)) {
+      if (policy.modelId !== modelId) continue;
+      if (!Object.hasOwn(out, policy.fieldName)) continue;
+      const allowed = evalPredicate(policy.visibleWhen, scope, this.caps.extensions);
+      if (!allowed) {
+        if (policy.hasMask) {
+          out[policy.fieldName] = structuredClone(policy.maskValue);
+        } else {
+          delete out[policy.fieldName];
+        }
+      }
+    }
+    return out;
+  }
+}
+
+type CompiledBindingPlan = ApplicationSkeleton["bindings"][string];

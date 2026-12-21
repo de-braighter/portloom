@@ -1,0 +1,820 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://portloom.de-braighter.cloud/schemas/usm-v1.schema.json",
+  "title": "Unified System Metamodel (USM v1.0)",
+  "description": "Einheitliches Meta-Schema fuer wiederverwendbare JSONLogic-Regelbibliotheken, deklarative Backend-Hexagone und abstrakte Frontend-Hexagone.",
+  "oneOf": [
+    { "$ref": "#/$defs/RuleLibrary" },
+    { "$ref": "#/$defs/BackendModule" },
+    { "$ref": "#/$defs/FrontendModule" },
+    { "$ref": "#/$defs/VerificationSuite" }
+  ],
+  "$defs": {
+    "Identifier": {
+      "type": "string",
+      "pattern": "^[a-zA-Z][a-zA-Z0-9_.-]*$"
+    },
+    "JsonPointerOrRef": {
+      "type": "string",
+      "minLength": 1
+    },
+    "JsonLogicNode": {
+      "description": "Reiner, terminierender JSONLogic-AST-Knoten.",
+      "oneOf": [
+        { "type": "boolean" },
+        { "type": "number" },
+        { "type": "string" },
+        { "type": "null" },
+        {
+          "type": "array",
+          "items": { "$ref": "#/$defs/JsonLogicNode" }
+        },
+        {
+          "type": "object",
+          "minProperties": 1,
+          "maxProperties": 1,
+          "not": { "required": ["$useRule"] },
+          "additionalProperties": { "$ref": "#/$defs/JsonLogicNode" }
+        }
+      ]
+    },
+    "LibraryRuleInvocation": {
+      "description": "Aufruf einer parametrisierten Regel aus einer eingebundenen RuleLibrary mit lokalem Parameter-Binding.",
+      "type": "object",
+      "required": ["$useRule", "with"],
+      "properties": {
+        "$useRule": {
+          "description": "Referenz im Format '<libraryAlias>.<ruleName>'.",
+          "$ref": "#/$defs/Identifier"
+        },
+        "with": {
+          "type": "object",
+          "minProperties": 1,
+          "additionalProperties": { "$ref": "#/$defs/RuleExpression" }
+        }
+      },
+      "additionalProperties": false
+    },
+    "RuleExpression": {
+      "description": "Entweder ein direkter JSONLogic-Ausdruck oder ein parametrisierter Regelbibliotheks-Aufruf.",
+      "oneOf": [
+        { "$ref": "#/$defs/LibraryRuleInvocation" },
+        { "$ref": "#/$defs/JsonLogicNode" }
+      ]
+    },
+    "JsonSchemaProperty": {
+      "type": "object",
+      "properties": {
+        "type": { "enum": ["string", "number", "integer", "boolean", "object", "array"] },
+        "format": { "type": "string" },
+        "description": { "type": "string" },
+        "enum": { "type": "array", "items": { "type": ["string", "number", "integer"] } },
+        "required": { "type": "array", "items": { "type": "string" } },
+        "readOnly": { "type": "boolean" },
+        "writeOnly": { "type": "boolean" },
+        "minimum": { "type": "number" },
+        "maximum": { "type": "number" },
+        "minLength": { "type": "integer", "minimum": 0 },
+        "maxLength": { "type": "integer", "minimum": 0 },
+        "pattern": { "type": "string" },
+        "default": {},
+        "items": { "$ref": "#/$defs/JsonSchemaProperty" },
+        "properties": {
+          "type": "object",
+          "additionalProperties": { "$ref": "#/$defs/JsonSchemaProperty" }
+        }
+      },
+      "additionalProperties": false
+    },
+    "RuleLibrary": {
+      "description": "Eigenstaendige, projektuebergreifend wiederverwendbare Bibliothek parametrisierter JSONLogic-Regeln inkl. Selbsttests.",
+      "type": "object",
+      "required": ["usmVersion", "kind", "library", "version", "rules"],
+      "properties": {
+        "$schema": { "type": "string" },
+        "usmVersion": { "const": "1.0" },
+        "kind": { "const": "RuleLibrary" },
+        "library": { "$ref": "#/$defs/Identifier" },
+        "version": { "type": "string", "pattern": "^[0-9]+\\.[0-9]+\\.[0-9]+$" },
+        "description": { "type": "string" },
+        "rules": {
+          "type": "object",
+          "minProperties": 1,
+          "additionalProperties": { "$ref": "#/$defs/LibraryRuleDefinition" }
+        }
+      },
+      "additionalProperties": false
+    },
+    "LibraryRuleDefinition": {
+      "type": "object",
+      "required": ["params", "returns", "logic", "tests"],
+      "properties": {
+        "description": { "type": "string" },
+        "params": {
+          "type": "object",
+          "minProperties": 1,
+          "additionalProperties": { "$ref": "#/$defs/JsonSchemaProperty" }
+        },
+        "returns": {
+          "enum": ["boolean", "number", "integer", "string"]
+        },
+        "defaultErrorKey": { "type": "string" },
+        "logic": { "$ref": "#/$defs/JsonLogicNode" },
+        "tests": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "object",
+            "required": ["name", "given", "expect"],
+            "properties": {
+              "name": { "type": "string" },
+              "given": { "type": "object" },
+              "expect": { "type": ["boolean", "number", "integer", "string", "null"] }
+            },
+            "additionalProperties": false
+          }
+        }
+      },
+      "additionalProperties": false
+    },
+    "RuleLibraryImport": {
+      "type": "object",
+      "required": ["source"],
+      "properties": {
+        "source": { "type": "string" },
+        "version": { "type": "string" }
+      },
+      "additionalProperties": false
+    },
+    "FieldSemantics": {
+      "type": "object",
+      "required": ["kind"],
+      "properties": {
+        "kind": {
+          "enum": ["money", "iban", "email", "phone", "multiline", "markdown", "lookup", "percentage", "duration"]
+        },
+        "currencyField": { "type": "string" },
+        "searchPort": { "$ref": "#/$defs/Identifier" },
+        "displayField": { "type": "string" },
+        "valueField": { "type": "string" }
+      },
+      "additionalProperties": false
+    },
+    "SchemaDelta": {
+      "type": "object",
+      "properties": {
+        "include": { "type": "array", "items": { "type": "string" } },
+        "exclude": { "type": "array", "items": { "type": "string" } },
+        "extend": {
+          "type": "object",
+          "additionalProperties": { "$ref": "#/$defs/JsonSchemaProperty" }
+        },
+        "narrow": {
+          "type": "object",
+          "additionalProperties": { "$ref": "#/$defs/JsonSchemaProperty" }
+        },
+        "semantics": {
+          "type": "object",
+          "additionalProperties": { "$ref": "#/$defs/FieldSemantics" }
+        }
+      },
+      "additionalProperties": false
+    },
+    "PortDelta": {
+      "type": "object",
+      "properties": {
+        "include": { "type": "array", "items": { "type": "string" } },
+        "exclude": { "type": "array", "items": { "type": "string" } },
+        "rename": {
+          "type": "object",
+          "additionalProperties": { "type": "string" }
+        },
+        "defaults": { "type": "object" },
+        "constants": { "type": "object" },
+        "enumMap": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "object",
+            "additionalProperties": { "type": "string" }
+          }
+        },
+        "customMapper": { "$ref": "#/$defs/Identifier" }
+      },
+      "additionalProperties": false
+    },
+    "ContractImport": {
+      "type": "object",
+      "required": ["openapi"],
+      "properties": {
+        "openapi": { "type": "string" },
+        "affordanceField": { "type": "string", "default": "_actions" },
+        "versionField": { "type": "string", "default": "_version" }
+      },
+      "additionalProperties": false
+    },
+    "InvariantRule": {
+      "type": "object",
+      "required": ["assert"],
+      "properties": {
+        "assert": { "$ref": "#/$defs/RuleExpression" },
+        "errorKey": { "type": "string" },
+        "field": { "type": "string" }
+      },
+      "additionalProperties": false
+    },
+    "BackendModule": {
+      "type": "object",
+      "required": ["usmVersion", "kind", "module", "contracts", "domain", "inbound", "outbound"],
+      "properties": {
+        "$schema": { "type": "string" },
+        "usmVersion": { "const": "1.0" },
+        "kind": { "const": "BackendModule" },
+        "module": { "$ref": "#/$defs/Identifier" },
+        "ruleLibraries": {
+          "type": "object",
+          "additionalProperties": { "$ref": "#/$defs/RuleLibraryImport" }
+        },
+        "contracts": {
+          "type": "object",
+          "additionalProperties": { "$ref": "#/$defs/ContractImport" }
+        },
+        "domain": {
+          "type": "object",
+          "required": ["aggregates"],
+          "properties": {
+            "aggregates": {
+              "type": "object",
+              "additionalProperties": { "$ref": "#/$defs/BackendAggregate" }
+            }
+          },
+          "additionalProperties": false
+        },
+        "rules": { "$ref": "#/$defs/BackendRuleSet" },
+        "inbound": { "$ref": "#/$defs/BackendInboundBindings" },
+        "outbound": { "$ref": "#/$defs/BackendOutboundBindings" }
+      },
+      "additionalProperties": false
+    },
+    "BackendAggregate": {
+      "type": "object",
+      "required": ["schema"],
+      "properties": {
+        "schema": {
+          "oneOf": [
+            { "$ref": "#/$defs/JsonSchemaProperty" },
+            {
+              "type": "object",
+              "required": ["$fromSchema"],
+              "properties": {
+                "$fromSchema": { "$ref": "#/$defs/JsonPointerOrRef" },
+                "delta": { "$ref": "#/$defs/SchemaDelta" }
+              },
+              "additionalProperties": false
+            }
+          ]
+        },
+        "commands": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "object",
+            "properties": {
+              "$fromOperation": { "$ref": "#/$defs/Identifier" },
+              "schema": { "$ref": "#/$defs/JsonSchemaProperty" },
+              "delta": { "$ref": "#/$defs/SchemaDelta" }
+            },
+            "additionalProperties": false
+          }
+        },
+        "stateMachine": { "$ref": "#/$defs/BackendStateMachine" }
+      },
+      "additionalProperties": false
+    },
+    "BackendStateMachine": {
+      "type": "object",
+      "required": ["stateField", "initial", "states"],
+      "properties": {
+        "stateField": { "type": "string", "default": "status" },
+        "initial": { "$ref": "#/$defs/Identifier" },
+        "createCommand": {
+          "type": "object",
+          "required": ["command"],
+          "properties": {
+            "command": { "$ref": "#/$defs/Identifier" },
+            "accessPolicy": { "$ref": "#/$defs/Identifier" },
+            "invariants": { "type": "array", "items": { "$ref": "#/$defs/Identifier" } },
+            "computed": {
+              "type": "object",
+              "additionalProperties": { "$ref": "#/$defs/RuleExpression" }
+            },
+            "invokeOutbound": { "type": "array", "items": { "$ref": "#/$defs/Identifier" } },
+            "emitEvent": { "$ref": "#/$defs/Identifier" }
+          },
+          "additionalProperties": false
+        },
+        "states": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "object",
+            "properties": {
+              "final": { "type": "boolean", "default": false },
+              "timers": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "required": ["id", "after", "intent"],
+                  "properties": {
+                    "id": { "$ref": "#/$defs/Identifier" },
+                    "after": { "type": "string" },
+                    "intent": { "$ref": "#/$defs/Identifier" }
+                  },
+                  "additionalProperties": false
+                }
+              },
+              "on": {
+                "type": "object",
+                "additionalProperties": { "$ref": "#/$defs/BackendTransition" }
+              }
+            },
+            "additionalProperties": false
+          }
+        }
+      },
+      "additionalProperties": false
+    },
+    "BackendTransition": {
+      "type": "object",
+      "required": ["target"],
+      "properties": {
+        "command": { "$ref": "#/$defs/Identifier" },
+        "target": { "$ref": "#/$defs/Identifier" },
+        "accessPolicy": { "$ref": "#/$defs/Identifier" },
+        "guard": { "$ref": "#/$defs/Identifier" },
+        "invariants": { "type": "array", "items": { "$ref": "#/$defs/Identifier" } },
+        "patchDelta": { "$ref": "#/$defs/PortDelta" },
+        "computed": {
+          "type": "object",
+          "additionalProperties": { "$ref": "#/$defs/RuleExpression" }
+        },
+        "emitEvent": { "$ref": "#/$defs/Identifier" },
+        "invokeOutbound": { "type": "array", "items": { "$ref": "#/$defs/Identifier" } },
+        "customHandler": { "$ref": "#/$defs/Identifier" }
+      },
+      "additionalProperties": false
+    },
+    "BackendRuleSet": {
+      "type": "object",
+      "properties": {
+        "accessPolicies": {
+          "type": "object",
+          "additionalProperties": { "$ref": "#/$defs/RuleExpression" }
+        },
+        "guards": {
+          "type": "object",
+          "additionalProperties": { "$ref": "#/$defs/RuleExpression" }
+        },
+        "invariants": {
+          "type": "object",
+          "additionalProperties": { "$ref": "#/$defs/InvariantRule" }
+        },
+        "derivations": {
+          "type": "object",
+          "additionalProperties": { "$ref": "#/$defs/RuleExpression" }
+        },
+        "readPolicies": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "object",
+            "required": ["visibleWhen"],
+            "properties": {
+              "visibleWhen": { "$ref": "#/$defs/RuleExpression" },
+              "mask": {}
+            },
+            "additionalProperties": false
+          }
+        }
+      },
+      "additionalProperties": false
+    },
+    "BackendInboundBindings": {
+      "type": "object",
+      "properties": {
+        "openapiBindings": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "object",
+            "required": ["aggregate", "kind"],
+            "properties": {
+              "aggregate": { "$ref": "#/$defs/Identifier" },
+              "kind": { "enum": ["create", "read", "search", "transition", "delete", "history"] },
+              "transitionIntent": { "$ref": "#/$defs/Identifier" },
+              "requestDelta": { "$ref": "#/$defs/PortDelta" },
+              "responseDelta": { "$ref": "#/$defs/PortDelta" },
+              "customService": { "$ref": "#/$defs/Identifier" }
+            },
+            "additionalProperties": false
+          }
+        },
+        "eventBindings": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "object",
+            "required": ["aggregate", "kind"],
+            "properties": {
+              "aggregate": { "$ref": "#/$defs/Identifier" },
+              "kind": { "enum": ["create", "transition"] },
+              "transitionIntent": { "$ref": "#/$defs/Identifier" },
+              "targetIdFrom": { "type": "string" },
+              "requestDelta": { "$ref": "#/$defs/PortDelta" }
+            },
+            "additionalProperties": false
+          }
+        }
+      },
+      "additionalProperties": false
+    },
+    "BackendOutboundBindings": {
+      "type": "object",
+      "properties": {
+        "persistence": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "object",
+            "required": ["table"],
+            "properties": {
+              "table": { "type": "string" },
+              "tenantField": { "type": "string" },
+              "idStrategy": { "enum": ["uuidv7", "uuidv4", "assigned"], "default": "uuidv7" },
+              "camelToSnake": { "type": "boolean", "default": true },
+              "optimisticLockColumn": { "type": "string", "default": "version" },
+              "auditColumns": { "type": "boolean", "default": true },
+              "auditTrail": { "type": "boolean", "default": true },
+              "flatten": { "type": "object", "additionalProperties": { "type": "string" } },
+              "jsonbColumns": { "type": "array", "items": { "type": "string" } },
+              "childTables": {
+                "type": "object",
+                "additionalProperties": {
+                  "type": "object",
+                  "required": ["table", "foreignKey"],
+                  "properties": {
+                    "table": { "type": "string" },
+                    "foreignKey": { "type": "string" },
+                    "delta": { "$ref": "#/$defs/PortDelta" }
+                  },
+                  "additionalProperties": false
+                }
+              },
+              "delta": { "$ref": "#/$defs/PortDelta" },
+              "customAdapter": { "$ref": "#/$defs/Identifier" }
+            },
+            "additionalProperties": false
+          }
+        },
+        "outboxEvents": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "object",
+            "required": ["topic"],
+            "properties": {
+              "topic": { "type": "string" },
+              "includeDiff": { "type": "boolean", "default": true },
+              "delta": { "$ref": "#/$defs/PortDelta" }
+            },
+            "additionalProperties": false
+          }
+        },
+        "externalPorts": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "object",
+            "required": ["operation"],
+            "properties": {
+              "operation": { "$ref": "#/$defs/Identifier" },
+              "requestDelta": { "$ref": "#/$defs/PortDelta" },
+              "responseDelta": { "$ref": "#/$defs/PortDelta" }
+            },
+            "additionalProperties": false
+          }
+        }
+      },
+      "additionalProperties": false
+    },
+    "FrontendModule": {
+      "type": "object",
+      "required": ["usmVersion", "kind", "module", "contracts", "models", "stateMachine", "surfaces"],
+      "properties": {
+        "$schema": { "type": "string" },
+        "usmVersion": { "const": "1.0" },
+        "kind": { "const": "FrontendModule" },
+        "module": { "$ref": "#/$defs/Identifier" },
+        "ruleLibraries": {
+          "type": "object",
+          "additionalProperties": { "$ref": "#/$defs/RuleLibraryImport" }
+        },
+        "contracts": {
+          "type": "object",
+          "additionalProperties": { "$ref": "#/$defs/ContractImport" }
+        },
+        "models": {
+          "type": "object",
+          "additionalProperties": { "$ref": "#/$defs/FrontendModel" }
+        },
+        "rules": { "$ref": "#/$defs/FrontendRuleSet" },
+        "stateMachine": { "$ref": "#/$defs/FrontendStateMachine" },
+        "routes": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/RouteBinding" }
+        },
+        "surfaces": { "$ref": "#/$defs/SurfaceTopology" }
+      },
+      "additionalProperties": false
+    },
+    "FrontendModel": {
+      "type": "object",
+      "properties": {
+        "$fromSchema": { "$ref": "#/$defs/JsonPointerOrRef" },
+        "$fromOperation": { "$ref": "#/$defs/Identifier" },
+        "ephemeral": { "type": "boolean" },
+        "properties": { "type": "object" },
+        "delta": { "$ref": "#/$defs/SchemaDelta" }
+      },
+      "additionalProperties": false
+    },
+    "FrontendRuleSet": {
+      "type": "object",
+      "properties": {
+        "guards": {
+          "type": "object",
+          "additionalProperties": { "$ref": "#/$defs/RuleExpression" }
+        },
+        "fieldPolicies": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "object",
+            "properties": {
+              "visibleWhen": { "$ref": "#/$defs/RuleExpression" },
+              "editableWhen": { "$ref": "#/$defs/RuleExpression" },
+              "requiredWhen": { "$ref": "#/$defs/RuleExpression" },
+              "validWhen": { "$ref": "#/$defs/RuleExpression" },
+              "errorKey": { "type": "string" }
+            },
+            "additionalProperties": false
+          }
+        },
+        "derivations": {
+          "type": "object",
+          "additionalProperties": { "$ref": "#/$defs/RuleExpression" }
+        },
+        "readPolicies": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "object",
+            "required": ["visibleWhen"],
+            "properties": {
+              "visibleWhen": { "$ref": "#/$defs/RuleExpression" },
+              "mask": {}
+            },
+            "additionalProperties": false
+          }
+        }
+      },
+      "additionalProperties": false
+    },
+    "FrontendStateMachine": {
+      "type": "object",
+      "required": ["initial", "states"],
+      "properties": {
+        "initial": { "$ref": "#/$defs/Identifier" },
+        "states": {
+          "type": "object",
+          "additionalProperties": { "$ref": "#/$defs/FrontendStateNode" }
+        }
+      },
+      "additionalProperties": false
+    },
+    "FrontendStateNode": {
+      "type": "object",
+      "properties": {
+        "entry": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/FrontendInvokeEffect" }
+        },
+        "on": {
+          "type": "object",
+          "additionalProperties": { "$ref": "#/$defs/FrontendTransition" }
+        },
+        "states": {
+          "type": "object",
+          "additionalProperties": { "$ref": "#/$defs/FrontendStateNode" }
+        }
+      },
+      "additionalProperties": false
+    },
+    "FrontendInvokeEffect": {
+      "type": "object",
+      "required": ["invoke"],
+      "properties": {
+        "invoke": { "$ref": "#/$defs/Identifier" },
+        "params": { "type": "object", "additionalProperties": { "type": "string" } },
+        "inputFrom": { "$ref": "#/$defs/Identifier" },
+        "outputTo": { "$ref": "#/$defs/Identifier" },
+        "portDelta": { "$ref": "#/$defs/PortDelta" }
+      },
+      "additionalProperties": false
+    },
+    "FrontendTransition": {
+      "type": "object",
+      "properties": {
+        "guard": { "$ref": "#/$defs/Identifier" },
+        "affordance": {
+          "type": "object",
+          "required": ["model", "operation"],
+          "properties": {
+            "model": { "$ref": "#/$defs/Identifier" },
+            "operation": { "$ref": "#/$defs/Identifier" }
+          },
+          "additionalProperties": false
+        },
+        "patch": { "type": "string" },
+        "resetModel": { "$ref": "#/$defs/Identifier" },
+        "invoke": { "$ref": "#/$defs/Identifier" },
+        "params": { "type": "object", "additionalProperties": { "type": "string" } },
+        "inputFrom": { "$ref": "#/$defs/Identifier" },
+        "portDelta": { "$ref": "#/$defs/PortDelta" },
+        "target": { "type": "string" },
+        "onSuccess": {
+          "type": "object",
+          "properties": {
+            "notify": {
+              "type": "object",
+              "required": ["level", "key"],
+              "properties": {
+                "level": { "enum": ["info", "success", "warning", "error"] },
+                "key": { "type": "string" }
+              },
+              "additionalProperties": false
+            },
+            "target": { "type": "string" }
+          },
+          "additionalProperties": false
+        }
+      },
+      "additionalProperties": false
+    },
+    "RouteBinding": {
+      "type": "object",
+      "required": ["path", "state"],
+      "properties": {
+        "path": { "type": "string" },
+        "state": { "type": "string" },
+        "paramBindings": { "type": "object", "additionalProperties": { "type": "string" } },
+        "queryBindings": { "type": "object", "additionalProperties": { "type": "string" } }
+      },
+      "additionalProperties": false
+    },
+    "SurfaceTopology": {
+      "type": "object",
+      "required": ["root"],
+      "properties": {
+        "root": { "$ref": "#/$defs/SurfaceNode" },
+        "overlays": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/SurfaceNode" }
+        }
+      },
+      "additionalProperties": false
+    },
+    "SurfaceNode": {
+      "type": "object",
+      "required": ["archetype"],
+      "properties": {
+        "id": { "$ref": "#/$defs/Identifier" },
+        "archetype": {
+          "enum": [
+            "Workspace", "Dialog", "Sheet", "Section", "Steps", "Tabs",
+            "Split", "Collection", "ReadView", "Form", "ActionBar", "FeedbackRegion"
+          ]
+        },
+        "activeInStates": { "type": "array", "items": { "type": "string" } },
+        "visibleInStates": { "type": "array", "items": { "type": "string" } },
+        "model": { "$ref": "#/$defs/Identifier" },
+        "bindPort": { "$ref": "#/$defs/Identifier" },
+        "filterModel": { "type": "string" },
+        "rowIntent": { "$ref": "#/$defs/Identifier" },
+        "customComponent": { "$ref": "#/$defs/Identifier" },
+        "uiDelta": {
+          "type": "object",
+          "properties": {
+            "columns": { "type": "array", "items": { "type": "string" } },
+            "fields": { "type": "array", "items": { "type": "string" } },
+            "hidden": { "type": "array", "items": { "type": "string" } },
+            "groups": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "required": ["id", "fields"],
+                "properties": {
+                  "id": { "$ref": "#/$defs/Identifier" },
+                  "fields": { "type": "array", "items": { "type": "string" } }
+                },
+                "additionalProperties": false
+              }
+            },
+            "widgets": {
+              "type": "object",
+              "additionalProperties": { "$ref": "#/$defs/Identifier" }
+            }
+          },
+          "additionalProperties": false
+        },
+        "triggers": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["intent"],
+            "properties": {
+              "intent": { "$ref": "#/$defs/Identifier" },
+              "role": { "enum": ["primary", "destructive", "neutral"], "default": "neutral" }
+            },
+            "additionalProperties": false
+          }
+        },
+        "regions": {
+          "type": "object",
+          "additionalProperties": { "$ref": "#/$defs/SurfaceNode" }
+        },
+        "content": { "$ref": "#/$defs/SurfaceNode" },
+        "steps": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["state", "content"],
+            "properties": {
+              "state": { "type": "string" },
+              "content": { "$ref": "#/$defs/SurfaceNode" },
+              "triggers": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "required": ["intent"],
+                  "properties": {
+                    "intent": { "$ref": "#/$defs/Identifier" },
+                    "role": { "enum": ["primary", "destructive", "neutral"] }
+                  },
+                  "additionalProperties": false
+                }
+              }
+            },
+            "additionalProperties": false
+          }
+        }
+      },
+      "additionalProperties": false
+    },
+    "VerificationSuite": {
+      "description": "Deklarative, selektorfreie Black-Box-API- und MCP-UI-E2E-Verifikationssuite.",
+      "type": "object",
+      "required": ["usmVersion", "kind", "suite", "contracts", "actors", "scenarios"],
+      "properties": {
+        "$schema": { "type": "string" },
+        "usmVersion": { "const": "1.0" },
+        "kind": { "const": "VerificationSuite" },
+        "suite": { "$ref": "#/$defs/Identifier" },
+        "contracts": {
+          "type": "object",
+          "additionalProperties": { "$ref": "#/$defs/ContractImport" }
+        },
+        "actors": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "object",
+            "required": ["subject", "roles"],
+            "properties": {
+              "subject": { "type": "string" },
+              "roles": { "type": "array", "items": { "type": "string" } },
+              "tenantId": { "type": "string" }
+            },
+            "additionalProperties": false
+          }
+        },
+        "scenarios": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "object",
+            "required": ["name", "steps"],
+            "properties": {
+              "name": { "type": "string" },
+              "steps": {
+                "type": "array",
+                "minItems": 1,
+                "items": { "type": "object" }
+              }
+            },
+            "additionalProperties": false
+          }
+        }
+      },
+      "additionalProperties": false
+    }
+  }
+}

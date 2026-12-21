@@ -1,0 +1,478 @@
+import { DatabaseSync, type SQLInputValue } from "node:sqlite";
+import { setPathValue } from "../../kernel/delta-projector.js";
+import { getPathValue } from "../../kernel/json-logic.js";
+import {
+  OptimisticLockConflictError,
+  type AuditHistoryEntry,
+  type AuditWriteContext,
+  type EffectMetadata,
+  type EffectOutPort,
+  type SearchCriteria,
+  type SearchPage,
+  type StateStorePort,
+  type StoredRecord,
+  type UnitOfWorkPort
+} from "../../kernel/ports.js";
+import type {
+  ApplicationSkeleton,
+  CompiledModelPlan,
+  JsonObj,
+  StorageColumnPlan,
+  StorageTablePlan
+} from "../../kernel/skeleton-types.js";
+import { generateUuidV7 } from "./runtime-context.js";
+
+function quoteIdent(ident: string): string {
+  if (!/^[a-zA-Z_][a-zA-Z0-9_]*$/.test(ident)) {
+    throw new Error(`Unsafe SQL identifier '${ident}'`);
+  }
+  return `"${ident}"`;
+}
+
+export function generateSchemaDdl(skeleton: ApplicationSkeleton): string[] {
+  const statements: string[] = [];
+  const persistence = skeleton.adapterPlans.persistence ?? {};
+
+  for (const plan of Object.values(persistence)) {
+    const colDefs: string[] = [];
+    for (const col of plan.columns) {
+      const sqlType =
+        col.sqlKind === "INTEGER" ? "INTEGER" : col.sqlKind === "REAL" ? "REAL" : "TEXT";
+      const pk = col.columnName === plan.idColumn ? " PRIMARY KEY" : "";
+      colDefs.push(`${quoteIdent(col.columnName)} ${sqlType}${pk}`);
+    }
+    colDefs.push(`${quoteIdent(plan.optimisticLockColumn)} INTEGER NOT NULL DEFAULT 1`);
+    if (plan.auditColumns) {
+      colDefs.push(`"created_at" TEXT NOT NULL`);
+      colDefs.push(`"updated_at" TEXT NOT NULL`);
+    }
+    statements.push(`CREATE TABLE IF NOT EXISTS ${quoteIdent(plan.table)} (${colDefs.join(", ")})`);
+  }
+
+  statements.push(
+    `CREATE TABLE IF NOT EXISTS "usm_outbox" (
+      "id" TEXT PRIMARY KEY,
+      "event_name" TEXT NOT NULL,
+      "module_id" TEXT NOT NULL,
+      "aggregate_model" TEXT NOT NULL,
+      "aggregate_id" TEXT NOT NULL,
+      "aggregate_version" INTEGER NOT NULL,
+      "principal_subject" TEXT NOT NULL,
+      "payload_json" TEXT NOT NULL,
+      "created_at" TEXT NOT NULL,
+      "published_at" TEXT
+    )`,
+    `CREATE TABLE IF NOT EXISTS "usm_audit_log" (
+      "id" TEXT PRIMARY KEY,
+      "model_id" TEXT NOT NULL,
+      "aggregate_id" TEXT NOT NULL,
+      "version" INTEGER NOT NULL,
+      "intent" TEXT NOT NULL,
+      "state" TEXT NOT NULL,
+      "principal_subject" TEXT NOT NULL,
+      "timestamp" TEXT NOT NULL,
+      "diff_json" TEXT NOT NULL
+    )`,
+    `CREATE TABLE IF NOT EXISTS "usm_timers" (
+      "id" TEXT PRIMARY KEY,
+      "module_id" TEXT NOT NULL,
+      "model_id" TEXT NOT NULL,
+      "aggregate_id" TEXT NOT NULL,
+      "state" TEXT NOT NULL,
+      "timer_id" TEXT NOT NULL,
+      "binding_id" TEXT NOT NULL,
+      "due_at" TEXT NOT NULL,
+      "created_at" TEXT NOT NULL,
+      "cancelled_at" TEXT,
+      "fired_at" TEXT
+    )`,
+    `CREATE TABLE IF NOT EXISTS "usm_processed_events" (
+      "dedup_key" TEXT PRIMARY KEY,
+      "outbox_id" TEXT NOT NULL,
+      "target_module" TEXT NOT NULL,
+      "binding_id" TEXT NOT NULL,
+      "processed_at" TEXT NOT NULL
+    )`
+  );
+
+  return statements;
+}
+
+export class SqliteUnitOfWorkAdapter implements UnitOfWorkPort {
+  private txDepth = 0;
+
+  constructor(private readonly db: DatabaseSync) {}
+
+  async executeAtomically<T>(work: () => Promise<T>): Promise<T> {
+    if (this.txDepth > 0) {
+      return work();
+    }
+    this.db.exec("BEGIN IMMEDIATE");
+    this.txDepth += 1;
+    try {
+      const result = await work();
+      this.db.exec("COMMIT");
+      return result;
+    } catch (err) {
+      try {
+        this.db.exec("ROLLBACK");
+      } catch {
+        // ignore rollback error if already rolled back
+      }
+      throw err;
+    } finally {
+      this.txDepth -= 1;
+    }
+  }
+}
+
+export class GenericSqliteJsonStoreAdapter implements StateStorePort {
+  public readonly executedSqlLog: string[] = [];
+  private readonly plans: Readonly<Record<string, StorageTablePlan>>;
+  private readonly models: Readonly<Record<string, CompiledModelPlan>>;
+
+  constructor(
+    private readonly db: DatabaseSync,
+    skeleton: ApplicationSkeleton
+  ) {
+    this.plans = skeleton.adapterPlans.persistence ?? {};
+    this.models = skeleton.models;
+    this.verifyDatabaseSchema();
+  }
+
+  private verifyDatabaseSchema(): void {
+    for (const plan of Object.values(this.plans)) {
+      const infoRows = this.db
+        .prepare(`PRAGMA table_info(${quoteIdent(plan.table)})`)
+        .all() as { name: string }[];
+      if (infoRows.length === 0) {
+        throw new Error(`Boot DB check failed: table '${plan.table}' does not exist`);
+      }
+      const existingCols = new Set(infoRows.map((r) => r.name));
+      for (const col of plan.columns) {
+        if (!existingCols.has(col.columnName)) {
+          throw new Error(
+            `Boot DB check failed: missing column '${plan.table}.${col.columnName}' for domain field '${plan.modelId}.${col.domainField}'`
+          );
+        }
+      }
+      if (!existingCols.has(plan.optimisticLockColumn)) {
+        throw new Error(
+          `Boot DB check failed: missing optimistic lock column '${plan.table}.${plan.optimisticLockColumn}'`
+        );
+      }
+    }
+  }
+
+  async load(model: string, id: string): Promise<StoredRecord | null> {
+    const plan = this.requirePlan(model);
+    const sql = `SELECT * FROM ${quoteIdent(plan.table)} WHERE ${quoteIdent(plan.idColumn)} = ?`;
+    this.executedSqlLog.push(sql);
+    const row = this.db.prepare(sql).get(id) as Record<string, unknown> | undefined;
+    if (!row) return null;
+    return this.hydrateRow(plan, row);
+  }
+
+  async search(model: string, criteria: SearchCriteria): Promise<SearchPage<StoredRecord>> {
+    const plan = this.requirePlan(model);
+    const whereClauses: string[] = [];
+    const params: SQLInputValue[] = [];
+
+    for (const filter of criteria.filters ?? []) {
+      const colPlan = plan.columnByDomainField[filter.field];
+      if (!colPlan) continue;
+      const colSql = quoteIdent(colPlan.columnName);
+
+      switch (filter.op) {
+        case "eq":
+          whereClauses.push(`${colSql} = ?`);
+          params.push(this.serializeSqlValue(colPlan, filter.value, model));
+          break;
+        case "neq":
+          whereClauses.push(`${colSql} != ?`);
+          params.push(this.serializeSqlValue(colPlan, filter.value, model));
+          break;
+        case "like":
+          whereClauses.push(`LOWER(${colSql}) LIKE ?`);
+          params.push(`%${String(filter.value ?? "").toLowerCase()}%`);
+          break;
+        case "gt":
+          whereClauses.push(`${colSql} > ?`);
+          params.push(Number(filter.value));
+          break;
+        case "gte":
+          whereClauses.push(`${colSql} >= ?`);
+          params.push(Number(filter.value));
+          break;
+        case "lt":
+          whereClauses.push(`${colSql} < ?`);
+          params.push(Number(filter.value));
+          break;
+        case "lte":
+          whereClauses.push(`${colSql} <= ?`);
+          params.push(Number(filter.value));
+          break;
+        case "in":
+          if (Array.isArray(filter.value) && filter.value.length > 0) {
+            const placeholders = filter.value.map(() => "?").join(", ");
+            whereClauses.push(`${colSql} IN (${placeholders})`);
+            for (const item of filter.value) {
+              params.push(this.serializeSqlValue(colPlan, item, model));
+            }
+          }
+          break;
+      }
+    }
+
+    const whereSql = whereClauses.length > 0 ? ` WHERE ${whereClauses.join(" AND ")}` : "";
+    const countSql = `SELECT COUNT(*) AS cnt FROM ${quoteIdent(plan.table)}${whereSql}`;
+    this.executedSqlLog.push(countSql);
+    const countRow = this.db.prepare(countSql).get(...params) as { cnt: number };
+    const totalCount = Number(countRow.cnt ?? 0);
+
+    const sortCol =
+      (criteria.sortBy ? plan.columnByDomainField[criteria.sortBy]?.columnName : undefined) ??
+      (plan.auditColumns ? "created_at" : plan.idColumn);
+    const sortDir = criteria.sortDirection === "DESC" ? "DESC" : "ASC";
+    const pageNumber = criteria.pageNumber ?? 0;
+    const pageSize = criteria.pageSize ?? 20;
+    const offset = pageNumber * pageSize;
+
+    const dataSql = `SELECT * FROM ${quoteIdent(plan.table)}${whereSql} ORDER BY ${quoteIdent(sortCol)} ${sortDir} LIMIT ? OFFSET ?`;
+    this.executedSqlLog.push(dataSql);
+    const rawRows = this.db.prepare(dataSql).all(...params, pageSize, offset) as Record<
+      string,
+      unknown
+    >[];
+
+    return {
+      pageNumber,
+      pageSize,
+      totalCount,
+      data: rawRows.map((r) => this.hydrateRow(plan, r))
+    };
+  }
+
+  async save(
+    model: string,
+    id: string,
+    expectedVersion: number | null,
+    nextData: JsonObj,
+    diff: JsonObj,
+    audit?: AuditWriteContext
+  ): Promise<number> {
+    const plan = this.requirePlan(model);
+    const nowIso = audit?.timestamp ?? new Date().toISOString();
+
+    if (expectedVersion === null) {
+      const colNames: string[] = [];
+      const placeholders: string[] = [];
+      const values: SQLInputValue[] = [];
+
+      for (const col of plan.columns) {
+        colNames.push(quoteIdent(col.columnName));
+        placeholders.push("?");
+        const rawVal = col.domainField === "id" ? id : getPathValue(nextData, col.sourcePath);
+        values.push(this.serializeSqlValue(col, rawVal, model));
+      }
+      colNames.push(quoteIdent(plan.optimisticLockColumn));
+      placeholders.push("?");
+      values.push(1);
+
+      if (plan.auditColumns) {
+        colNames.push(`"created_at"`, `"updated_at"`);
+        placeholders.push("?", "?");
+        values.push(nowIso, nowIso);
+      }
+
+      const insertSql = `INSERT INTO ${quoteIdent(plan.table)} (${colNames.join(", ")}) VALUES (${placeholders.join(", ")})`;
+      this.executedSqlLog.push(insertSql);
+      this.db.prepare(insertSql).run(...values);
+      if (plan.auditTrail && audit) {
+        this.appendAuditEntry(model, id, 1, diff, audit);
+      }
+      return 1;
+    }
+
+    // Diff-based partial SQL UPDATE + optimistic lock check!
+    const changedKeys = new Set(Object.keys(diff));
+    const assignments: string[] = [];
+    const values: SQLInputValue[] = [];
+
+    for (const col of plan.columns) {
+      if (col.columnName === plan.idColumn) continue;
+      const rootField = col.sourcePath.split(".")[0]!;
+      if (!changedKeys.has(col.domainField) && !changedKeys.has(rootField)) continue;
+      assignments.push(`${quoteIdent(col.columnName)} = ?`);
+      values.push(this.serializeSqlValue(col, getPathValue(nextData, col.sourcePath), model));
+    }
+
+    if (plan.auditColumns) {
+      assignments.push(`"updated_at" = ?`);
+      values.push(nowIso);
+    }
+    const nextVersion = expectedVersion + 1;
+    assignments.push(`${quoteIdent(plan.optimisticLockColumn)} = ?`);
+    values.push(nextVersion);
+
+    values.push(id, expectedVersion);
+
+    const updateSql = `UPDATE ${quoteIdent(plan.table)} SET ${assignments.join(", ")} WHERE ${quoteIdent(plan.idColumn)} = ? AND ${quoteIdent(plan.optimisticLockColumn)} = ?`;
+    this.executedSqlLog.push(updateSql);
+    const res = this.db.prepare(updateSql).run(...values);
+    if (Number(res.changes) === 0) {
+      throw new OptimisticLockConflictError(model, id, expectedVersion);
+    }
+    if (plan.auditTrail && audit) {
+      this.appendAuditEntry(model, id, nextVersion, diff, audit);
+    }
+    return nextVersion;
+  }
+
+  async loadHistory(model: string, id: string): Promise<readonly AuditHistoryEntry[]> {
+    const rows = this.db
+      .prepare(
+        `SELECT * FROM "usm_audit_log" WHERE "model_id" = ? AND "aggregate_id" = ? ORDER BY "version" ASC`
+      )
+      .all(model, id) as Record<string, unknown>[];
+    return rows.map((r) => ({
+      version: Number(r["version"]),
+      intent: String(r["intent"]),
+      state: String(r["state"]),
+      principalSubject: String(r["principal_subject"]),
+      timestamp: String(r["timestamp"]),
+      diff: JSON.parse(String(r["diff_json"])) as JsonObj
+    }));
+  }
+
+  private appendAuditEntry(
+    model: string,
+    id: string,
+    version: number,
+    diff: JsonObj,
+    audit: AuditWriteContext
+  ): void {
+    this.db
+      .prepare(
+        `INSERT INTO "usm_audit_log" (
+          "id", "model_id", "aggregate_id", "version", "intent",
+          "state", "principal_subject", "timestamp", "diff_json"
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
+      )
+      .run(
+        generateUuidV7(),
+        model,
+        id,
+        version,
+        audit.intent,
+        audit.state,
+        audit.principalSubject,
+        audit.timestamp,
+        JSON.stringify(diff)
+      );
+  }
+
+  private requirePlan(model: string): StorageTablePlan {
+    const plan = this.plans[model];
+    if (!plan) {
+      throw new Error(`No persistence StorageTablePlan configured for model '${model}'`);
+    }
+    return plan;
+  }
+
+  private serializeSqlValue(
+    col: StorageColumnPlan,
+    val: unknown,
+    modelId: string
+  ): SQLInputValue {
+    if (val === undefined || val === null) return null;
+    if (col.sqlKind === "JSON") return JSON.stringify(val);
+    const fieldDesc = this.models[modelId]?.fields[col.domainField];
+    if (fieldDesc?.type === "boolean" || typeof val === "boolean") {
+      return val ? 1 : 0;
+    }
+    if (typeof val === "number" || typeof val === "string") return val;
+    return JSON.stringify(val);
+  }
+
+  private hydrateRow(plan: StorageTablePlan, row: Record<string, unknown>): StoredRecord {
+    const data: JsonObj = {};
+    const modelFields = this.models[plan.modelId]?.fields ?? {};
+
+    for (const col of plan.columns) {
+      const raw = row[col.columnName];
+      if (raw === null || raw === undefined) continue;
+      let parsed: unknown = raw;
+      if (col.sqlKind === "JSON" && typeof raw === "string") {
+        parsed = JSON.parse(raw);
+      } else if (modelFields[col.domainField]?.type === "boolean") {
+        parsed = Number(raw) !== 0;
+      }
+      setPathValue(data, col.sourcePath, parsed);
+    }
+
+    const id = String(row[plan.idColumn]);
+    const version = Number(row[plan.optimisticLockColumn] ?? 1);
+    return { id, data, version };
+  }
+}
+
+export interface OutboxEntry {
+  readonly id: string;
+  readonly eventName: string;
+  readonly moduleId: string;
+  readonly aggregateModel: string;
+  readonly aggregateId: string;
+  readonly aggregateVersion: number;
+  readonly principalSubject: string;
+  readonly payload: JsonObj;
+  readonly createdAt: string;
+}
+
+export class TransactionalOutboxEffectAdapter implements EffectOutPort {
+  constructor(private readonly db: DatabaseSync) {}
+
+  async emit(portId: string, payload: JsonObj, metadata: EffectMetadata): Promise<unknown> {
+    if (!portId.startsWith("outbox.")) {
+      throw new Error(`TransactionalOutboxEffectAdapter only handles 'outbox.*' ports, got '${portId}'`);
+    }
+    const eventName = portId.slice("outbox.".length);
+    const id = generateUuidV7();
+    this.db
+      .prepare(
+        `INSERT INTO "usm_outbox" (
+          "id", "event_name", "module_id", "aggregate_model", "aggregate_id",
+          "aggregate_version", "principal_subject", "payload_json", "created_at"
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
+      )
+      .run(
+        id,
+        eventName,
+        metadata.moduleId,
+        metadata.modelId,
+        metadata.aggregateId,
+        metadata.version,
+        metadata.principalSubject,
+        JSON.stringify(payload),
+        metadata.timestamp
+      );
+    return { outboxId: id };
+  }
+
+  readPendingOutbox(): OutboxEntry[] {
+    const rows = this.db
+      .prepare(`SELECT * FROM "usm_outbox" WHERE "published_at" IS NULL ORDER BY "created_at" ASC`)
+      .all() as Record<string, unknown>[];
+    return rows.map((r) => ({
+      id: String(r["id"]),
+      eventName: String(r["event_name"]),
+      moduleId: String(r["module_id"]),
+      aggregateModel: String(r["aggregate_model"]),
+      aggregateId: String(r["aggregate_id"]),
+      aggregateVersion: Number(r["aggregate_version"]),
+      principalSubject: String(r["principal_subject"]),
+      payload: JSON.parse(String(r["payload_json"])) as JsonObj,
+      createdAt: String(r["created_at"])
+    }));
+  }
+}

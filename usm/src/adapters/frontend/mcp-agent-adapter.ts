@@ -1,0 +1,517 @@
+import type { Interface as ReadlineInterface } from "node:readline";
+import type { DispatchPort, EffectOutPort } from "../../kernel/ports.js";
+import type { ApplicationSkeleton, CompiledFieldSemantics, JsonObj } from "../../kernel/skeleton-types.js";
+import type { ReactiveSnapshotStore } from "./reactive-snapshot-store.js";
+import type {
+  ProjectedFieldNode,
+  ProjectedSurfaceNode,
+  ProjectedViewTree,
+  SurfaceProjector
+} from "./surface-projector.js";
+import type { UrlRouterSyncAdapter } from "./url-router-adapter.js";
+
+export interface JsonRpcRequest {
+  readonly jsonrpc: "2.0";
+  readonly id?: string | number | null;
+  readonly method: string;
+  readonly params?: JsonObj;
+}
+
+export interface JsonRpcResponse {
+  readonly jsonrpc: "2.0";
+  readonly id: string | number | null;
+  readonly result?: unknown;
+  readonly error?: {
+    readonly code: number;
+    readonly message: string;
+    readonly data?: unknown;
+  };
+}
+
+export interface McpToolDefinition {
+  readonly name: string;
+  readonly description: string;
+  readonly inputSchema: JsonObj;
+}
+
+export interface McpAgentSnapshot {
+  readonly module: string;
+  readonly url: string;
+  readonly state: string;
+  readonly activeDialogs: readonly string[];
+  readonly enabledIntents: readonly { readonly intent: string; readonly role: string }[];
+  readonly disabledIntents: readonly string[];
+  readonly forms: readonly {
+    readonly model: string;
+    readonly fields: readonly {
+      readonly name: string;
+      readonly kind: string;
+      readonly value: unknown;
+      readonly editable: boolean;
+      readonly required: boolean;
+      readonly valid: boolean;
+      readonly errors: readonly string[];
+      readonly enumValues?: readonly (string | number)[];
+      readonly lookupPort?: string;
+    }[];
+  }[];
+  readonly collections: readonly {
+    readonly rowIntent?: string;
+    readonly columns: readonly string[];
+    readonly totalCount: number;
+    readonly rows: readonly JsonObj[];
+  }[];
+  readonly readViews: readonly {
+    readonly model: string;
+    readonly values: Readonly<Record<string, unknown>>;
+  }[];
+  readonly notifications: readonly { readonly level: string; readonly key: string }[];
+  readonly lastProblemCode?: string;
+}
+
+export class UsmMcpAgentAdapter {
+  constructor(
+    private readonly opts: {
+      readonly skeleton: ApplicationSkeleton;
+      readonly machine: DispatchPort;
+      readonly store: ReactiveSnapshotStore;
+      readonly router: UrlRouterSyncAdapter;
+      readonly projector: SurfaceProjector;
+      readonly effects: EffectOutPort;
+    }
+  ) {}
+
+  getTools(): readonly McpToolDefinition[] {
+    const routes = (this.opts.skeleton.adapterPlans.urlRoutes ?? []).map((r) => r.pathTemplate);
+    return [
+      {
+        name: "usm_inspect_surface",
+        description:
+          "Returns the current semantic UI state, URL, visible forms & field validation errors, collections, read views, and HATEOAS/guard-enabled intents.",
+        inputSchema: {
+          type: "object",
+          properties: {},
+          additionalProperties: false
+        }
+      },
+      {
+        name: "usm_navigate",
+        description: `Navigates to a declared frontend route (${routes.join(", ")}) and returns the updated semantic surface.`,
+        inputSchema: {
+          type: "object",
+          required: ["url"],
+          properties: {
+            url: { type: "string", description: "Target route path (e.g. '/orders' or '/orders/new')" }
+          },
+          additionalProperties: false
+        }
+      },
+      {
+        name: "usm_patch_fields",
+        description:
+          "Updates one or more editable fields on a currently visible Form model and immediately re-evaluates all JSONLogic fieldPolicies and transition guards.",
+        inputSchema: {
+          type: "object",
+          required: ["model", "fields"],
+          properties: {
+            model: { type: "string", description: "Target UIModel name of an active Form" },
+            fields: { type: "object", description: "Key-value pairs of field values to update" }
+          },
+          additionalProperties: false
+        }
+      },
+      {
+        name: "usm_trigger_intent",
+        description:
+          "Triggers an enabled UI intent (button action, wizard step transition, filter change, or collection row selection) on the Frontend SkeletonMachine.",
+        inputSchema: {
+          type: "object",
+          required: ["intent"],
+          properties: {
+            intent: { type: "string", description: "Intent identifier (e.g. 'START_CREATE', 'NEXT', 'SUBMIT_ORDER')" },
+            payload: { type: "object", description: "Optional intent payload (e.g. { value: '<rowId>' } for row selection)" }
+          },
+          additionalProperties: false
+        }
+      },
+      {
+        name: "usm_list_lookup_options",
+        description:
+          "Loads available reference options (value + display label) for a lookup field via its declared OpenAPI searchPort.",
+        inputSchema: {
+          type: "object",
+          required: ["model", "field"],
+          properties: {
+            model: { type: "string" },
+            field: { type: "string" },
+            query: { type: "string" }
+          },
+          additionalProperties: false
+        }
+      }
+    ];
+  }
+
+  inspectAgentSnapshot(): McpAgentSnapshot {
+    const view: ProjectedViewTree = this.opts.projector.project();
+    const snap = this.opts.store.getSnapshot();
+
+    const enabledIntents: { intent: string; role: string }[] = [];
+    const disabledIntents: string[] = [];
+    const seenIntents = new Set<string>();
+    const forms: McpAgentSnapshot["forms"][number][] = [];
+    const collections: McpAgentSnapshot["collections"][number][] = [];
+    const readViews: McpAgentSnapshot["readViews"][number][] = [];
+
+    const collectFromNode = (node: ProjectedSurfaceNode): void => {
+      for (const tr of node.triggers) {
+        if (!seenIntents.has(tr.intent)) {
+          seenIntents.add(tr.intent);
+          if (tr.enabled) enabledIntents.push({ intent: tr.intent, role: tr.role });
+          else disabledIntents.push(tr.intent);
+        }
+      }
+
+      if (node.archetype === "Form" && node.model) {
+        forms.push({
+          model: node.model,
+          fields: (node.fields ?? [])
+            .filter((f) => f.visible)
+            .map((f: ProjectedFieldNode) => ({
+              name: f.name,
+              kind: f.kind,
+              value: f.value,
+              editable: f.editable,
+              required: f.required,
+              valid: f.valid,
+              errors: f.errors,
+              enumValues: f.enumValues,
+              lookupPort: f.semantics?.searchPort
+            }))
+        });
+      } else if (node.archetype === "Collection") {
+        if (node.rowIntent && !seenIntents.has(node.rowIntent)) {
+          seenIntents.add(node.rowIntent);
+          enabledIntents.push({ intent: node.rowIntent, role: "neutral" });
+        }
+        collections.push({
+          rowIntent: node.rowIntent,
+          columns: node.columns ?? [],
+          totalCount: node.totalCount ?? 0,
+          rows: node.rows ?? []
+        });
+      } else if (node.archetype === "ReadView" && node.model) {
+        const values: Record<string, unknown> = {};
+        const fieldsList =
+          node.groups && node.groups.length > 0
+            ? node.groups.flatMap((g) => g.fields)
+            : (node.fields ?? []).filter((f) => f.visible);
+        for (const f of fieldsList) {
+          values[f.name] = f.value;
+        }
+        readViews.push({ model: node.model, values });
+      }
+
+      for (const child of Object.values(node.regions ?? {})) {
+        collectFromNode(child);
+      }
+      if (node.content) collectFromNode(node.content);
+    };
+
+    // If modal dialogs are active, focus agent intents/forms on active overlays,
+    // while still collecting read-only background readViews/collections for context
+    if (view.activeOverlays.length > 0) {
+      for (const ov of view.activeOverlays) collectFromNode(ov);
+      const collectReadOnlyContext = (node: ProjectedSurfaceNode): void => {
+        if (node.archetype === "ReadView" && node.model) {
+          const values: Record<string, unknown> = {};
+          const fieldsList =
+            node.groups && node.groups.length > 0
+              ? node.groups.flatMap((g) => g.fields)
+              : (node.fields ?? []).filter((f) => f.visible);
+          for (const f of fieldsList) values[f.name] = f.value;
+          readViews.push({ model: node.model, values });
+        } else if (node.archetype === "Collection") {
+          collections.push({
+            rowIntent: node.rowIntent,
+            columns: node.columns ?? [],
+            totalCount: node.totalCount ?? 0,
+            rows: node.rows ?? []
+          });
+        }
+        for (const child of Object.values(node.regions ?? {})) collectReadOnlyContext(child);
+        if (node.content) collectReadOnlyContext(node.content);
+      };
+      collectReadOnlyContext(view.root);
+    } else {
+      collectFromNode(view.root);
+    }
+
+    return {
+      module: this.opts.skeleton.moduleId,
+      url: this.opts.router.getUrl(),
+      state: view.state,
+      activeDialogs: view.activeOverlays.map((o) => o.id ?? o.archetype),
+      enabledIntents,
+      disabledIntents,
+      forms,
+      collections,
+      readViews,
+      notifications: snap.notifications,
+      lastProblemCode: snap.lastProblemCode
+    };
+  }
+
+  async handleJsonRpc(request: JsonRpcRequest): Promise<JsonRpcResponse | null> {
+    const id = request.id ?? null;
+
+    // JSON-RPC notifications without id produce no response frame
+    if (request.id === undefined && request.method.startsWith("notifications/")) {
+      return null;
+    }
+
+    try {
+      switch (request.method) {
+        case "initialize":
+          return {
+            jsonrpc: "2.0",
+            id,
+            result: {
+              protocolVersion: "2024-11-05",
+              serverInfo: {
+                name: `portloom-usm-${this.opts.skeleton.moduleId}`,
+                version: "1.0.0"
+              },
+              capabilities: {
+                tools: {},
+                resources: {}
+              }
+            }
+          };
+
+        case "ping":
+          return { jsonrpc: "2.0", id, result: {} };
+
+        case "tools/list":
+          return {
+            jsonrpc: "2.0",
+            id,
+            result: { tools: this.getTools() }
+          };
+
+        case "resources/list":
+          return {
+            jsonrpc: "2.0",
+            id,
+            result: {
+              resources: [
+                {
+                  uri: `usm://${this.opts.skeleton.moduleId}/surface`,
+                  name: "Current Semantic UI Surface",
+                  mimeType: "application/json"
+                }
+              ]
+            }
+          };
+
+        case "resources/read":
+          return {
+            jsonrpc: "2.0",
+            id,
+            result: {
+              contents: [
+                {
+                  uri: `usm://${this.opts.skeleton.moduleId}/surface`,
+                  mimeType: "application/json",
+                  text: JSON.stringify(this.inspectAgentSnapshot(), null, 2)
+                }
+              ]
+            }
+          };
+
+        case "tools/call": {
+          const toolName = String(request.params?.["name"] ?? "");
+          const toolArgs = (request.params?.["arguments"] as JsonObj | undefined) ?? {};
+          const outcome = await this.invokeTool(toolName, toolArgs);
+          return {
+            jsonrpc: "2.0",
+            id,
+            result: {
+              isError: !outcome.ok,
+              content: [
+                {
+                  type: "text",
+                  text: JSON.stringify(outcome.body)
+                }
+              ],
+              structuredContent: outcome.body
+            }
+          };
+        }
+
+        default:
+          return {
+            jsonrpc: "2.0",
+            id,
+            error: { code: -32601, message: `Method not found: ${request.method}` }
+          };
+      }
+    } catch (err) {
+      return {
+        jsonrpc: "2.0",
+        id,
+        error: {
+          code: -32603,
+          message: err instanceof Error ? err.message : "Internal MCP adapter error"
+        }
+      };
+    }
+  }
+
+  attachStdio(rl: ReadlineInterface, writeLine: (line: string) => void): void {
+    rl.on("line", (rawLine) => {
+      const trimmed = rawLine.trim();
+      if (!trimmed) return;
+      void (async () => {
+        const req = JSON.parse(trimmed) as JsonRpcRequest;
+        const resp = await this.handleJsonRpc(req);
+        if (resp !== null) {
+          writeLine(JSON.stringify(resp));
+        }
+      })();
+    });
+  }
+
+  private async invokeTool(
+    name: string,
+    args: JsonObj
+  ): Promise<{ readonly ok: boolean; readonly body: JsonObj }> {
+    switch (name) {
+      case "usm_inspect_surface":
+        return { ok: true, body: this.inspectAgentSnapshot() as unknown as JsonObj };
+
+      case "usm_navigate": {
+        const url = String(args["url"] ?? "/");
+        const navRes = await this.opts.router.navigate(url);
+        return {
+          ok: navRes.ok,
+          body: {
+            navigationOk: navRes.ok,
+            ...(navRes.ok ? {} : { errorCode: navRes.code, message: navRes.message }),
+            surface: this.inspectAgentSnapshot()
+          }
+        };
+      }
+
+      case "usm_patch_fields": {
+        const model = String(args["model"] ?? "");
+        const fields = (args["fields"] as JsonObj | undefined) ?? {};
+        const beforeSurface = this.inspectAgentSnapshot();
+        const activeForm = beforeSurface.forms.find((f) => f.model === model);
+        if (!activeForm) {
+          return {
+            ok: false,
+            body: {
+              errorCode: "FORM_NOT_ACTIVE",
+              message: `Form model '${model}' is not editable in current state '${beforeSurface.state}'`,
+              surface: beforeSurface
+            }
+          };
+        }
+        const patchRes = await this.opts.machine.dispatch({
+          bindingId: "__PATCH_MODEL__",
+          payload: { model, patch: fields }
+        });
+        return {
+          ok: patchRes.ok,
+          body: {
+            patchedOk: patchRes.ok,
+            surface: this.inspectAgentSnapshot()
+          }
+        };
+      }
+
+      case "usm_trigger_intent": {
+        const intent = String(args["intent"] ?? "");
+        const payload = args["payload"] as JsonObj | undefined;
+        try {
+          const res = await this.opts.machine.dispatch({
+            bindingId: intent,
+            payload
+          });
+          return {
+            ok: res.ok,
+            body: {
+              intentOk: res.ok,
+              ...(res.ok
+                ? {}
+                : {
+                    errorCode: res.code,
+                    message: res.message,
+                    violations: res.violations
+                  }),
+              surface: this.inspectAgentSnapshot()
+            }
+          };
+        } catch (err) {
+          return {
+            ok: false,
+            body: {
+              intentOk: false,
+              errorCode: "UPSTREAM_PROBLEM",
+              message: err instanceof Error ? err.message : "Upstream error",
+              surface: this.inspectAgentSnapshot()
+            }
+          };
+        }
+      }
+
+      case "usm_list_lookup_options": {
+        const modelId = String(args["model"] ?? "");
+        const fieldName = String(args["field"] ?? "");
+        const query = typeof args["query"] === "string" ? args["query"] : undefined;
+        const sem: CompiledFieldSemantics | undefined =
+          this.opts.skeleton.models[modelId]?.fields[fieldName]?.semantics;
+        if (!sem || sem.kind !== "lookup" || !sem.searchPort) {
+          return {
+            ok: false,
+            body: {
+              errorCode: "NOT_A_LOOKUP_FIELD",
+              message: `Field '${modelId}.${fieldName}' has no lookup searchPort`
+            }
+          };
+        }
+        const rawResp = (await this.opts.effects.emit(
+          sem.searchPort,
+          query ? { q: query } : {},
+          {
+            moduleId: this.opts.skeleton.moduleId,
+            modelId,
+            aggregateId: "lookup",
+            version: 0,
+            principalSubject: "mcp-agent",
+            timestamp: new Date().toISOString()
+          }
+        )) as JsonObj | undefined;
+        const rows = Array.isArray(rawResp?.["data"]) ? (rawResp["data"] as readonly JsonObj[]) : [];
+        const valKey = sem.valueField ?? "id";
+        const dispKey = sem.displayField ?? "name";
+        return {
+          ok: true,
+          body: {
+            options: rows.map((r) => ({
+              value: String(r[valKey] ?? ""),
+              label: String(r[dispKey] ?? r[valKey] ?? "")
+            }))
+          }
+        };
+      }
+
+      default:
+        return {
+          ok: false,
+          body: { errorCode: "UNKNOWN_TOOL", message: `Unknown MCP tool '${name}'` }
+        };
+    }
+  }
+}

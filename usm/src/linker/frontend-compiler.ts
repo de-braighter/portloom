@@ -1,0 +1,956 @@
+import type {
+  ApplicationSkeleton,
+  CompiledBindingPlan,
+  CompiledEffectPlan,
+  CompiledFieldDescriptor,
+  CompiledFieldPolicyPlan,
+  CompiledMachinePlan,
+  CompiledModelPlan,
+  CompiledStateNodePlan,
+  CompiledSurfaceNode,
+  CompiledSurfaceTree,
+  CompiledTransitionPlan,
+  CompiledUrlRoutePlan,
+  HttpCallPlan,
+  JsonLogicAst,
+  JsonObj
+} from "../kernel/skeleton-types.js";
+import { SkeletonCompileError } from "./errors.js";
+import {
+  inlineAndTypecheckRule,
+  sortDerivationsTopologically,
+  type ScopeModelsMap
+} from "./rule-inliner.js";
+import type { ValidatedRuleLibrary } from "./rule-library.js";
+import {
+  buildFieldFromSchemaNode,
+  compilePortDeltaPlan,
+  foldModelFields,
+  resolveContractOperation,
+  resolveSchemaRefFields,
+  toHttpCallPlan,
+  type ParsedOpenApiContract
+} from "./schema-folder.js";
+
+const UI_MACHINE_ID = "__ui__";
+const UI_SINGLETON_ID = "__singleton__";
+
+export function compileFrontendModule(
+  raw: JsonObj,
+  contracts: Readonly<Record<string, ParsedOpenApiContract>>,
+  libraries: Readonly<Record<string, ValidatedRuleLibrary>>,
+  sourceHash: string
+): ApplicationSkeleton {
+  const moduleId = String(raw["module"] ?? "");
+  if (raw["usmVersion"] !== "1.0" || raw["kind"] !== "FrontendModule" || !moduleId) {
+    throw new SkeletonCompileError("INVALID_MODULE_HEADER", "Invalid FrontendModule header");
+  }
+
+  const requiredExtensions = new Set<string>();
+  const requiredEffectPorts = new Set<string>();
+  const openapiCalls: Record<string, HttpCallPlan> = {};
+
+  // Pass 2: Fold all Frontend UIModels
+  const rawModels = (raw["models"] as JsonObj | undefined) ?? {};
+  const modelFieldsMap: Record<string, Record<string, CompiledFieldDescriptor>> = {};
+  const ephemeralFlags: Record<string, boolean> = {};
+
+  for (const [modelName, modelRawVal] of Object.entries(rawModels)) {
+    const mRaw = modelRawVal as JsonObj;
+    ephemeralFlags[modelName] = Boolean(mRaw["ephemeral"]);
+    let baseFields: Readonly<Record<string, CompiledFieldDescriptor>> = {};
+
+    if (typeof mRaw["$fromSchema"] === "string") {
+      baseFields = resolveSchemaRefFields(mRaw["$fromSchema"], contracts, `models.${modelName}`);
+    } else if (typeof mRaw["$fromOperation"] === "string") {
+      const { operation } = resolveContractOperation(
+        contracts,
+        mRaw["$fromOperation"],
+        `models.${modelName}`
+      );
+      baseFields = operation.requestSchema ?? {};
+    } else if (mRaw["properties"] && typeof mRaw["properties"] === "object") {
+      const props: Record<string, CompiledFieldDescriptor> = {};
+      for (const [pName, pSpecRaw] of Object.entries(mRaw["properties"] as JsonObj)) {
+        const pSpec = pSpecRaw as JsonObj;
+        if (typeof pSpec["$fromOperationParams"] === "string") {
+          const { operation } = resolveContractOperation(
+            contracts,
+            pSpec["$fromOperationParams"],
+            `models.${modelName}.properties.${pName}`
+          );
+          props[pName] = {
+            name: pName,
+            type: "object",
+            required: false,
+            readOnly: false,
+            writeOnly: false,
+            properties: { ...operation.queryParams, ...operation.pathParams }
+          };
+        } else {
+          props[pName] = buildFieldFromSchemaNode({}, pName, pSpec, false);
+        }
+      }
+      baseFields = props;
+    }
+
+    modelFieldsMap[modelName] = foldModelFields(
+      `models.${modelName}`,
+      baseFields,
+      mRaw["delta"] as JsonObj | undefined,
+      contracts
+    );
+  }
+
+  const scopeModels: ScopeModelsMap = modelFieldsMap;
+
+  // Pass 3: Inline & Typecheck Rules (guards, fieldPolicies, derivations)
+  const rawRules = (raw["rules"] as JsonObj | undefined) ?? {};
+  const rawGuards = (rawRules["guards"] as JsonObj | undefined) ?? {};
+  const rawPolicies = (rawRules["fieldPolicies"] as JsonObj | undefined) ?? {};
+  const rawDerivations = (rawRules["derivations"] as JsonObj | undefined) ?? {};
+
+  const compiledGuards: Record<string, JsonLogicAst> = {};
+  for (const [gName, gExpr] of Object.entries(rawGuards)) {
+    compiledGuards[gName] = inlineAndTypecheckRule(
+      gExpr,
+      libraries,
+      scopeModels,
+      requiredExtensions,
+      `rules.guards.${gName}`
+    ).ast;
+  }
+
+  const fieldPolicies: Record<string, CompiledFieldPolicyPlan> = {};
+  for (const [policyTarget, pRawVal] of Object.entries(rawPolicies)) {
+    const dotIdx = policyTarget.indexOf(".");
+    if (dotIdx <= 0) {
+      throw new SkeletonCompileError(
+        "UNKNOWN_VAR_PATH",
+        `fieldPolicy target '${policyTarget}' must have format '<Model>.<field>'`,
+        `rules.fieldPolicies.${policyTarget}`
+      );
+    }
+    const modelId = policyTarget.slice(0, dotIdx);
+    const fieldName = policyTarget.slice(dotIdx + 1);
+    if (!modelFieldsMap[modelId]?.[fieldName]) {
+      throw new SkeletonCompileError(
+        "UNKNOWN_VAR_PATH",
+        `fieldPolicy target '${policyTarget}' references non-existent field`,
+        `rules.fieldPolicies.${policyTarget}`
+      );
+    }
+    const pRaw = pRawVal as JsonObj;
+    let inheritedErrorKey: string | undefined;
+
+    const visibleWhen = pRaw["visibleWhen"] !== undefined
+      ? inlineAndTypecheckRule(pRaw["visibleWhen"], libraries, scopeModels, requiredExtensions, `fieldPolicies.${policyTarget}.visibleWhen`).ast
+      : undefined;
+    const editableWhen = pRaw["editableWhen"] !== undefined
+      ? inlineAndTypecheckRule(pRaw["editableWhen"], libraries, scopeModels, requiredExtensions, `fieldPolicies.${policyTarget}.editableWhen`).ast
+      : undefined;
+    const requiredWhen = pRaw["requiredWhen"] !== undefined
+      ? inlineAndTypecheckRule(pRaw["requiredWhen"], libraries, scopeModels, requiredExtensions, `fieldPolicies.${policyTarget}.requiredWhen`).ast
+      : undefined;
+    let validWhen: JsonLogicAst | undefined;
+    if (pRaw["validWhen"] !== undefined) {
+      const res = inlineAndTypecheckRule(
+        pRaw["validWhen"],
+        libraries,
+        scopeModels,
+        requiredExtensions,
+        `fieldPolicies.${policyTarget}.validWhen`
+      );
+      validWhen = res.ast;
+      inheritedErrorKey = res.defaultErrorKey;
+    }
+
+    fieldPolicies[policyTarget] = {
+      modelId,
+      fieldName,
+      visibleWhen,
+      editableWhen,
+      requiredWhen,
+      validWhen,
+      errorKey:
+        typeof pRaw["errorKey"] === "string"
+          ? pRaw["errorKey"]
+          : (inheritedErrorKey ?? `${modelId}.${fieldName}.invalid`)
+    };
+  }
+
+  const derivationsByModel: Record<string, Record<string, JsonLogicAst>> = {};
+  for (const [derivTarget, dExpr] of Object.entries(rawDerivations)) {
+    const dotIdx = derivTarget.indexOf(".");
+    const modelId = derivTarget.slice(0, dotIdx);
+    const fieldName = derivTarget.slice(dotIdx + 1);
+    if (!modelFieldsMap[modelId]?.[fieldName]) {
+      throw new SkeletonCompileError(
+        "UNKNOWN_VAR_PATH",
+        `derivation target '${derivTarget}' references non-existent field`,
+        `rules.derivations.${derivTarget}`
+      );
+    }
+    derivationsByModel[modelId] ??= {};
+    derivationsByModel[modelId]![fieldName] = inlineAndTypecheckRule(
+      dExpr,
+      libraries,
+      scopeModels,
+      requiredExtensions,
+      `rules.derivations.${derivTarget}`
+    ).ast;
+  }
+
+  const models: Record<string, CompiledModelPlan> = {};
+  for (const [modelName, fields] of Object.entries(modelFieldsMap)) {
+    const derivs = derivationsByModel[modelName] ?? {};
+    const derivationOrder = sortDerivationsTopologically(
+      modelName,
+      derivs,
+      `models.${modelName}.derivations`
+    );
+    models[modelName] = {
+      id: modelName,
+      ephemeral: ephemeralFlags[modelName] ?? false,
+      fields,
+      derivations: derivs,
+      derivationOrder
+    };
+  }
+
+  // Register lookup search ports from semantics too
+  for (const modelPlan of Object.values(models)) {
+    for (const f of Object.values(modelPlan.fields)) {
+      if (f.semantics?.searchPort) {
+        const { contract, operation } = resolveContractOperation(
+          contracts,
+          f.semantics.searchPort,
+          `models.${modelPlan.id}.${f.name}`
+        );
+        openapiCalls[f.semantics.searchPort] = toHttpCallPlan(contract, operation);
+      }
+    }
+  }
+
+  // Pass 4: Flatten Hierarchical Statechart
+  const rawSm = (raw["stateMachine"] as JsonObj | undefined) ?? {};
+  const rawStatesRoot = (rawSm["states"] as JsonObj | undefined) ?? {};
+  const allStateMeta = collectFlattenedStateMeta(rawStatesRoot, []);
+
+  const resolveStateTarget = (rawTarget: string, currentChain: readonly string[], loc: string): string => {
+    let parts = [...currentChain];
+    let targetExpr = rawTarget;
+
+    if (targetExpr.startsWith("^.")) {
+      // Relative up-navigation: each '^.' climbs one parent level from current state
+      parts.pop(); // leave current node to parent scope
+      while (targetExpr.startsWith("^.")) {
+        targetExpr = targetExpr.slice(2);
+        if (parts.length > 0 && !allStateMeta.has([...parts, targetExpr].join("."))) {
+          parts.pop();
+        }
+      }
+      const candidate = parts.length > 0 ? `${parts.join(".")}.${targetExpr}` : targetExpr;
+      const canonical = canonicalizeStateId(candidate, allStateMeta);
+      if (!canonical) {
+        throw new SkeletonCompileError("UNKNOWN_STATE_TARGET", `Cannot resolve relative state '${rawTarget}'`, loc);
+      }
+      return canonical;
+    }
+
+    // Sibling lookup first, then root lookup
+    if (currentChain.length > 1) {
+      const siblingCandidate = [...currentChain.slice(0, -1), targetExpr].join(".");
+      const sibCanonical = canonicalizeStateId(siblingCandidate, allStateMeta);
+      if (sibCanonical) return sibCanonical;
+    }
+    const rootCanonical = canonicalizeStateId(targetExpr, allStateMeta);
+    if (!rootCanonical) {
+      throw new SkeletonCompileError("UNKNOWN_STATE_TARGET", `Unknown target state '${rawTarget}'`, loc);
+    }
+    return rootCanonical;
+  };
+
+  const compileUiInvokeEffect = (
+    effRaw: JsonObj,
+    currentChain: readonly string[],
+    loc: string
+  ): CompiledEffectPlan => {
+    const portRef = String(effRaw["invoke"] ?? "");
+    const { contract, operation } = resolveContractOperation(contracts, portRef, loc);
+    openapiCalls[portRef] = toHttpCallPlan(contract, operation);
+    requiredEffectPorts.add(portRef);
+
+    const inputModelId = typeof effRaw["inputFrom"] === "string" ? effRaw["inputFrom"] : undefined;
+    const outputModelId = typeof effRaw["outputTo"] === "string" ? effRaw["outputTo"] : undefined;
+
+    // Out-Port Tightness Proof!
+    const expectedWhitelist = operation.requestSchema
+      ? Object.keys(operation.requestSchema)
+      : Object.keys({ ...operation.queryParams, ...operation.pathParams });
+
+    let inputRootFields: Readonly<Record<string, CompiledFieldDescriptor>> = {};
+    if (inputModelId) {
+      const rootModelName = inputModelId.split(".")[0]!;
+      const rootModel = models[rootModelName];
+      if (!rootModel) {
+        throw new SkeletonCompileError("UNKNOWN_VAR_PATH", `Unknown inputFrom model '${inputModelId}'`, loc);
+      }
+      if (inputModelId.includes(".")) {
+        const subField = inputModelId.split(".")[1]!;
+        inputRootFields = rootModel.fields[subField]?.properties ?? {};
+      } else {
+        inputRootFields = rootModel.fields;
+      }
+    }
+
+    const rawPortDelta = effRaw["portDelta"] as JsonObj | undefined;
+    if (operation.requestSchema && inputModelId && !inputModelId.includes(".")) {
+      verifyFrontendOutPortTightness(
+        operation.operationId,
+        operation.requestSchema,
+        inputRootFields,
+        rawPortDelta,
+        contract.versionField,
+        loc
+      );
+    }
+
+    const delta = compilePortDeltaPlan(expectedWhitelist, rawPortDelta, requiredExtensions);
+
+    const paramBindings: Record<string, string> = {};
+    if (effRaw["params"] && typeof effRaw["params"] === "object") {
+      for (const [pKey, pPath] of Object.entries(effRaw["params"] as JsonObj)) {
+        const pathStr = String(pPath);
+        // Verify referenced context path exists
+        const rootName = pathStr.split(".")[0]!;
+        const leafName = pathStr.split(".")[1];
+        if (!models[rootName] || (leafName && !models[rootName]!.fields[leafName])) {
+          throw new SkeletonCompileError(
+            "UNKNOWN_VAR_PATH",
+            `Param binding '${pKey}: ${pathStr}' references unknown model field`,
+            loc
+          );
+        }
+        paramBindings[pKey] = pathStr;
+      }
+    }
+
+    const onSuccess = effRaw["onSuccess"] as JsonObj | undefined;
+    const onSuccessTargetState =
+      typeof onSuccess?.["target"] === "string"
+        ? resolveStateTarget(onSuccess["target"], currentChain, `${loc}.onSuccess.target`)
+        : undefined;
+    const notifyRaw = onSuccess?.["notify"] as JsonObj | undefined;
+    const onSuccessNotify = notifyRaw
+      ? {
+          level: (notifyRaw["level"] as "info" | "success" | "warning" | "error") ?? "info",
+          key: String(notifyRaw["key"] ?? "")
+        }
+      : undefined;
+    if (onSuccessNotify) {
+      requiredEffectPorts.add("system.notify");
+    }
+
+    return {
+      effectId: `${loc}::${portRef}`,
+      portId: portRef,
+      kind: "http",
+      includeDiff: false,
+      inputModel: inputModelId,
+      outputModel: outputModelId,
+      paramBindings,
+      delta,
+      onSuccessTargetState,
+      onSuccessNotify
+    };
+  };
+
+  const compiledStates: Record<string, CompiledStateNodePlan> = {};
+  const allIntents = new Set<string>();
+
+  for (const [stateId, meta] of allStateMeta.entries()) {
+    const entryEffects: CompiledEffectPlan[] = [];
+    for (const anc of meta.chainNodes) {
+      const entries = (anc.raw["entry"] as readonly JsonObj[] | undefined) ?? [];
+      const ownerState = anc.chain.join(".");
+      for (let i = 0; i < entries.length; i++) {
+        entryEffects.push({
+          ...compileUiInvokeEffect(entries[i]!, anc.chain, `stateMachine.${stateId}.entry[${i}]`),
+          ownerState
+        });
+      }
+    }
+
+    const transitions: Record<string, CompiledTransitionPlan> = {};
+    // Inherit parent 'on' transitions first, override with deeper child 'on' transitions
+    for (const anc of meta.chainNodes) {
+      const rawOn = (anc.raw["on"] as JsonObj | undefined) ?? {};
+      for (const [intent, tRawVal] of Object.entries(rawOn)) {
+        allIntents.add(intent);
+        const tRaw = tRawVal as JsonObj;
+        const loc = `stateMachine.${anc.chain.join(".")}.on.${intent}`;
+
+        const targetState = typeof tRaw["target"] === "string"
+          ? resolveStateTarget(tRaw["target"], anc.chain, loc)
+          : stateId;
+
+        let guardAst: JsonLogicAst | undefined;
+        if (typeof tRaw["guard"] === "string") {
+          const gName = tRaw["guard"];
+          if (!Object.hasOwn(compiledGuards, gName)) {
+            throw new SkeletonCompileError("UNKNOWN_RULE_REFERENCE", `Unknown UI guard '${gName}'`, loc);
+          }
+          guardAst = compiledGuards[gName];
+        }
+
+        let affordanceCheck: CompiledTransitionPlan["affordanceCheck"];
+        if (tRaw["affordance"] && typeof tRaw["affordance"] === "object") {
+          const aff = tRaw["affordance"] as JsonObj;
+          const affModelName = String(aff["model"] ?? "");
+          const affOpRef = String(aff["operation"] ?? "");
+          const { contract, operation } = resolveContractOperation(
+            contracts,
+            affOpRef,
+            `${loc}.affordance`
+          );
+          const affModel = models[affModelName];
+          if (!affModel || !affModel.fields[contract.affordanceField]) {
+            throw new SkeletonCompileError(
+              "HATEOAS_AFFORDANCE_MISMATCH",
+              `Model '${affModelName}' does not carry affordance field '${contract.affordanceField}' required by '${affOpRef}'`,
+              `${loc}.affordance`
+            );
+          }
+          affordanceCheck = {
+            model: affModelName,
+            operationId: operation.operationId,
+            affordanceField: contract.affordanceField
+          };
+        }
+
+        const resetModels: string[] = [];
+        if (typeof tRaw["resetModel"] === "string") {
+          if (!models[tRaw["resetModel"]]) {
+            throw new SkeletonCompileError(
+              "UNKNOWN_VAR_PATH",
+              `resetModel references unknown model '${tRaw["resetModel"]}'`,
+              loc
+            );
+          }
+          resetModels.push(tRaw["resetModel"]);
+        }
+
+        let patchPath: string | undefined;
+        if (typeof tRaw["patch"] === "string") {
+          patchPath = tRaw["patch"];
+          const pRoot = patchPath.split(".")[0]!;
+          const pField = patchPath.split(".")[1];
+          if (!models[pRoot] || (pField && !models[pRoot]!.fields[pField])) {
+            throw new SkeletonCompileError(
+              "UNKNOWN_VAR_PATH",
+              `patch target '${patchPath}' does not exist`,
+              loc
+            );
+          }
+        }
+
+        const effects: CompiledEffectPlan[] = [];
+        if (typeof tRaw["invoke"] === "string") {
+          effects.push(compileUiInvokeEffect(tRaw, anc.chain, loc));
+        }
+
+        const emptyDelta = compilePortDeltaPlan([], undefined, requiredExtensions);
+        transitions[intent] = {
+          intent,
+          sourceState: stateId,
+          targetState,
+          affordanceCheck,
+          guardAst,
+          invariants: [],
+          patchPath,
+          resetModels,
+          commandDelta: emptyDelta,
+          patchDelta: emptyDelta,
+          computed: {},
+          computedOrder: [],
+          effects
+        };
+      }
+    }
+
+    compiledStates[stateId] = {
+      id: stateId,
+      final: false,
+      entryEffects,
+      transitions
+    };
+  }
+
+  const rawInitial = String(rawSm["initial"] ?? "");
+  const initialState = canonicalizeStateId(rawInitial, allStateMeta);
+  if (!initialState) {
+    throw new SkeletonCompileError(
+      "UNKNOWN_STATE_TARGET",
+      `Initial UI state '${rawInitial}' is not defined`,
+      "stateMachine.initial"
+    );
+  }
+
+  // Routes
+  const rawRoutes = (raw["routes"] as readonly JsonObj[] | undefined) ?? [];
+  const urlRoutes: CompiledUrlRoutePlan[] = rawRoutes.map((r, idx) => {
+    const rawRouteState = String(r["state"] ?? "");
+    const resolvedState = canonicalizeStateId(rawRouteState, allStateMeta);
+    if (!resolvedState) {
+      throw new SkeletonCompileError(
+        "UNKNOWN_STATE_TARGET",
+        `Route '${String(r["path"])}' targets unknown state '${rawRouteState}'`,
+        `routes[${idx}]`
+      );
+    }
+    const paramBindings: Record<string, string> = {};
+    for (const [k, v] of Object.entries((r["paramBindings"] as JsonObj | undefined) ?? {})) {
+      verifyDottedModelPath(String(v), models, `routes[${idx}].paramBindings.${k}`);
+      paramBindings[k] = String(v);
+    }
+    const queryBindings: Record<string, string> = {};
+    for (const [k, v] of Object.entries((r["queryBindings"] as JsonObj | undefined) ?? {})) {
+      verifyDottedModelPath(String(v), models, `routes[${idx}].queryBindings.${k}`);
+      queryBindings[k] = String(v);
+    }
+    return {
+      pathTemplate: String(r["path"]),
+      state: resolvedState,
+      paramBindings,
+      queryBindings
+    };
+  });
+
+  // Surfaces + Static Proofs (Reachability, Trigger coverage, Dialog exit)
+  const surfaces = compileSurfaceTree(
+    (raw["surfaces"] as JsonObj | undefined) ?? {},
+    models,
+    contracts,
+    openapiCalls,
+    requiredExtensions
+  );
+
+  verifyFrontendReachability(initialState, urlRoutes, compiledStates);
+  verifySurfaceTriggersAndOverlays(surfaces, compiledStates, allStateMeta);
+
+  // Build DispatchPort bindings for every UI intent + system intents (__NAVIGATE__, __PATCH_MODEL__)
+  const emptyDelta = compilePortDeltaPlan([], undefined, requiredExtensions);
+  const bindings: Record<string, CompiledBindingPlan> = {};
+  for (const intent of [...allIntents, "__NAVIGATE__", "__PATCH_MODEL__"]) {
+    bindings[intent] = {
+      bindingId: intent,
+      machineId: UI_MACHINE_ID,
+      modelId: UI_MACHINE_ID,
+      kind: "transition",
+      transitionIntent: intent,
+      requestDelta: emptyDelta,
+      responseDelta: emptyDelta
+    };
+  }
+
+  const uiMachine: CompiledMachinePlan = {
+    id: UI_MACHINE_ID,
+    singletonId: UI_SINGLETON_ID,
+    stateField: "__state",
+    initialState,
+    idStrategy: "assigned",
+    states: compiledStates
+  };
+
+  return {
+    skeletonVersion: "1.0",
+    kind: "FrontendModule",
+    moduleId,
+    sourceHash,
+    requiredCapabilities: {
+      stores: [UI_MACHINE_ID],
+      effectPorts: [...requiredEffectPorts],
+      extensions: [...requiredExtensions]
+    },
+    models,
+    machines: { [UI_MACHINE_ID]: uiMachine },
+    bindings,
+    fieldPolicies,
+    adapterPlans: {
+      openapiCalls,
+      urlRoutes,
+      surfaces
+    }
+  };
+}
+
+interface FlattenedStateMeta {
+  readonly chain: readonly string[];
+  readonly chainNodes: readonly { readonly chain: readonly string[]; readonly raw: JsonObj }[];
+  readonly isParentAlias: boolean;
+}
+
+function collectFlattenedStateMeta(
+  statesObj: JsonObj,
+  prefix: readonly string[],
+  ancestors: readonly { readonly chain: readonly string[]; readonly raw: JsonObj }[] = []
+): Map<string, FlattenedStateMeta> {
+  const result = new Map<string, FlattenedStateMeta>();
+  for (const [name, rawVal] of Object.entries(statesObj)) {
+    const raw = (rawVal as JsonObj | undefined) ?? {};
+    const chain = [...prefix, name];
+    const chainNodes = [...ancestors, { chain, raw }];
+    const subStates = raw["states"] as JsonObj | undefined;
+    if (subStates && Object.keys(subStates).length > 0) {
+      const children = collectFlattenedStateMeta(subStates, chain, chainNodes);
+      // Register parent alias using its first child's entry/transitions merged if parent itself is targeted (e.g. 'viewing')
+      const firstChildKey = Object.keys(subStates)[0]!;
+      const firstChildMeta = children.get([...chain, firstChildKey].join("."))!;
+      result.set(chain.join("."), {
+        chain,
+        chainNodes: firstChildMeta.chainNodes,
+        isParentAlias: true
+      });
+      for (const [childId, childMeta] of children) {
+        result.set(childId, childMeta);
+      }
+    } else {
+      result.set(chain.join("."), { chain, chainNodes, isParentAlias: false });
+    }
+  }
+  return result;
+}
+
+function canonicalizeStateId(
+  candidate: string,
+  metaMap: ReadonlyMap<string, FlattenedStateMeta>
+): string | undefined {
+  if (metaMap.has(candidate)) return candidate;
+  return undefined;
+}
+
+function verifyFrontendOutPortTightness(
+  operationId: string,
+  requestSchema: Readonly<Record<string, CompiledFieldDescriptor>>,
+  inputModelFields: Readonly<Record<string, CompiledFieldDescriptor>>,
+  rawPortDelta: JsonObj | undefined,
+  versionField: string,
+  location: string
+): void {
+  const excluded = new Set(
+    Array.isArray(rawPortDelta?.["exclude"]) ? (rawPortDelta["exclude"] as readonly string[]) : []
+  );
+  const renames = (rawPortDelta?.["rename"] as JsonObj | undefined) ?? {};
+  const defaults = (rawPortDelta?.["defaults"] as JsonObj | undefined) ?? {};
+  const constants = (rawPortDelta?.["constants"] as JsonObj | undefined) ?? {};
+
+  // 1. No local UI 'extend' field that does not exist in OpenAPI requestSchema may remain un-excluded!
+  for (const fieldName of Object.keys(inputModelFields)) {
+    if (excluded.has(fieldName)) continue;
+    const mappedName = typeof renames[fieldName] === "string" ? String(renames[fieldName]) : fieldName;
+    if (!Object.hasOwn(requestSchema, mappedName)) {
+      throw new SkeletonCompileError(
+        "PORT_CONTRACT_MISMATCH",
+        `Local UI field '${fieldName}' is not part of OpenAPI operation '${operationId}' and must be excluded in portDelta`,
+        location
+      );
+    }
+  }
+
+  // 2. Every required OpenAPI request field must be supplied by inputModel, rename, default, constant, or _version auto-injection
+  const producedTargets = new Set<string>([
+    ...Object.keys(defaults),
+    ...Object.keys(constants),
+    versionField
+  ]);
+  for (const fieldName of Object.keys(inputModelFields)) {
+    if (excluded.has(fieldName)) continue;
+    const mappedName = typeof renames[fieldName] === "string" ? String(renames[fieldName]) : fieldName;
+    producedTargets.add(mappedName);
+  }
+  for (const [reqField, desc] of Object.entries(requestSchema)) {
+    if (desc.required && !producedTargets.has(reqField)) {
+      throw new SkeletonCompileError(
+        "PORT_CONTRACT_MISMATCH",
+        `Required OpenAPI field '${reqField}' of '${operationId}' is not supplied after portDelta`,
+        location
+      );
+    }
+  }
+}
+
+function verifyDottedModelPath(
+  pathStr: string,
+  models: Readonly<Record<string, CompiledModelPlan>>,
+  location: string
+): void {
+  const parts = pathStr.split(".");
+  const model = models[parts[0]!];
+  if (!model) {
+    throw new SkeletonCompileError("UNKNOWN_VAR_PATH", `Unknown model '${parts[0]}' in '${pathStr}'`, location);
+  }
+  let fields: Readonly<Record<string, CompiledFieldDescriptor>> | undefined = model.fields;
+  for (let i = 1; i < parts.length; i++) {
+    const seg = parts[i]!;
+    if (!fields || !Object.hasOwn(fields, seg)) {
+      throw new SkeletonCompileError(
+        "UNKNOWN_VAR_PATH",
+        `Field '${seg}' in '${pathStr}' does not exist`,
+        location
+      );
+    }
+    fields = fields[seg]!.properties;
+  }
+}
+
+function compileSurfaceTree(
+  rawSurfaces: JsonObj,
+  models: Readonly<Record<string, CompiledModelPlan>>,
+  contracts: Readonly<Record<string, ParsedOpenApiContract>>,
+  openapiCallsOut: Record<string, HttpCallPlan>,
+  requiredExtensionsOut: Set<string>
+): CompiledSurfaceTree {
+  const compileNode = (rawNode: JsonObj, loc: string): CompiledSurfaceNode => {
+    const archetype = rawNode["archetype"] as CompiledSurfaceNode["archetype"];
+    const modelName = typeof rawNode["model"] === "string" ? rawNode["model"] : undefined;
+    if (modelName && !models[modelName]) {
+      throw new SkeletonCompileError("UNKNOWN_VAR_PATH", `Surface references unknown model '${modelName}'`, loc);
+    }
+    const bindPort = typeof rawNode["bindPort"] === "string" ? rawNode["bindPort"] : undefined;
+    if (bindPort) {
+      const { contract, operation } = resolveContractOperation(contracts, bindPort, `${loc}.bindPort`);
+      openapiCallsOut[bindPort] = toHttpCallPlan(contract, operation);
+    }
+    const customComponent =
+      typeof rawNode["customComponent"] === "string" ? rawNode["customComponent"] : undefined;
+    if (customComponent) requiredExtensionsOut.add(customComponent);
+
+    const rawUiDelta = rawNode["uiDelta"] as JsonObj | undefined;
+    let uiDelta: CompiledSurfaceNode["uiDelta"];
+    if (rawUiDelta) {
+      const widgets = rawUiDelta["widgets"] as Readonly<Record<string, string>> | undefined;
+      if (widgets) {
+        for (const w of Object.values(widgets)) requiredExtensionsOut.add(w);
+      }
+      if (modelName) {
+        const modelFields = models[modelName]!.fields;
+        for (const f of (rawUiDelta["fields"] as readonly string[] | undefined) ?? []) {
+          if (!Object.hasOwn(modelFields, f)) {
+            throw new SkeletonCompileError(
+              "UNKNOWN_VAR_PATH",
+              `uiDelta.fields references unknown field '${modelName}.${f}'`,
+              loc
+            );
+          }
+        }
+        for (const grp of (rawUiDelta["groups"] as readonly JsonObj[] | undefined) ?? []) {
+          for (const f of (grp["fields"] as readonly string[] | undefined) ?? []) {
+            if (!Object.hasOwn(modelFields, f)) {
+              throw new SkeletonCompileError(
+                "UNKNOWN_VAR_PATH",
+                `uiDelta.groups references unknown field '${modelName}.${f}'`,
+                loc
+              );
+            }
+          }
+        }
+      }
+      uiDelta = {
+        columns: rawUiDelta["columns"] as readonly string[] | undefined,
+        fields: rawUiDelta["fields"] as readonly string[] | undefined,
+        hidden: rawUiDelta["hidden"] as readonly string[] | undefined,
+        groups: rawUiDelta["groups"] as readonly { id: string; fields: readonly string[] }[] | undefined,
+        widgets
+      };
+    }
+
+    const triggers = (rawNode["triggers"] as readonly JsonObj[] | undefined)?.map((t) => ({
+      intent: String(t["intent"]),
+      role: ((t["role"] as "primary" | "destructive" | "neutral") ?? "neutral")
+    }));
+
+    let regions: Record<string, CompiledSurfaceNode> | undefined;
+    if (rawNode["regions"] && typeof rawNode["regions"] === "object") {
+      regions = {};
+      for (const [rKey, rVal] of Object.entries(rawNode["regions"] as JsonObj)) {
+        regions[rKey] = compileNode(rVal as JsonObj, `${loc}.regions.${rKey}`);
+      }
+    }
+
+    const content = rawNode["content"]
+      ? compileNode(rawNode["content"] as JsonObj, `${loc}.content`)
+      : undefined;
+
+    const steps = (rawNode["steps"] as readonly JsonObj[] | undefined)?.map((st, idx) => ({
+      state: String(st["state"]),
+      content: compileNode(st["content"] as JsonObj, `${loc}.steps[${idx}].content`),
+      triggers: (st["triggers"] as readonly JsonObj[] | undefined)?.map((t) => ({
+        intent: String(t["intent"]),
+        role: ((t["role"] as "primary" | "destructive" | "neutral") ?? "neutral")
+      }))
+    }));
+
+    return {
+      id: typeof rawNode["id"] === "string" ? rawNode["id"] : undefined,
+      archetype,
+      activeInStates: rawNode["activeInStates"] as readonly string[] | undefined,
+      visibleInStates: rawNode["visibleInStates"] as readonly string[] | undefined,
+      model: modelName,
+      bindPort,
+      filterModel: typeof rawNode["filterModel"] === "string" ? rawNode["filterModel"] : undefined,
+      rowIntent: typeof rawNode["rowIntent"] === "string" ? rawNode["rowIntent"] : undefined,
+      customComponent,
+      uiDelta,
+      triggers,
+      regions,
+      content,
+      steps
+    };
+  };
+
+  const root = compileNode((rawSurfaces["root"] as JsonObj | undefined) ?? { archetype: "Workspace" }, "surfaces.root");
+  const overlays = ((rawSurfaces["overlays"] as readonly JsonObj[] | undefined) ?? []).map((ov, i) =>
+    compileNode(ov, `surfaces.overlays[${i}]`)
+  );
+  return { root, overlays };
+}
+
+function verifyFrontendReachability(
+  initialState: string,
+  routes: readonly CompiledUrlRoutePlan[],
+  states: Readonly<Record<string, CompiledStateNodePlan>>
+): void {
+  const visited = new Set<string>([initialState, ...routes.map((r) => r.state)]);
+  const queue = [...visited];
+
+  // If a parent alias like 'viewing' is reachable, its default child 'viewing.idle' is also reachable
+  const markWithDefaultSubstate = (st: string): void => {
+    for (const candidate of Object.keys(states)) {
+      if (candidate.startsWith(`${st}.`) && !visited.has(candidate)) {
+        // First child of parent alias
+        visited.add(candidate);
+        queue.push(candidate);
+        break;
+      }
+    }
+  };
+
+  for (const s of [...visited]) markWithDefaultSubstate(s);
+
+  while (queue.length > 0) {
+    const cur = queue.shift()!;
+    const node = states[cur];
+    if (!node) continue;
+    for (const tr of Object.values(node.transitions)) {
+      for (const next of [
+        tr.targetState,
+        ...tr.effects.map((e) => e.onSuccessTargetState).filter((x): x is string => Boolean(x))
+      ]) {
+        if (!visited.has(next)) {
+          visited.add(next);
+          queue.push(next);
+          markWithDefaultSubstate(next);
+        }
+      }
+    }
+  }
+
+  for (const stateId of Object.keys(states)) {
+    const parentPrefix = stateId.includes(".") ? stateId.slice(0, stateId.lastIndexOf(".")) : undefined;
+    const hasVisitedDescendant = [...visited].some((v) => v.startsWith(`${stateId}.`));
+    if (!visited.has(stateId) && !hasVisitedDescendant && (!parentPrefix || !visited.has(parentPrefix))) {
+      throw new SkeletonCompileError(
+        "UNREACHABLE_STATE",
+        `UI state '${stateId}' is unreachable from initial state '${initialState}' or any route`,
+        `stateMachine.states.${stateId}`
+      );
+    }
+  }
+}
+
+function verifySurfaceTriggersAndOverlays(
+  surfaces: CompiledSurfaceTree,
+  states: Readonly<Record<string, CompiledStateNodePlan>>,
+  metaMap: ReadonlyMap<string, FlattenedStateMeta>
+): void {
+  const handledIntents = new Set<string>();
+  for (const st of Object.values(states)) {
+    for (const intent of Object.keys(st.transitions)) {
+      handledIntents.add(intent);
+    }
+  }
+
+  const checkNodeIntents = (node: CompiledSurfaceNode, loc: string): void => {
+    if (node.rowIntent && !handledIntents.has(node.rowIntent)) {
+      throw new SkeletonCompileError(
+        "UNHANDLED_SURFACE_INTENT",
+        `Collection rowIntent '${node.rowIntent}' is not handled by any state`,
+        loc
+      );
+    }
+    for (const tr of node.triggers ?? []) {
+      if (!handledIntents.has(tr.intent)) {
+        throw new SkeletonCompileError(
+          "UNHANDLED_SURFACE_INTENT",
+          `ActionTrigger intent '${tr.intent}' is not handled by any state`,
+          loc
+        );
+      }
+    }
+    for (const [k, child] of Object.entries(node.regions ?? {})) {
+      checkNodeIntents(child, `${loc}.regions.${k}`);
+    }
+    if (node.content) checkNodeIntents(node.content, `${loc}.content`);
+    for (const st of node.steps ?? []) {
+      checkNodeIntents(st.content, `${loc}.steps(${st.state})`);
+      for (const tr of st.triggers ?? []) {
+        if (!handledIntents.has(tr.intent)) {
+          throw new SkeletonCompileError(
+            "UNHANDLED_SURFACE_INTENT",
+            `Step trigger intent '${tr.intent}' is not handled by any state`,
+            loc
+          );
+        }
+      }
+    }
+  };
+
+  checkNodeIntents(surfaces.root, "surfaces.root");
+
+  for (const overlay of surfaces.overlays) {
+    const loc = `surfaces.overlays(${overlay.id ?? overlay.archetype})`;
+    checkNodeIntents(overlay, loc);
+
+    if (overlay.archetype === "Dialog" || overlay.archetype === "Sheet") {
+      const prefixes = overlay.activeInStates ?? [];
+      const matchingStates = Object.keys(states).filter(
+        (s) =>
+          !metaMap.get(s)?.isParentAlias &&
+          prefixes.some((p) => s === p || s.startsWith(`${p}.`))
+      );
+      const isInsideOverlay = (s: string): boolean =>
+        prefixes.some((p) => s === p || s.startsWith(`${p}.`));
+
+      let hasExit = false;
+      for (const stId of matchingStates) {
+        const stNode = states[stId]!;
+        for (const tr of Object.values(stNode.transitions)) {
+          if (!isInsideOverlay(tr.targetState)) hasExit = true;
+          for (const eff of tr.effects) {
+            if (eff.onSuccessTargetState && !isInsideOverlay(eff.onSuccessTargetState)) {
+              hasExit = true;
+            }
+          }
+        }
+      }
+      if (matchingStates.length > 0 && !hasExit) {
+        throw new SkeletonCompileError(
+          "TRAPPED_OVERLAY_DIALOG",
+          `Overlay '${overlay.id ?? overlay.archetype}' active in [${prefixes.join(", ")}] has no exit transition leaving the overlay`,
+          loc
+        );
+      }
+    }
+  }
+}

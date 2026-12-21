@@ -1,0 +1,117 @@
+$schema: "../usm-v1.schema.json"
+usmVersion: "1.0"
+kind: BackendModule
+module: order-service
+
+ruleLibraries:
+  gov:
+    source: ./governance-core.rules.yaml
+    version: "1.0.0"
+
+contracts:
+  ordersApi:
+    openapi: ./orders.openapi.yaml
+    affordanceField: _actions
+    versionField: _version
+
+domain:
+  aggregates:
+    Order:
+      schema:
+        $fromSchema: ordersApi#/components/schemas/Order
+        delta:
+          exclude: [_actions, _version]
+          extend:
+            internalRiskFlag: { type: boolean, default: false }
+            rejectedBy: { type: string }
+
+      commands:
+        CreateOrder: { $fromOperation: ordersApi.createOrder }
+        RejectOrder: { $fromOperation: ordersApi.rejectOrder }
+
+      stateMachine:
+        stateField: status
+        initial: SUBMITTED
+        createCommand:
+          command: CreateOrder
+          accessPolicy: canCreateOrder
+          computed:
+            orderNumber:
+              cat: ["ORD-", { substr: [{ var: "entity.id" }, -6] }]
+            totalAmount:
+              sumMap: [{ var: "command.items" }, "*", "quantity", "unitPrice"]
+            internalRiskFlag:
+              ">=": [{ var: "entity.totalAmount" }, 10000]
+          emitEvent: OrderSubmitted
+
+        states:
+          SUBMITTED:
+            on:
+              REJECT:
+                command: RejectOrder
+                target: REJECTED
+                accessPolicy: isOrderApprover
+                invariants: [detailedReasonForHighValue]
+                patchDelta:
+                  rename: { reason: rejectionReason }
+                  exclude: [_version]
+                computed:
+                  rejectedBy: { var: "principal.subject" }
+                emitEvent: OrderRejected
+          APPROVED: { final: true }
+          REJECTED: { final: true }
+
+rules:
+  accessPolicies:
+    canCreateOrder:
+      $useRule: gov.hasRole
+      with:
+        requiredRole: "ORDER_CREATOR"
+        assignedRoles: { var: "principal.roles" }
+
+    isOrderApprover:
+      $useRule: gov.hasRole
+      with:
+        requiredRole: "ORDER_APPROVER"
+        assignedRoles: { var: "principal.roles" }
+
+  invariants:
+    detailedReasonForHighValue:
+      field: reason
+      assert:
+        $useRule: gov.highValueJustification
+        with:
+          amount: { var: "entity.totalAmount" }
+          threshold: 1000
+          justification: { var: "command.reason" }
+          minChars: 20
+
+inbound:
+  openapiBindings:
+    ordersApi.createOrder: { aggregate: Order, kind: create }
+    ordersApi.getOrder: { aggregate: Order, kind: read }
+    ordersApi.searchOrders: { aggregate: Order, kind: search }
+    ordersApi.rejectOrder:
+      aggregate: Order
+      kind: transition
+      transitionIntent: REJECT
+
+outbound:
+  persistence:
+    Order:
+      table: orders
+      idStrategy: uuidv7
+      camelToSnake: true
+      optimisticLockColumn: version
+      auditColumns: true
+      jsonbColumns: [items]
+
+  outboxEvents:
+    OrderSubmitted:
+      topic: tapas.orders.lifecycle.v1
+      includeDiff: true
+      delta: { exclude: [internalRiskFlag] }
+    OrderRejected:
+      topic: tapas.orders.lifecycle.v1
+      includeDiff: true
+      delta: { exclude: [internalRiskFlag] }

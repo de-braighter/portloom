@@ -1,0 +1,27 @@
+$schema: "../usm-v1.schema.json"
+usmVersion: "1.0"
+kind: BackendModule
+module: customer-directory
+
+contracts:
+  customersApi:
+    openapi: ./customers.openapi.yaml
+
+domain:
+  aggregates:
+    Customer:
+      # Delta = 0: kein stateMachine-Block -> Kernel synthetisiert automatisch 1-State ACTIVE CRUD!
+      schema:
+        $fromSchema: customersApi#/components/schemas/CustomerSummary
+
+inbound:
+  openapiBindings:
+    customersApi.createCustomer: { aggregate: Customer, kind: create }
+    customersApi.searchCustomers: { aggregate: Customer, kind: search }
+
+outbound:
+  persistence:
+    Customer:
+      table: customers
+      idStrategy: uuidv7
+      camelToSnake: true

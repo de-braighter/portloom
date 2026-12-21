@@ -1,0 +1,48 @@
+$schema: "../usm-v1.schema.json"
+usmVersion: "1.0"
+kind: RuleLibrary
+library: governance-core
+version: "1.0.0"
+description: "Projektuebergreifende Compliance-, Schwellenwert- und Rollenregeln."
+
+rules:
+  hasRole:
+    description: "Prueft, ob eine geforderte Rolle in den Rollen des Benutzers enthalten ist."
+    params:
+      requiredRole: { type: string }
+      assignedRoles: { type: array, items: { type: string } }
+    returns: boolean
+    defaultErrorKey: "governance.access.missingRole"
+    logic:
+      in: [{ var: "requiredRole" }, { var: "assignedRoles" }]
+    tests:
+      - name: "Erlaubt wenn Rolle vorhanden"
+        given: { requiredRole: "APPROVER", assignedRoles: ["READER", "APPROVER"] }
+        expect: true
+      - name: "Abgelehnt wenn Rolle fehlt"
+        given: { requiredRole: "APPROVER", assignedRoles: ["READER"] }
+        expect: false
+
+  highValueJustification:
+    description: "Ab einem Schwellenwert muss eine ausfuehrliche Begruendung angegeben werden."
+    params:
+      amount: { type: number, minimum: 0 }
+      threshold: { type: number, minimum: 0 }
+      justification: { type: string }
+      minChars: { type: integer, minimum: 1 }
+    returns: boolean
+    defaultErrorKey: "governance.justification.tooShortForHighValue"
+    logic:
+      or:
+        - "<": [{ var: "amount" }, { var: "threshold" }]
+        - ">=": [{ len: [{ var: "justification" }] }, { var: "minChars" }]
+    tests:
+      - name: "Kleiner Betrag braucht nur kurze Begruendung"
+        given: { amount: 250, threshold: 1000, justification: "Storno", minChars: 20 }
+        expect: true
+      - name: "Hoher Betrag mit zu kurzer Begruendung schlaegt fehl"
+        given: { amount: 1500, threshold: 1000, justification: "Storno", minChars: 20 }
+        expect: false
+      - name: "Hoher Betrag mit ausfuehrlicher Begruendung ist gueltig"
+        given: { amount: 1500, threshold: 1000, justification: "Kunde hat Liefertermin schriftlich storniert", minChars: 20 }
+        expect: true
