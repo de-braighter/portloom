@@ -2353,7 +2353,9 @@ export class SkeletonMachine implements DispatchPort, QueryPort {
       if (!Object.hasOwn(out, policy.fieldName)) continue;
       const allowed = evalPredicate(policy.visibleWhen, scope, this.caps.extensions);
       if (!allowed) {
-        if (policy.hasMask) {
+        if (policy.maskExpr !== undefined) {
+          out[policy.fieldName] = evalJsonLogic(policy.maskExpr, scope, this.caps.extensions);
+        } else if (policy.hasMask) {
           out[policy.fieldName] = structuredClone(policy.maskValue);
         } else {
           delete out[policy.fieldName];

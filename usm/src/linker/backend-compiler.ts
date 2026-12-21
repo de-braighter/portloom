@@ -1630,6 +1630,9 @@ export function compileBackendModule(
         const accessAst = typeof cc["accessPolicy"] === "string"
           ? compileNamedRule(cc["accessPolicy"], rawAccessPolicies, libraries, { entity: aggFields, [aggName]: aggFields }, requiredExtensions, "rules.accessPolicies", compiledDecisionTables)
           : undefined;
+        const guardAst = typeof cc["guard"] === "string"
+          ? compileNamedRule(cc["guard"], rawGuards, libraries, stepScope, requiredExtensions, "rules.guards", compiledDecisionTables)
+          : undefined;
         const invariants = compileInvariantRefs(
           (cc["invariants"] as readonly string[] | undefined) ?? [],
           rawInvariants,
@@ -1681,6 +1684,7 @@ export function compileBackendModule(
           targetState: compiledCreateDecide ? compiledCreateDecide.fallbackTargetState : initialState,
           decide: compiledCreateDecide?.decidePlan,
           accessAst,
+          guardAst,
           invariants,
           commandModelId: cmdModel.id,
           ...(compiledCreateCtx.plans.length > 0 ? { contextLoads: compiledCreateCtx.plans } : {}),
@@ -2451,6 +2455,15 @@ export function compileBackendModule(
       );
     }
     const pRaw = pRawVal as JsonObj;
+    const hasStaticMask = Object.hasOwn(pRaw, "mask");
+    const hasMaskExpr = Object.hasOwn(pRaw, "maskExpr");
+    if (hasStaticMask && hasMaskExpr) {
+      throw new SkeletonCompileError(
+        "PORT_CONTRACT_MISMATCH",
+        `readPolicy '${policyKey}' cannot specify both 'mask' and 'maskExpr'`,
+        `rules.readPolicies.${policyKey}`
+      );
+    }
     const scope: ScopeModelsMap = { entity: aggModel.fields, [modelId]: aggModel.fields };
     const visibleWhen = inlineAndTypecheckRule(
       pRaw["visibleWhen"],
@@ -2462,12 +2475,26 @@ export function compileBackendModule(
     ).ast;
     const aggStatesSet = new Set(Object.keys(machines[modelId]?.states ?? {}));
     verifyStateLiteralsInAst(visibleWhen, aggStatesSet, `rules.readPolicies.${policyKey}.visibleWhen`);
+    const maskExpr = hasMaskExpr
+      ? inlineAndTypecheckRule(
+          pRaw["maskExpr"],
+          libraries,
+          scope,
+          requiredExtensions,
+          `rules.readPolicies.${policyKey}.maskExpr`,
+          compiledDecisionTables
+        ).ast
+      : undefined;
+    if (maskExpr !== undefined) {
+      verifyStateLiteralsInAst(maskExpr, aggStatesSet, `rules.readPolicies.${policyKey}.maskExpr`);
+    }
     readPolicies[policyKey] = {
       modelId,
       fieldName,
       visibleWhen,
-      hasMask: Object.hasOwn(pRaw, "mask"),
-      maskValue: pRaw["mask"]
+      hasMask: hasStaticMask,
+      maskValue: pRaw["mask"],
+      ...(maskExpr !== undefined ? { maskExpr } : {})
     };
   }
 
@@ -2833,6 +2860,65 @@ export function compileBackendModule(
         );
       }
 
+      let onDownloadBindingId: string | undefined;
+      let onDownloadTargetIdPath: string | undefined;
+      if (dbSpec["onDownload"] && typeof dbSpec["onDownload"] === "object") {
+        const odRaw = dbSpec["onDownload"] as JsonObj;
+        const odLoc = `${dLoc}.onDownload`;
+        const odAggName = String(odRaw["aggregate"] ?? "");
+        const odAggModel = models[odAggName];
+        const odMachine = machines[odAggName];
+        if (!odAggModel || !odMachine) {
+          throw new SkeletonCompileError(
+            "PORT_CONTRACT_MISMATCH",
+            `${odLoc}.aggregate references unknown aggregate '${odAggName}'`,
+            `${odLoc}.aggregate`
+          );
+        }
+        const odKind = odRaw["kind"] as "create" | "transition";
+        if (odKind !== "create" && odKind !== "transition") {
+          throw new SkeletonCompileError(
+            "PORT_CONTRACT_MISMATCH",
+            `${odLoc}.kind must be 'create' or 'transition', got '${String(odRaw["kind"] ?? "")}'`,
+            `${odLoc}.kind`
+          );
+        }
+        const odTransitionIntent =
+          typeof odRaw["transitionIntent"] === "string" ? odRaw["transitionIntent"] : undefined;
+        const odTargetTransition =
+          odKind === "create"
+            ? odMachine.createTransition
+            : Object.values(odMachine.states)
+                .map((s) => (odTransitionIntent ? s.transitions[odTransitionIntent] : undefined))
+                .find(Boolean);
+        const odCmdModel = odTargetTransition?.commandModelId
+          ? models[odTargetTransition.commandModelId]
+          : undefined;
+        const odCmdFields = odCmdModel ? Object.keys(odCmdModel.fields) : Object.keys(odAggModel.fields);
+        const odReqDelta = compilePortDeltaPlan(
+          odCmdFields,
+          odRaw["requestDelta"] as JsonObj | undefined,
+          requiredExtensions
+        );
+        onDownloadBindingId = `__doc_on_download__::${portRef}`;
+        onDownloadTargetIdPath =
+          typeof odRaw["targetIdFrom"] === "string" ? odRaw["targetIdFrom"] : undefined;
+        bindings[onDownloadBindingId] = {
+          bindingId: onDownloadBindingId,
+          machineId: odAggName,
+          modelId: odAggName,
+          kind: odKind,
+          transitionIntent: odTransitionIntent,
+          systemBypassAccess: true,
+          requestDelta: odReqDelta,
+          responseDelta: compilePortDeltaPlan(
+            Object.keys(odAggModel.fields),
+            undefined,
+            requiredExtensions
+          )
+        };
+      }
+
       httpDocumentRoutes.push({
         operationId: operation.operationId,
         portRef,
@@ -2846,6 +2932,8 @@ export function compileBackendModule(
         ...(targetIdParam ? { targetIdParam } : {}),
         blobIdParam,
         ...(documentFields ? { documentFields } : {}),
+        ...(onDownloadBindingId ? { onDownloadBindingId } : {}),
+        ...(onDownloadTargetIdPath ? { onDownloadTargetIdPath } : {}),
         successStatus: operation.successStatus
       });
     }

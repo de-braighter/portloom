@@ -39,7 +39,8 @@ import { generateMermaidDiagrams } from "./linker/diagram-generator.js";
 import {
   compileFromFile,
   verifyI18nCatalogFile,
-  verifyRuleLibraryFile
+  verifyRuleLibraryFile,
+  verifySeedManifestFile
 } from "./linker/index.js";
 import { startUsmWorkbenchServer } from "./serve.js";
 import {
@@ -98,6 +99,11 @@ export async function runUsmCli(argv: readonly string[], io: CliIo = DEFAULT_IO)
             const cat = verifyI18nCatalogFile(abs);
             io.stdout(
               `OK [I18nCatalog] ${cat.catalog} (${cat.locales.length} locales [${cat.locales.join(", ")}], ${cat.totalCatalogKeyCount} keys / ${cat.requiredKeyCount} required verified across ${cat.moduleIds.length} module(s))`
+            );
+          } else if (doc["kind"] === "SeedManifest") {
+            const seedMan = verifySeedManifestFile(abs);
+            io.stdout(
+              `OK [SeedManifest] ${seedMan.manifest}@${seedMan.version} (${seedMan.entries.length} canonical SHA-256 seed file(s) verified)`
             );
           } else {
             const skel = compileFromFile(abs);

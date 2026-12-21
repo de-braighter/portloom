@@ -166,6 +166,7 @@ const BACKEND_CREATE_CMD_KEYS = new Set([
   "command",
   "loadContext",
   "accessPolicy",
+  "guard",
   "invariants",
   "patchDelta",
   "captureSnapshot",
@@ -236,7 +237,7 @@ const BACKEND_RULES_KEYS = new Set([
   "rowPolicies"
 ]);
 const INVARIANT_DEF_KEYS = new Set(["assert", "errorKey", "field", "description"]);
-const READ_POLICY_DEF_KEYS = new Set(["visibleWhen", "mask"]);
+const READ_POLICY_DEF_KEYS = new Set(["visibleWhen", "mask", "maskExpr"]);
 const ROW_POLICY_DEF_KEYS = new Set([
   "description",
   "bypassRoles",
@@ -270,7 +271,15 @@ const DOCUMENT_BINDING_KEYS = new Set([
   "aggregate",
   "documentField",
   "targetIdParam",
-  "blobIdParam"
+  "blobIdParam",
+  "onDownload"
+]);
+const DOCUMENT_ON_DOWNLOAD_KEYS = new Set([
+  "aggregate",
+  "kind",
+  "transitionIntent",
+  "targetIdFrom",
+  "requestDelta"
 ]);
 const OPENAPI_BINDING_KEYS = new Set([
   "aggregate",
@@ -606,7 +615,15 @@ export function validateBackendModuleStructure(raw: JsonObj): void {
       if (bObj["responseDelta"]) assertAllowedKeys(bObj["responseDelta"], PORT_DELTA_KEYS, `inbound.openapiBindings.${pRef}.responseDelta`);
     }
     for (const [dRef, dVal] of Object.entries((inbound["documentBindings"] as JsonObj | undefined) ?? {})) {
-      assertAllowedKeys(dVal, DOCUMENT_BINDING_KEYS, `inbound.documentBindings.${dRef}`);
+      const dObj = dVal as JsonObj;
+      assertAllowedKeys(dObj, DOCUMENT_BINDING_KEYS, `inbound.documentBindings.${dRef}`);
+      if (dObj["onDownload"] && typeof dObj["onDownload"] === "object") {
+        const odObj = dObj["onDownload"] as JsonObj;
+        assertAllowedKeys(odObj, DOCUMENT_ON_DOWNLOAD_KEYS, `inbound.documentBindings.${dRef}.onDownload`);
+        if (odObj["requestDelta"]) {
+          assertAllowedKeys(odObj["requestDelta"], PORT_DELTA_KEYS, `inbound.documentBindings.${dRef}.onDownload.requestDelta`);
+        }
+      }
     }
     for (const [eName, eVal] of Object.entries((inbound["eventBindings"] as JsonObj | undefined) ?? {})) {
       const eObj = eVal as JsonObj;

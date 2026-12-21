@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import type { DatabaseSync } from "node:sqlite";
+import { getPathValue } from "../../kernel/json-logic.js";
 import type {
   ErrorCode,
   PrincipalContext,
@@ -900,7 +901,9 @@ export class GenericOpenApiHttpAdapter {
       let filename =
         (typeof req.headers["x-document-filename"] === "string"
           ? decodeURIComponent(req.headers["x-document-filename"])
-          : undefined) ??
+          : typeof req.headers["x-usm-filename"] === "string"
+            ? decodeURIComponent(req.headers["x-usm-filename"])
+            : undefined) ??
         parsedUrl.searchParams.get("filename") ??
         "document.bin";
       let mimeType = rawContentType || "application/octet-stream";
@@ -951,8 +954,11 @@ export class GenericOpenApiHttpAdapter {
     }
 
     let expectedSha256: string | undefined;
+    let resolvedAggregateTargetId: string | undefined;
+    let loadedParentEntity: JsonObj | undefined;
     if (plan.readBindingId && plan.targetIdParam) {
       const targetId = pathParams[plan.targetIdParam] ?? "";
+      resolvedAggregateTargetId = targetId;
       const readRes = await this.portTarget.read({
         bindingId: plan.readBindingId,
         targetId
@@ -961,6 +967,7 @@ export class GenericOpenApiHttpAdapter {
         this.sendProblem(res, mapErrorStatus(readRes.code), readRes.code, readRes.message);
         return;
       }
+      loadedParentEntity = readRes.data;
 
       // Verify requested blobId is genuinely attached to this aggregate (prevents IDOR / BOLA!)
       const attachedRef = findAttachedBlobRef(
@@ -1008,6 +1015,52 @@ export class GenericOpenApiHttpAdapter {
       : await this.blobStore.downloadWithToken(
           this.blobStore.createPreSignedDownloadToken(blobId, Math.floor(Date.now() / 1000) + 60)
         );
+
+    if (plan.onDownloadBindingId) {
+      const downloadEventPayload: JsonObj = {
+        portRef: plan.portRef,
+        operationId: plan.operationId,
+        aggregate: plan.aggregate ?? null,
+        aggregateId: resolvedAggregateTargetId ?? null,
+        entity: loadedParentEntity ?? {},
+        blob: {
+          blobId,
+          filename: verified.metadata.filename,
+          mimeType: verified.metadata.mimeType,
+          sha256: verified.metadata.sha256,
+          sizeBytes: verified.bytes.byteLength
+        },
+        principal: {
+          subject: principal.subject,
+          tenantId: principal.tenantId ?? null,
+          roles: principal.roles,
+          claims: principal.claims
+        },
+        timestamp: this.contextAdapter.now()
+      };
+      let onDownloadTargetId: string | undefined;
+      if (plan.onDownloadTargetIdPath) {
+        const extracted = getPathValue(downloadEventPayload, plan.onDownloadTargetIdPath);
+        if (extracted !== undefined && extracted !== null && extracted !== "") {
+          onDownloadTargetId = String(extracted);
+        }
+      }
+      const auditRes = await this.portTarget.dispatch({
+        bindingId: plan.onDownloadBindingId,
+        targetId: onDownloadTargetId,
+        payload: downloadEventPayload
+      });
+      if (!auditRes.ok && auditRes.code !== "STATE_CONFLICT") {
+        this.sendProblem(
+          res,
+          mapErrorStatus(auditRes.code),
+          auditRes.code,
+          auditRes.message,
+          auditRes.violations
+        );
+        return;
+      }
+    }
 
     const safeName = sanitizeDocumentFilename(verified.metadata.filename);
     const SAFE_INLINE_MIMES = new Set(["application/pdf", "image/png", "image/jpeg", "image/webp"]);

@@ -147,6 +147,8 @@ export interface CompiledHttpDocumentBindingPlan {
   readonly targetIdParam?: string;
   readonly blobIdParam?: string;
   readonly documentFields?: readonly string[];
+  readonly onDownloadBindingId?: string;
+  readonly onDownloadTargetIdPath?: string;
   readonly successStatus: number;
 }
 
@@ -307,6 +309,7 @@ export interface CompiledReadPolicyPlan {
   readonly fieldName: string;
   readonly visibleWhen: JsonLogicAst;
   readonly maskValue?: unknown;
+  readonly maskExpr?: JsonLogicAst;
   readonly hasMask: boolean;
 }
 
