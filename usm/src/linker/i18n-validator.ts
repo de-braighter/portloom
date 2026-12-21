@@ -2,13 +2,37 @@ import type {
   ApplicationSkeleton,
   CompiledEffectPlan,
   CompiledInvariant,
-  CompiledSurfaceNode
+  CompiledSurfaceNode,
+  JsonObj
 } from "../kernel/skeleton-types.js";
 import { SkeletonCompileError } from "./errors.js";
 
 export interface I18nValidationOptions {
   readonly includeUiLabels?: boolean;
 }
+
+export interface VerifiedI18nCatalogBundle {
+  readonly catalog: string;
+  readonly defaultLocale: string;
+  readonly locales: readonly string[];
+  readonly moduleIds: readonly string[];
+  readonly requiredKeyCount: number;
+  readonly totalCatalogKeyCount: number;
+  readonly messages: Readonly<Record<string, Readonly<Record<string, string>>>>;
+}
+
+const ALLOWED_I18N_ROOT_KEYS = new Set([
+  "$schema",
+  "usmVersion",
+  "kind",
+  "catalog",
+  "description",
+  "defaultLocale",
+  "locales",
+  "includeUiLabels",
+  "modules",
+  "messages"
+]);
 
 export function extractRequiredI18nKeys(
   skeleton: ApplicationSkeleton,
@@ -71,7 +95,8 @@ export function extractRequiredI18nKeys(
       }
       if (node.model && skeleton.models[node.model]) {
         const hidden = new Set(node.uiDelta?.hidden ?? []);
-        const explicitList = node.uiDelta?.fields ?? node.uiDelta?.columns;
+        const groupFields = node.uiDelta?.groups?.flatMap((g) => g.fields);
+        const explicitList = node.uiDelta?.fields ?? groupFields ?? node.uiDelta?.columns;
         const fieldNames = explicitList ?? Object.keys(skeleton.models[node.model]!.fields);
         for (const fName of fieldNames) {
           if (hidden.has(fName)) continue;
@@ -140,5 +165,116 @@ export function verifySkeletonI18nCatalog(
   return {
     requiredKeys,
     verifiedLocales: locales
+  };
+}
+
+export function verifyI18nCatalogDocument(
+  raw: JsonObj,
+  compiledSkeletons: readonly ApplicationSkeleton[],
+  sourceLabel = "I18nCatalog"
+): VerifiedI18nCatalogBundle {
+  if (raw["usmVersion"] !== "1.0" || raw["kind"] !== "I18nCatalog") {
+    throw new SkeletonCompileError(
+      "INVALID_MODULE_HEADER",
+      "Expected usmVersion='1.0' and kind='I18nCatalog'",
+      sourceLabel
+    );
+  }
+  for (const k of Object.keys(raw)) {
+    if (!ALLOWED_I18N_ROOT_KEYS.has(k)) {
+      throw new SkeletonCompileError(
+        "UNKNOWN_MANIFEST_PROPERTY",
+        `Unknown property '${k}' in I18nCatalog`,
+        `I18nCatalog.${k}`
+      );
+    }
+  }
+
+  const catalog = String(raw["catalog"] ?? "").trim();
+  if (!catalog) {
+    throw new SkeletonCompileError(
+      "INVALID_MODULE_HEADER",
+      "I18nCatalog requires non-empty 'catalog'",
+      sourceLabel
+    );
+  }
+  const locales = Array.isArray(raw["locales"])
+    ? (raw["locales"] as readonly unknown[]).map((l) => String(l ?? "").trim()).filter(Boolean)
+    : [];
+  if (locales.length === 0) {
+    throw new SkeletonCompileError(
+      "MISSING_I18N_KEY",
+      "I18nCatalog requires non-empty 'locales' array",
+      catalog
+    );
+  }
+  const defaultLocale =
+    typeof raw["defaultLocale"] === "string" && raw["defaultLocale"].trim()
+      ? raw["defaultLocale"].trim()
+      : locales[0]!;
+  if (!locales.includes(defaultLocale)) {
+    throw new SkeletonCompileError(
+      "MISSING_I18N_KEY",
+      `defaultLocale '${defaultLocale}' must be included in locales [${locales.join(", ")}]`,
+      catalog
+    );
+  }
+
+  const rawMessages = (raw["messages"] as JsonObj | undefined) ?? {};
+  const messages: Record<string, Record<string, string>> = {};
+  const allDefinedKeys = new Set<string>();
+
+  for (const loc of locales) {
+    const locObj = rawMessages[loc];
+    if (!locObj || typeof locObj !== "object" || Array.isArray(locObj)) {
+      throw new SkeletonCompileError(
+        "MISSING_I18N_KEY",
+        `I18nCatalog '${catalog}' is missing messages dictionary for locale '${loc}'`,
+        `${catalog}.messages.${loc}`
+      );
+    }
+    const dict: Record<string, string> = {};
+    for (const [k, v] of Object.entries(locObj as JsonObj)) {
+      const strVal = typeof v === "string" ? v : String(v ?? "");
+      dict[k] = strVal;
+      allDefinedKeys.add(k);
+    }
+    messages[loc] = dict;
+  }
+
+  const asymmetricMissing: string[] = [];
+  for (const key of [...allDefinedKeys].sort()) {
+    for (const loc of locales) {
+      const v = messages[loc]?.[key];
+      if (typeof v !== "string" || v.trim().length === 0) {
+        asymmetricMissing.push(`${loc}:${key}`);
+      }
+    }
+  }
+  if (asymmetricMissing.length > 0) {
+    throw new SkeletonCompileError(
+      "MISSING_I18N_KEY",
+      `Asymmetric or empty translation key(s) in I18nCatalog '${catalog}': ${asymmetricMissing.join(", ")}`,
+      catalog
+    );
+  }
+
+  const includeUiLabels = raw["includeUiLabels"] !== false;
+  const moduleIds: string[] = [];
+  const unionRequiredKeys = new Set<string>();
+  for (const skel of compiledSkeletons) {
+    moduleIds.push(skel.moduleId);
+    const res = verifySkeletonI18nCatalog(skel, messages, { includeUiLabels });
+    for (const rk of res.requiredKeys) unionRequiredKeys.add(rk);
+  }
+
+  return {
+    catalog,
+    defaultLocale,
+    locales,
+    moduleIds,
+    requiredKeyCount: unionRequiredKeys.size,
+    totalCatalogKeyCount: allDefinedKeys.size,
+    messages
   };
 }

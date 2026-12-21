@@ -36,7 +36,11 @@ import { UrlRouterSyncAdapter } from "./adapters/frontend/url-router-adapter.js"
 import { SkeletonMachine } from "./kernel/skeleton-machine.js";
 import type { JsonObj } from "./kernel/skeleton-types.js";
 import { generateMermaidDiagrams } from "./linker/diagram-generator.js";
-import { compileFromFile, verifyRuleLibraryFile } from "./linker/index.js";
+import {
+  compileFromFile,
+  verifyI18nCatalogFile,
+  verifyRuleLibraryFile
+} from "./linker/index.js";
 import { startUsmWorkbenchServer } from "./serve.js";
 import {
   runVerificationSuiteFromFile,
@@ -89,6 +93,11 @@ export async function runUsmCli(argv: readonly string[], io: CliIo = DEFAULT_IO)
             const suffix = tableCount > 0 ? `, ${tableCount} decision tables` : "";
             io.stdout(
               `OK [RuleLibrary] ${lib.library}@${lib.version} (${Object.keys(lib.rules).length} rules${suffix} verified)`
+            );
+          } else if (doc["kind"] === "I18nCatalog") {
+            const cat = verifyI18nCatalogFile(abs);
+            io.stdout(
+              `OK [I18nCatalog] ${cat.catalog} (${cat.locales.length} locales [${cat.locales.join(", ")}], ${cat.totalCatalogKeyCount} keys / ${cat.requiredKeyCount} required verified across ${cat.moduleIds.length} module(s))`
             );
           } else {
             const skel = compileFromFile(abs);
@@ -202,12 +211,16 @@ export async function runUsmCli(argv: readonly string[], io: CliIo = DEFAULT_IO)
         const suiteFiles: string[] = [];
         const backendFiles: string[] = [];
         let frontendFile: string | undefined;
+        let i18nFile: string | undefined;
         for (let i = 0; i < rest.length; i++) {
           if (rest[i] === "--backend" && rest[i + 1]) {
             backendFiles.push(resolve(rest[i + 1]!));
             i += 1;
           } else if (rest[i] === "--frontend" && rest[i + 1]) {
             frontendFile = resolve(rest[i + 1]!);
+            i += 1;
+          } else if (rest[i] === "--i18n" && rest[i + 1]) {
+            i18nFile = resolve(rest[i + 1]!);
             i += 1;
           } else if (rest[i] && !rest[i]!.startsWith("--")) {
             suiteFiles.push(resolve(rest[i]!));
@@ -224,6 +237,7 @@ export async function runUsmCli(argv: readonly string[], io: CliIo = DEFAULT_IO)
           return 1;
         }
 
+        const verifiedI18n = i18nFile ? verifyI18nCatalogFile(i18nFile) : undefined;
         const resolvedFe = frontendFile ?? backendFiles[0]!;
 
         for (const suiteFile of suiteFiles) {
@@ -325,9 +339,11 @@ export async function runUsmCli(argv: readonly string[], io: CliIo = DEFAULT_IO)
               subject: "cli-verifier",
               roles: []
             };
+            let activeLocale = verifiedI18n?.defaultLocale ?? "de";
             const headerFor = (actor: VerificationActorSpec): Record<string, string> => ({
               "x-usm-subject": actor.subject,
               "x-usm-roles": actor.roles.join(","),
+              "accept-language": activeLocale,
               ...(actor.tenantId ? { "x-usm-tenant": actor.tenantId } : {}),
               ...(actor.claims ? { "x-usm-claims": JSON.stringify(actor.claims) } : {})
             });
@@ -367,7 +383,16 @@ export async function runUsmCli(argv: readonly string[], io: CliIo = DEFAULT_IO)
                 store: uiStore,
                 router: routerToDispose,
                 projector,
-                effects: fetchAd
+                effects: fetchAd,
+                ...(verifiedI18n
+                  ? {
+                      i18nCatalogs: verifiedI18n.messages,
+                      defaultLocale: verifiedI18n.defaultLocale
+                    }
+                  : {}),
+                onLocaleChange: (loc) => {
+                  activeLocale = loc;
+                }
               });
             }
 

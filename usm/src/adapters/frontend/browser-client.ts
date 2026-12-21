@@ -24,6 +24,8 @@ export interface BrowserBootOptions {
   readonly initialRoute?: string;
   readonly initialPrincipal?: PrincipalContext;
   readonly getHeaders?: () => Readonly<Record<string, string>>;
+  readonly locale?: string;
+  readonly i18nCatalogs?: Readonly<Record<string, Readonly<Record<string, string>>>>;
   readonly messages?: Readonly<Record<string, string>>;
   readonly enableLivePush?: boolean;
   readonly liveEventsUrl?: string;
@@ -35,6 +37,8 @@ export async function bootBrowserFrontendApp(opts: BrowserBootOptions): Promise<
   readonly store: ReactiveSnapshotStore;
   readonly router: UrlRouterSyncAdapter;
   readonly setPrincipal: (principal: PrincipalContext) => void;
+  readonly getLocale: () => string;
+  readonly setLocale: (locale: string) => void;
   readonly reloadCurrentRoute: () => Promise<void>;
   readonly dispose: () => void;
 }> {
@@ -57,9 +61,26 @@ export async function bootBrowserFrontendApp(opts: BrowserBootOptions): Promise<
     baseUrls[call.contractAlias] = origin;
   }
 
+  let currentLocale =
+    opts.locale ??
+    (opts.i18nCatalogs ? Object.keys(opts.i18nCatalogs)[0] : undefined) ??
+    "de";
+
+  const resolveMessagesForLocale = (loc: string): Readonly<Record<string, string>> | undefined => {
+    if (opts.i18nCatalogs && opts.i18nCatalogs[loc]) {
+      return opts.messages
+        ? { ...opts.messages, ...opts.i18nCatalogs[loc] }
+        : opts.i18nCatalogs[loc];
+    }
+    return opts.messages;
+  };
+
   const fetchAdapter = new GenericOpenApiFetchAdapter(skeleton, store, {
     baseUrls,
-    getHeaders: opts.getHeaders,
+    getHeaders: () => ({
+      "accept-language": currentLocale,
+      ...(opts.getHeaders ? opts.getHeaders() : {})
+    }),
     fetchImpl: fetchFn
   });
 
@@ -79,7 +100,7 @@ export async function bootBrowserFrontendApp(opts: BrowserBootOptions): Promise<
     store,
     projector,
     effects: fetchAdapter,
-    messages: opts.messages
+    messages: resolveMessagesForLocale(currentLocale)
   });
   const unmountDom = domAdapter.mount(opts.mountElement);
 
@@ -139,6 +160,11 @@ export async function bootBrowserFrontendApp(opts: BrowserBootOptions): Promise<
     router,
     setPrincipal: (principal: PrincipalContext) => {
       context.setPrincipal(principal);
+    },
+    getLocale: () => currentLocale,
+    setLocale: (locale: string) => {
+      currentLocale = locale;
+      domAdapter.setMessages(resolveMessagesForLocale(currentLocale));
     },
     reloadCurrentRoute,
     dispose: () => {

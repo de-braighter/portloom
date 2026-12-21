@@ -554,6 +554,15 @@ describe("12-Slot WebDomDesignSystemAdapter & Multi-Module Live Server", () => {
       const snapDraft = store.getSnapshot().bundle["EditDraft"] as Record<string, unknown>;
       assert.deepEqual(snapDraft["matrix"], { base: 250, allocations: { social: 80, courses: 170 } });
       assert.deepEqual(snapDraft["members"], [{ name: "Anna", role: "lead", active: true }]);
+
+      // Live locale / messages switch re-renders labels and booleans instantaneously
+      dom.setMessages({
+        "nested-editor-test.transitions.CANCEL": "Annuler",
+        "common.yes": "Oui",
+        "common.no": "Non"
+      });
+      const cancelBtn = container.querySelector(`[data-intent="CANCEL"]`)!;
+      assert.equal(cancelBtn.textContent, "Annuler");
     } finally {
       unmount();
     }

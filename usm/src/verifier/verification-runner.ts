@@ -666,6 +666,9 @@ async function executeSemanticUiMcpStep(
     return structured;
   };
 
+  if (typeof step["setLocale"] === "string") {
+    await callMcpTool("usm_set_locale", { locale: step["setLocale"] });
+  }
   if (typeof step["navigate"] === "string") {
     await callMcpTool("usm_navigate", { url: step["navigate"] });
   }
@@ -708,6 +711,13 @@ async function executeSemanticUiMcpStep(
     assertJsonLogicPredicates(step["expectWhere"], latestSurface as unknown as JsonObj, label);
   }
 
+  if (typeof step["expectLocale"] === "string") {
+    assert.equal(
+      latestSurface.locale,
+      step["expectLocale"],
+      `${label} Expected UI locale '${step["expectLocale"]}', got '${latestSurface.locale}'`
+    );
+  }
   if (typeof step["expectUiState"] === "string") {
     assert.equal(
       latestSurface.state,

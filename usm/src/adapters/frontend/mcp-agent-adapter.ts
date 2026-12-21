@@ -9,6 +9,7 @@ import type {
   SurfaceProjector
 } from "./surface-projector.js";
 import type { UrlRouterSyncAdapter } from "./url-router-adapter.js";
+import { humanizeKey } from "./web-dom-design-system.js";
 
 export interface JsonRpcRequest {
   readonly jsonrpc: "2.0";
@@ -36,21 +37,24 @@ export interface McpToolDefinition {
 
 export interface McpAgentSnapshot {
   readonly module: string;
+  readonly locale: string;
   readonly url: string;
   readonly state: string;
   readonly activeDialogs: readonly string[];
-  readonly enabledIntents: readonly { readonly intent: string; readonly role: string }[];
+  readonly enabledIntents: readonly { readonly intent: string; readonly role: string; readonly label: string }[];
   readonly disabledIntents: readonly string[];
   readonly forms: readonly {
     readonly model: string;
     readonly fields: readonly {
       readonly name: string;
+      readonly label: string;
       readonly kind: string;
       readonly value: unknown;
       readonly editable: boolean;
       readonly required: boolean;
       readonly valid: boolean;
       readonly errors: readonly string[];
+      readonly errorTexts?: readonly string[];
       readonly enumValues?: readonly (string | number)[];
       readonly lookupPort?: string;
     }[];
@@ -70,6 +74,8 @@ export interface McpAgentSnapshot {
 }
 
 export class UsmMcpAgentAdapter {
+  private currentLocale: string;
+
   constructor(
     private readonly opts: {
       readonly skeleton: ApplicationSkeleton;
@@ -78,8 +84,25 @@ export class UsmMcpAgentAdapter {
       readonly router: UrlRouterSyncAdapter;
       readonly projector: SurfaceProjector;
       readonly effects: EffectOutPort;
+      readonly i18nCatalogs?: Readonly<Record<string, Readonly<Record<string, string>>>>;
+      readonly defaultLocale?: string;
+      readonly onLocaleChange?: (locale: string) => void;
     }
-  ) {}
+  ) {
+    this.currentLocale =
+      opts.defaultLocale ??
+      (opts.i18nCatalogs ? Object.keys(opts.i18nCatalogs)[0] : undefined) ??
+      "de";
+  }
+
+  getLocale(): string {
+    return this.currentLocale;
+  }
+
+  setLocale(locale: string): void {
+    this.currentLocale = locale;
+    this.opts.onLocaleChange?.(locale);
+  }
 
   getTools(): readonly McpToolDefinition[] {
     const routes = (this.opts.skeleton.adapterPlans.urlRoutes ?? []).map((r) => r.pathTemplate);
@@ -165,7 +188,24 @@ export class UsmMcpAgentAdapter {
           },
           additionalProperties: false
         }
-      }
+      },
+      ...(this.opts.i18nCatalogs && Object.keys(this.opts.i18nCatalogs).length > 1
+        ? [
+            {
+              name: "usm_set_locale",
+              description:
+                "Switches the active UI locale (e.g. 'de', 'fr', 'it') and returns the re-localized semantic surface.",
+              inputSchema: {
+                type: "object",
+                required: ["locale"],
+                properties: {
+                  locale: { type: "string", enum: Object.keys(this.opts.i18nCatalogs) }
+                },
+                additionalProperties: false
+              }
+            }
+          ]
+        : [])
     ];
   }
 
@@ -173,7 +213,10 @@ export class UsmMcpAgentAdapter {
     const view: ProjectedViewTree = this.opts.projector.project();
     const snap = this.opts.store.getSnapshot();
 
-    const enabledIntents: { intent: string; role: string }[] = [];
+    const activeDict = this.opts.i18nCatalogs?.[this.currentLocale];
+    const t = (key: string): string => humanizeKey(key, activeDict);
+
+    const enabledIntents: { intent: string; role: string; label: string }[] = [];
     const disabledIntents: string[] = [];
     const seenIntents = new Set<string>();
     const forms: McpAgentSnapshot["forms"][number][] = [];
@@ -184,8 +227,15 @@ export class UsmMcpAgentAdapter {
       for (const tr of node.triggers) {
         if (!seenIntents.has(tr.intent)) {
           seenIntents.add(tr.intent);
-          if (tr.enabled) enabledIntents.push({ intent: tr.intent, role: tr.role });
-          else disabledIntents.push(tr.intent);
+          if (tr.enabled) {
+            enabledIntents.push({
+              intent: tr.intent,
+              role: tr.role,
+              label: t(tr.labelKey)
+            });
+          } else {
+            disabledIntents.push(tr.intent);
+          }
         }
       }
 
@@ -196,12 +246,14 @@ export class UsmMcpAgentAdapter {
             .filter((f) => f.visible)
             .map((f: ProjectedFieldNode) => ({
               name: f.name,
+              label: t(f.labelKey),
               kind: f.kind,
               value: f.value,
               editable: f.editable,
               required: f.required,
               valid: f.valid,
               errors: f.errors,
+              errorTexts: f.errors.map((ek) => t(ek)),
               enumValues: f.enumValues,
               lookupPort: f.semantics?.searchPort
             }))
@@ -209,7 +261,11 @@ export class UsmMcpAgentAdapter {
       } else if (node.archetype === "Collection") {
         if (node.rowIntent && !seenIntents.has(node.rowIntent)) {
           seenIntents.add(node.rowIntent);
-          enabledIntents.push({ intent: node.rowIntent, role: "neutral" });
+          enabledIntents.push({
+            intent: node.rowIntent,
+            role: "neutral",
+            label: t(`${this.opts.skeleton.moduleId}.transitions.${node.rowIntent}`)
+          });
         }
         collections.push({
           rowIntent: node.rowIntent,
@@ -266,6 +322,7 @@ export class UsmMcpAgentAdapter {
 
     return {
       module: this.opts.skeleton.moduleId,
+      locale: this.currentLocale,
       url: this.opts.router.getUrl(),
       state: view.state,
       activeDialogs: view.activeOverlays.map((o) => o.id ?? o.archetype),
@@ -619,6 +676,27 @@ export class UsmMcpAgentAdapter {
           ok: true,
           body: {
             documentRef: staged,
+            surface: this.inspectAgentSnapshot()
+          }
+        };
+      }
+
+      case "usm_set_locale": {
+        const loc = String(args["locale"] ?? "").trim();
+        if (this.opts.i18nCatalogs && !Object.hasOwn(this.opts.i18nCatalogs, loc)) {
+          return {
+            ok: false,
+            body: {
+              errorCode: "UNSUPPORTED_LOCALE",
+              message: `Locale '${loc}' is not defined in configured i18nCatalogs`
+            }
+          };
+        }
+        this.setLocale(loc || "de");
+        return {
+          ok: true,
+          body: {
+            locale: this.currentLocale,
             surface: this.inspectAgentSnapshot()
           }
         };

@@ -3,9 +3,21 @@ import { dirname, resolve } from "node:path";
 import { parse as parseYaml } from "yaml";
 import type { ApplicationSkeleton, JsonObj } from "../kernel/skeleton-types.js";
 import { compileFromMemory } from "./browser-compiler.js";
+import { verifyI18nCatalogDocument, type VerifiedI18nCatalogBundle } from "./i18n-validator.js";
 import { compileAndVerifyRuleLibrary, type ValidatedRuleLibrary } from "./rule-library.js";
 
 export * from "./browser-compiler.js";
+
+export function verifyI18nCatalogFile(i18nYamlPath: string): VerifiedI18nCatalogBundle {
+  const absPath = resolve(i18nYamlPath);
+  const baseDir = dirname(absPath);
+  const raw = parseYaml(readFileSync(absPath, "utf8")) as JsonObj;
+  const moduleRelPaths = Array.isArray(raw["modules"])
+    ? (raw["modules"] as readonly unknown[]).map((m) => String(m ?? "").trim()).filter(Boolean)
+    : [];
+  const compiledSkeletons = moduleRelPaths.map((relMod) => compileFromFile(resolve(baseDir, relMod)));
+  return verifyI18nCatalogDocument(raw, compiledSkeletons, absPath);
+}
 
 export function compileFromFile(moduleYamlPath: string): ApplicationSkeleton {
   const absModPath = resolve(moduleYamlPath);

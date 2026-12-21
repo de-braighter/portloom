@@ -372,9 +372,21 @@ function formatByteSize(sizeBytes: number): string {
   return `${(sizeBytes / (1024 * 1024)).toFixed(2)} MB`;
 }
 
+const BUILTIN_FALLBACK_MESSAGES: Readonly<Record<string, string>> = {
+  "common.yes": "Ja",
+  "common.no": "Nein",
+  "common.docsShort": "Dok.",
+  "common.itemsShort": "Pos.",
+  "common.keyPlaceholder": "Schlüssel…",
+  "common.valuePlaceholder": "Wert…"
+};
+
 export function humanizeKey(i18nKey: string, messages?: Readonly<Record<string, string>>): string {
   if (messages && Object.hasOwn(messages, i18nKey)) {
     return messages[i18nKey]!;
+  }
+  if (Object.hasOwn(BUILTIN_FALLBACK_MESSAGES, i18nKey)) {
+    return BUILTIN_FALLBACK_MESSAGES[i18nKey]!;
   }
   const parts = i18nKey.split(".");
   const raw = parts.at(-1) === "label" && parts.length >= 2 ? parts.at(-2)! : parts.at(-1)!;
@@ -391,6 +403,8 @@ export class WebDomDesignSystemAdapter {
   private readonly resolvedLabels = new Map<string, string>();
   private readonly autocompleteQueries = new Map<string, string>();
   private readonly autocompleteTimers = new Map<string, ReturnType<typeof setTimeout>>();
+  private activeMessages?: Readonly<Record<string, string>>;
+  private renderNow?: () => void;
   private unsubscribe?: () => void;
 
   constructor(private readonly opts: WebDomDesignSystemOptions) {
@@ -399,11 +413,17 @@ export class WebDomDesignSystemAdapter {
       throw new Error("WebDomDesignSystemAdapter requires a DOM Document instance");
     }
     this.doc = doc;
+    this.activeMessages = opts.messages;
+  }
+
+  setMessages(messages: Readonly<Record<string, string>> | undefined): void {
+    this.activeMessages = messages;
+    this.renderNow?.();
   }
 
   createRegistry(): DesignSystemRegistry<HTMLElement> {
     const d = this.doc;
-    const t = (key: string): string => humanizeKey(key, this.opts.messages);
+    const t = (key: string): string => humanizeKey(key, this.activeMessages);
 
     return {
       Workspace: (node, regions) => {
@@ -1440,11 +1460,13 @@ export class WebDomDesignSystemAdapter {
       }
     };
 
-    render();
-    this.unsubscribe = this.opts.store.subscribe(render);
-    return () => {
-      this.unsubscribe?.();
-    };
+      render();
+      this.renderNow = render;
+      this.unsubscribe = this.opts.store.subscribe(render);
+      return () => {
+        this.renderNow = undefined;
+        this.unsubscribe?.();
+      };
   }
 
   private buildLookupCacheKey(port: string, payload: JsonObj): string {
@@ -1509,7 +1531,7 @@ export class WebDomDesignSystemAdapter {
     onPatch: (nextObj: JsonObj) => void
   ): HTMLElement {
     const d = this.doc;
-    const t = (k: string): string => humanizeKey(k, this.opts.messages);
+    const t = (k: string): string => humanizeKey(k, this.activeMessages);
     const fs = d.createElement("fieldset");
     fs.className = "usm-fieldset";
     const legend = d.createElement("legend");
@@ -1736,12 +1758,12 @@ export class WebDomDesignSystemAdapter {
         addRow.className = "usm-kv-row";
         const newKeyInp = d.createElement("input");
         newKeyInp.className = "usm-input";
-        newKeyInp.placeholder = "Schlüssel…";
+        newKeyInp.placeholder = t("common.keyPlaceholder");
         newKeyInp.setAttribute("data-usm-focus-key", `${focusPrefix}.__newKey`);
         const newValInp = d.createElement("input");
         newValInp.className = "usm-input";
         newValInp.type = isNumVal ? "number" : "text";
-        newValInp.placeholder = isNumVal ? "0" : "Wert…";
+        newValInp.placeholder = isNumVal ? "0" : t("common.valuePlaceholder");
         newValInp.setAttribute("data-usm-focus-key", `${focusPrefix}.__newVal`);
         const addKvBtn = d.createElement("button");
         addKvBtn.type = "button";
@@ -1776,7 +1798,7 @@ export class WebDomDesignSystemAdapter {
     depth = 0
   ): Node {
     const d = this.doc;
-    const t = (k: string): string => humanizeKey(k, this.opts.messages);
+    const t = (k: string): string => humanizeKey(k, this.activeMessages);
     if (val === undefined || val === null || val === "") {
       return d.createTextNode("—");
     }
@@ -1787,7 +1809,7 @@ export class WebDomDesignSystemAdapter {
       );
     }
     if (sem?.kind === "documentList" && Array.isArray(val)) {
-      return d.createTextNode(`${val.length} Dok.`);
+      return d.createTextNode(`${val.length} ${t("common.docsShort")}`);
     }
     if ((sem?.kind === "lookup" || sem?.kind === "autocomplete") && sem.searchPort) {
       const remembered = this.resolvedLabels.get(`${sem.searchPort}::${String(val)}`);
@@ -1824,7 +1846,7 @@ export class WebDomDesignSystemAdapter {
         if (val.every((it) => it === null || typeof it !== "object")) {
           return d.createTextNode(val.map((it) => String(it ?? "")).join(", "));
         }
-        return d.createTextNode(`${val.length} Pos.`);
+        return d.createTextNode(`${val.length} ${t("common.itemsShort")}`);
       }
       if (val.every((it) => it === null || typeof it !== "object")) {
         return d.createTextNode(val.map((it) => String(it ?? "")).join(", "));
@@ -1889,7 +1911,7 @@ export class WebDomDesignSystemAdapter {
       return dl;
     }
     if (typeof val === "boolean") {
-      return d.createTextNode(val ? "Ja" : "Nein");
+      return d.createTextNode(t(val ? "common.yes" : "common.no"));
     }
     if (typeof val === "number") {
       return d.createTextNode(

@@ -30,7 +30,7 @@ import type { PrincipalContext, Violation } from "./kernel/ports.js";
 import { SkeletonMachine } from "./kernel/skeleton-machine.js";
 import type { ApplicationSkeleton, JsonObj } from "./kernel/skeleton-types.js";
 import { generateMermaidDiagrams } from "./linker/diagram-generator.js";
-import { compileFromFile } from "./linker/index.js";
+import { compileFromFile, verifyI18nCatalogFile } from "./linker/index.js";
 
 export interface WorkbenchPersonaOption {
   readonly label: string;
@@ -50,6 +50,9 @@ export interface WorkbenchServerOptions {
   readonly defaultPrincipal?: PrincipalContext;
   readonly personas?: readonly WorkbenchPersonaOption[];
   readonly messages?: Readonly<Record<string, string>>;
+  readonly i18nFile?: string;
+  readonly i18nCatalogs?: Readonly<Record<string, Readonly<Record<string, string>>>>;
+  readonly defaultLocale?: string;
   readonly blobStore?: BlobClaimCheckPort;
   readonly kafkaBroker?: InMemoryKafkaBroker;
 }
@@ -229,6 +232,10 @@ export async function startUsmWorkbenchServer(opts: WorkbenchServerOptions): Pro
   const initialRoutePath =
     frontendSkeleton.adapterPlans.urlRoutes?.[0]?.pathTemplate ?? "/orders";
 
+  const loadedI18n = opts.i18nFile ? verifyI18nCatalogFile(opts.i18nFile) : undefined;
+  const effectiveI18nCatalogs = opts.i18nCatalogs ?? loadedI18n?.messages;
+  const effectiveDefaultLocale = opts.defaultLocale ?? loadedI18n?.defaultLocale ?? "de";
+
   const server = createServer((req, res) => {
     void handleHttp(req, res, {
       frontendSkeleton,
@@ -238,6 +245,8 @@ export async function startUsmWorkbenchServer(opts: WorkbenchServerOptions): Pro
       isGoldenMission,
       personas: opts.personas,
       messages: opts.messages,
+      i18nCatalogs: effectiveI18nCatalogs,
+      defaultLocale: effectiveDefaultLocale,
       httpAdapters,
       outbox,
       sseHub,
@@ -464,6 +473,8 @@ async function handleHttp(
     readonly isGoldenMission: boolean;
     readonly personas?: readonly WorkbenchPersonaOption[];
     readonly messages?: Readonly<Record<string, string>>;
+    readonly i18nCatalogs?: Readonly<Record<string, Readonly<Record<string, string>>>>;
+    readonly defaultLocale?: string;
     readonly httpAdapters: readonly GenericOpenApiHttpAdapter[];
     readonly outbox: TransactionalOutboxEffectAdapter;
     readonly sseHub: UsmSseLivePushHub;
@@ -488,7 +499,9 @@ async function handleHttp(
           ctx.frontendSkeleton.moduleId,
           ctx.isGoldenMission,
           ctx.personas,
-          ctx.messages
+          ctx.messages,
+          ctx.i18nCatalogs,
+          ctx.defaultLocale
         )
       );
       return;
@@ -596,7 +609,9 @@ function buildHostHtml(
   moduleId: string,
   isGoldenMission = false,
   personas?: readonly WorkbenchPersonaOption[],
-  customMessages?: Readonly<Record<string, string>>
+  customMessages?: Readonly<Record<string, string>>,
+  i18nCatalogs?: Readonly<Record<string, Readonly<Record<string, string>>>>,
+  defaultLocale = "de"
 ): string {
   const personaOptions =
     personas && personas.length > 0
@@ -621,6 +636,20 @@ function buildHostHtml(
   const mergedMessages = customMessages
     ? { ...DEFAULT_DE_MESSAGES, ...customMessages }
     : DEFAULT_DE_MESSAGES;
+
+  const locales = i18nCatalogs ? Object.keys(i18nCatalogs) : [];
+  const localeSwitcherHtml =
+    locales.length > 1
+      ? `<label for="locale-select">Sprache:</label>
+      <select id="locale-select" aria-label="Language">
+        ${locales
+          .map(
+            (loc) =>
+              `<option value="${escapeHtmlAttr(loc)}"${loc === defaultLocale ? " selected" : ""}>${escapeHtmlAttr(loc.toUpperCase())}</option>`
+          )
+          .join("\n        ")}
+      </select>`
+      : "";
 
   return `<!DOCTYPE html>
 <html lang="de">
@@ -671,6 +700,7 @@ ${USM_WEB_DESIGN_SYSTEM_CSS}
       <span style="color:#94a3b8;margin-left:8px">(100 % deklarativ aus YAML + OpenAPI + JSONLogic)</span>
     </div>
     <div style="display:flex;gap:10px;align-items:center">
+      ${localeSwitcherHtml}
       <label for="persona-select">Rolle &amp; RLS (HATEOAS-light <code>_actions</code>):</label>
       <select id="persona-select">
         ${personaOptions}
@@ -691,6 +721,9 @@ ${USM_WEB_DESIGN_SYSTEM_CSS}
     import { stringify as stringifyYaml } from "/__usm/vendor/yaml/index.js";
 
     const MESSAGES = ${JSON.stringify(mergedMessages)};
+    const I18N_CATALOGS = ${JSON.stringify(i18nCatalogs ?? null)};
+    const DEFAULT_LOCALE = ${JSON.stringify(defaultLocale)};
+    const localeSelect = document.getElementById("locale-select");
     const personaSelect = document.getElementById("persona-select");
     const inspectorPanel = document.getElementById("inspector-panel");
     const inspectorPre = document.getElementById("inspector-json");
@@ -717,8 +750,18 @@ ${USM_WEB_DESIGN_SYSTEM_CSS}
       mountElement: document.getElementById("usm-app"),
       initialPrincipal: { subject: initialP.subject, roles: initialP.roles, claims: initialP.claims },
       getHeaders: getPersonaHeaders,
+      locale: localeSelect ? localeSelect.value : DEFAULT_LOCALE,
+      ...(I18N_CATALOGS ? { i18nCatalogs: I18N_CATALOGS } : {}),
       messages: MESSAGES
     });
+
+    if (localeSelect) {
+      document.documentElement.lang = localeSelect.value;
+      localeSelect.addEventListener("change", () => {
+        document.documentElement.lang = localeSelect.value;
+        app.setLocale(localeSelect.value);
+      });
+    }
 
     async function refreshInspector() {
       if (inspectorPanel.hidden) return;
