@@ -1,0 +1,42 @@
+{
+  "name": "@portloom/doc",
+  "version": "1.0.0",
+  "license": "Apache-2.0",
+  "private": true,
+  "type": "module",
+  "description": "Generic document renderer: one doc.portloom.yaml becomes Word, PDF and Excel.",
+  "engines": {
+    "node": ">=24.0.0"
+  },
+  "bin": {
+    "portloom-doc": "dist/cli.js"
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "test": "node --test \"test/*.test.ts\"",
+    "example": "node src/cli.ts examples/invoice.doc.portloom.yaml --out dist/examples"
+  },
+  "homepage": "https://portloom.de-braighter.cloud",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/de-braighter/portloom.git",
+    "directory": "doc"
+  },
+  "dependencies": {
+    "docx": "^9.19.0",
+    "exceljs": "^4.4.0",
+    "pdfmake": "^0.2.23",
+    "yaml": "^2.9.1"
+  },
+  "devDependencies": {
+    "@types/node": "^24.19.5",
+    "ajv": "^8.20.0",
+    "jszip": "^3.10.2",
+    "typescript": "^5.9.3"
+  },
+  "overrides": {
+    "unzipper": "^0.12.5",
+    "uuid": "^11.1.1"
+  }
+}

@@ -26,6 +26,7 @@ Before opening a pull request:
   - Win32 Native (Windows): `cd win32 && go test ./...`
   - Terminal TUI: `cd tui && go test ./...`
   - MCP Client: `cd mcp-client && npm run build && npm run typecheck && npm test`
+  - Document Renderer: `cd doc && npm run build && npm test`
   - Full `5 × 21` Polyglot Black-Box E2E: `mvn -s .mvn/settings.xml test`
   - Full `5 × 7` Cross-Matrix Relay: `cd relay && npm run relay`
 

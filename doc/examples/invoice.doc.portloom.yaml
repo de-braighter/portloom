@@ -1,0 +1,26 @@
+title: Invoice {number}
+theme: company.theme.yaml
+data: invoice.data.yaml
+body:
+  - row:
+      - |
+        {customer.name}
+        {customer.address}
+      - fields:
+          Date: date
+          Due: due
+    widths: [3, 2]
+  - "# Invoice {number}"
+  - Thank you for your order. We invoice **{count(lines)} items** as follows.
+  - table: lines
+    columns:
+      Service: text
+      Quantity: quantity
+      Price: price | money
+      Amount: quantity * price | money
+    sum: Amount
+  - fields:
+      VAT: vat | percent
+      Amount due: sum(lines, quantity * price) * (1 + vat) | money
+  - if: discount > 0
+    text: Pay within 10 days and deduct *{discount | percent}*.

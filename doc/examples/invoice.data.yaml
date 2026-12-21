@@ -1,0 +1,10 @@
+number: 2026-0147
+date: 2026-12-21
+due: 2027-01-20
+vat: 0.081
+discount: 0.02
+customer: { name: Sample Bakery & Sons, address: "12 Market Lane\n8001 Zurich" }
+lines:
+  - { text: On-site *process* consulting, quantity: 12, price: 185 }
+  - { text: Order portal including the connection to the existing stock system, quantity: 46.5, price: 165 }
+  - { text: Training, quantity: 2, price: 480.5 }

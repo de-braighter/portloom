@@ -1,0 +1,219 @@
+// Interprets a YAML definition with its data into the neutral document model.
+import { evaluate, asRows, parse, toFormula, type Scope } from "./expr.ts";
+import { infer, isNumeric, show } from "./format.ts";
+import type { Align, Band, Block, Cell, Doc, Image, Page, Run, Theme } from "./model.ts";
+
+export const DEFAULT_THEME: Theme = { font: "Arial", size: 10, color: "1F3A5F", locale: "en", currency: "EUR", total: "Total" };
+const DEFAULT_FOOTER = "| {page} / {pages}";
+const LAYOUT = ["page", "header", "footer"];
+/** A YAML file and the loader for the images beside it. */
+export type Source = { yaml: unknown; image: (path: string) => Image };
+/** `band` is set while a header or footer is built: only there {page} and {pages} exist. */
+type Ctx = { theme: Theme; image: Source["image"]; band?: "header" | "footer" };
+type Map_ = Record<string, unknown>;
+const isMap = (v: unknown): v is Map_ => v !== null && typeof v === "object" && !Array.isArray(v) && !(v instanceof Date);
+function only(map: Map_, allowed: readonly string[], where: string) {
+  for (const key of Object.keys(map)) if (!allowed.includes(key)) throw new Error(`${where}: "${key}" is unknown, allowed: ${allowed.join(", ")}`);
+}
+const at = <T>(where: string, run: () => T): T => {
+  try { return run(); } catch (e) {
+    const message = (e as Error).message;
+    throw new Error(/^(body|header|footer)\b/.test(message) ? message : `${where}: ${message}`);
+  }
+};
+
+export function build(source: Source, data?: Map_, themeFile?: Source): Doc {
+  const own = source.yaml;
+  if (!isMap(own)) throw new Error("a document needs title and body");
+  only(own, ["title", "theme", "data", "body", ...LAYOUT], "document");
+  const base = themeFile ?? { yaml: own.theme ?? {}, image: source.image };
+  const baseYaml = base.yaml;
+  if (!isMap(baseYaml)) throw new Error("theme: expected a file or {key: value}");
+  only(baseYaml, [...Object.keys(DEFAULT_THEME), ...LAYOUT], "theme");
+  const theme = { ...DEFAULT_THEME, ...Object.fromEntries(Object.entries(baseYaml).filter(([k]) => !LAYOUT.includes(k))) } as Theme;
+  const root: Scope = { vars: data ?? (isMap(own.data) ? own.data : {}) };
+  const title = at("title", () => plainText(String(own.title ?? ""), root, { theme, image: source.image }));
+  const banding: Scope = { vars: { title }, parent: root };
+  // The document's header or footer replaces the theme's; images resolve beside the file that names them.
+  const bandOf = (key: "header" | "footer", standard: string) => {
+    const mine = own[key] !== undefined;
+    return at(key, () => band((mine ? own : baseYaml)[key] ?? standard, banding, { theme, image: (mine ? source : base).image, band: key }));
+  };
+  return { title, theme, page: at("page", () => pageOf(baseYaml, own)), header: bandOf("header", ""), footer: bandOf("footer", DEFAULT_FOOTER),
+    blocks: blocks(own.body, root, { theme, image: source.image }, "body") };
+}
+
+function pageOf(theme: Map_, own: Map_): Page {
+  const p: Map_ = { size: "A4", landscape: false, margin: 20, ...(theme.page as Map_ | undefined), ...(own.page as Map_ | undefined) };
+  only(p, ["size", "landscape", "margin"], "page");
+  if (p.size !== "A4" && p.size !== "LETTER") throw new Error(`size "${String(p.size)}" is unknown, allowed: A4, LETTER`);
+  const m: unknown[] = [p.margin].flat();
+  if (![1, 2, 4].includes(m.length) || m.some((n) => typeof n !== "number" || n < 0)) throw new Error("margin: one number, [top/bottom, left/right] or [top, right, bottom, left] in mm");
+  const [top, right = top, bottom = top, left = right] = m as [number, number?, number?, number?];
+  return { size: p.size, landscape: p.landscape === true, margin: { top, right, bottom, left } };
+}
+
+/** `left | center | right`, a list of blocks, or `{first, rest}` for a first page of its own. */
+function band(v: unknown, scope: Scope, ctx: Ctx): Band {
+  if (isMap(v) && ("first" in v || "rest" in v)) {
+    only(v, ["first", "rest"], "header/footer");
+    return { first: strip(v.first ?? "", scope, ctx), rest: strip(v.rest ?? "", scope, ctx) };
+  }
+  const both = strip(v, scope, ctx);
+  return { first: both, rest: both };
+}
+function strip(v: unknown, scope: Scope, ctx: Ctx): Block[] {
+  if (v === "") return [];
+  // The bar inside {value | format} is no separator.
+  const parts = typeof v === "string" && !v.trim().includes("\n")
+    ? (v.match(/(?:\{[^}]*\}|[^|{])+|\|/g) ?? []).reduce<string[]>((a, t) => (t === "|" ? [...a, ""] : [...a.slice(0, -1), t.trim()]), [""]) : [];
+  if (parts.length > 3) throw new Error("at most three parts: left | center | right");
+  if (parts.length > 1) {
+    const aligns = parts.length === 2 ? (["left", "right"] as const) : (["left", "center", "right"] as const);
+    return [{ kind: "row", cells: parts.map((p, i) => ({ share: 1 / parts.length, blocks: aligned(text(p, scope, ctx), aligns[i]!) })) }]; // one align per part
+  }
+  return unbroken(blocks(v, scope, ctx, ctx.band ?? ""), "header/footer");
+}
+function unbroken(bs: Block[], where: string): Block[] {
+  if (bs.some((b) => b.kind === "pagebreak")) throw new Error(`the page break --- is not allowed in: ${where}`);
+  return bs;
+}
+const aligned = (bs: Block[], align: Align): Block[] => bs.map((b) => {
+  if (b.kind === "row") return { ...b, cells: b.cells.map((c) => ({ ...c, blocks: aligned(c.blocks, align) })) };
+  if (b.kind === "heading" || b.kind === "paragraph" || b.kind === "image") return { ...b, align: b.align ?? align };
+  if (b.kind === "pagebreak") return b;
+  throw new Error("align applies to text and images only");
+});
+
+const KINDS = ["text", "fields", "table", "row", "body"] as const;
+function blocks(body: unknown, scope: Scope, ctx: Ctx, where: string): Block[] {
+  return (Array.isArray(body) ? body : [body]).flatMap((item, i) => at(`${where}[${i + 1}]`, () => block(item, scope, ctx, `${where}[${i + 1}]`)));
+}
+function block(item: unknown, scope: Scope, ctx: Ctx, where: string): Block[] {
+  if (typeof item === "string") return text(item, scope, ctx);
+  if (!isMap(item)) throw new Error("expected text or a block");
+  const kind = KINDS.filter((k) => k in item);
+  if (kind.length !== 1) throw new Error(`exactly one of ${KINDS.join(", ")} is needed, found: ${Object.keys(item).join(", ")}`);
+  only(item, ["if", "each", "align", kind[0]!, ...(kind[0] === "table" ? ["columns", "sum"] : kind[0] === "row" ? ["widths"] : [])], "block"); // length checked above
+  if (item.each !== undefined) {
+    const { each, ...rest } = item;
+    return asRows(evaluate(parse(String(each)).expr, scope), String(each)).flatMap((vars) => block(rest, { vars, parent: scope }, ctx, where));
+  }
+  if (item.if !== undefined) {
+    const test = evaluate(parse(String(item.if)).expr, scope);
+    if (!test || (Array.isArray(test) && test.length === 0)) return [];
+  }
+  if (item.align !== undefined) {
+    const { align, if: _done, ...rest } = item;
+    if (align !== "left" && align !== "center" && align !== "right") throw new Error("align: left, center or right");
+    return aligned(block(rest, scope, ctx, where), align);
+  }
+  if (kind[0] === "row") return [row(item, scope, ctx, where)];
+  if (kind[0] === "text") return text(String(item.text), scope, ctx);
+  if (kind[0] === "body") return blocks(item.body, scope, ctx, `${where}.body`);
+  if (kind[0] === "fields") return [{ kind: "fields", rows: named(item.fields).map(([label, e]) => ({ label, cell: cell(e, scope, ctx) })) }];
+  return [table(item, scope, ctx)];
+}
+
+/** Each entry is one cell: a block, or a list of blocks that stand below each other. */
+function row(item: Map_, scope: Scope, ctx: Ctx, where: string): Block {
+  if (!Array.isArray(item.row) || item.row.length === 0) throw new Error("row: expected a list");
+  const cells: unknown[] = item.row;
+  const widths = (item.widths ?? cells.map(() => 1)) as number[];
+  if (!Array.isArray(widths) || widths.length !== cells.length || widths.some((w) => typeof w !== "number" || w <= 0)) throw new Error(`widths: ${cells.length} numbers above 0 are needed`);
+  const all = widths.reduce((a, b) => a + b, 0);
+  return { kind: "row", cells: cells.map((c, i) => ({ share: widths[i]! / all, blocks: unbroken(blocks(c, scope, ctx, `${where}.row[${i + 1}]`), "row") })) }; // same length, checked above
+}
+
+/** `{Label: expression}` or the short form `[path, path]`, whose labels come from the paths. */
+function named(v: unknown): [string, string][] {
+  if (isMap(v)) return Object.entries(v).map(([k, e]) => [k, String(e)]);
+  if (Array.isArray(v)) return v.map((e) => {
+    const name = String(e).split("|")[0]!.trim().split(".").at(-1)!; // split never answers an empty list
+    return [name.charAt(0).toUpperCase() + name.slice(1), String(e)];
+  });
+  throw new Error("expected {Label: expression} or [path, …]");
+}
+function cell(source: string, scope: Scope, ctx: Ctx): Cell {
+  if (source.includes("{")) return { value: plainText(source, scope, ctx), format: "text" };
+  const { expr, format } = parse(source);
+  return infer(evaluate(expr, scope), format);
+}
+
+function table(item: Map_, scope: Scope, ctx: Ctx): Block {
+  const data = asRows(evaluate(parse(String(item.table)).expr, scope), String(item.table));
+  const defs = named(item.columns ?? Object.keys(data[0] ?? {}));
+  const parsed = defs.map(([, source]) => (source.includes("{") ? undefined : parse(source)));
+  const byPath = new Map(parsed.flatMap((p, i) => (p?.expr.t === "path" ? [[p.expr.p, i] as const] : [])));
+  const rows = data.map((vars) => {
+    const row: Scope = { vars, parent: scope };
+    return defs.map(([, source], i): Cell => {
+      const p = parsed[i];
+      const c = cell(source, row, ctx);
+      const formula = p && isNumeric(c) ? toFormula(p.expr, row, byPath) : undefined;
+      return formula ? { ...c, formula } : c;
+    });
+  });
+  // One column has one number format: a single decimal makes the whole column decimal.
+  defs.forEach((_, i) => {
+    const column = rows.map((r) => r[i]!); // every row has every column
+    if (column.some((c) => c.format === "number")) for (const c of column) if (c.format === "int") c.format = "number";
+  });
+  const sum = item.sum === undefined ? [] : [item.sum].flat().map(String);
+  for (const s of sum) if (!defs.some(([label]) => label === s)) throw new Error(`sum: there is no column "${s}"`);
+  const totals = sum.length === 0 ? undefined : defs.map(([label], i): Cell | undefined => {
+    if (!sum.includes(label)) return undefined;
+    const column = rows.map((r) => r[i]!);
+    if (column.some((c) => c.value !== undefined && !isNumeric(c))) throw new Error(`sum: column "${label}" is not numeric`);
+    return { value: column.reduce((n, c) => n + ((c.value as number | undefined) ?? 0), 0), format: column[0]?.format ?? parsed[i]?.format ?? "int" };
+  });
+  const columns = defs.map(([label], i) => {
+    const cells = [...rows.map((r) => r[i]!), ...(totals?.[i] ? [totals[i]!] : [])];
+    const filled = cells.filter((c) => c.value !== undefined);
+    return { label, numeric: filled.length > 0 && filled.every(isNumeric), weight: Math.min(40, Math.max(8, label.length + 2, ...cells.map((c) => show(c, ctx.theme).length + 2))) };
+  });
+  return { kind: "table", columns, rows, totals, totalLabel: ctx.theme.total };
+}
+
+const fill = (source: string, scope: Scope, ctx: Ctx) => {
+  const { expr, format } = parse(source);
+  return show(infer(evaluate(expr, scope), format), ctx.theme);
+};
+const plainText = (s: string, scope: Scope, ctx: Ctx) => s.replace(/\{([^}]*)\}/g, (_, e: string) => fill(e, scope, ctx));
+
+/** Markdown subset. Structure is read before the data is filled in, so data never becomes markup. */
+function text(source: string, scope: Scope, ctx: Ctx): Block[] {
+  const inline = (s: string): Run[] => {
+    const runs: Run[] = [];
+    let bold = false, italic = false;
+    for (const part of s.split(/(\{[^}]*\}|\*\*|\*)/)) {
+      if (part === "**") bold = !bold;
+      else if (part === "*") italic = !italic;
+      else if (ctx.band && (part === "{page}" || part === "{pages}")) runs.push({ text: "", page: part === "{page}" ? "current" : "total", ...(bold && { bold }), ...(italic && { italic }) });
+      else if (part) runs.push({ text: part.startsWith("{") ? fill(part.slice(1, -1), scope, ctx) : part, ...(bold && { bold }), ...(italic && { italic }) });
+    }
+    return runs;
+  };
+  const out: Block[] = [];
+  let para: string[] = [];
+  const flush = () => { if (para.length) out.push({ kind: "paragraph", runs: inline(para.join("\n")) }); para = []; };
+  for (const line of source.split("\n").map((l) => l.trimEnd())) {
+    const heading = /^(#{1,3}) (.+)$/.exec(line), image = /^!\[([\d.]*)\]\(([^)]+)\)$/.exec(line), item = /^(-|\d+\.) (.+)$/.exec(line);
+    if (heading) { flush(); out.push({ kind: "heading", level: heading[1]!.length, runs: inline(heading[2]!) }); }
+    else if (image) {
+      flush();
+      const loaded = ctx.image(image[2]!);
+      out.push({ kind: "image", image: loaded, mm: image[1] ? Number(image[1]) : (loaded.width * 25.4) / 96 });
+    }
+    else if (line === "---") { flush(); out.push({ kind: "pagebreak" }); }
+    else if (item) {
+      flush();
+      const ordered = item[1] !== "-", last = out.at(-1);
+      if (last?.kind === "list" && last.ordered === ordered) last.items.push(inline(item[2]!));
+      else out.push({ kind: "list", ordered, items: [inline(item[2]!)] });
+    } else if (line === "") flush();
+    else para.push(line);
+  }
+  flush();
+  return out;
+}
