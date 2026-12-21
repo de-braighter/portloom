@@ -5,6 +5,7 @@ import { DatabaseSync } from "node:sqlite";
 import { fileURLToPath } from "node:url";
 import { parse as parseYaml } from "yaml";
 import { NodeBackendContextAdapter } from "./adapters/backend/runtime-context.js";
+import { UsmSseLivePushHub } from "./adapters/backend/sse-live-push.js";
 import {
   GenericSqliteJsonStoreAdapter,
   SqliteUnitOfWorkAdapter,
@@ -104,6 +105,7 @@ export async function startUsmWorkbenchServer(opts: WorkbenchServerOptions): Pro
   });
   const uow = new SqliteUnitOfWorkAdapter(db);
   const outbox = new TransactionalOutboxEffectAdapter(db);
+  const sseHub = new UsmSseLivePushHub();
   const sqlLogs: string[] = [];
 
   const mountedRoutes: MountedRoute[] = [];
@@ -157,6 +159,7 @@ export async function startUsmWorkbenchServer(opts: WorkbenchServerOptions): Pro
       mountedRoutes,
       contextAdapter,
       outbox,
+      sseHub,
       sqlLogs,
       distSrcRoot
     });
@@ -175,6 +178,7 @@ export async function startUsmWorkbenchServer(opts: WorkbenchServerOptions): Pro
     port,
     baseUrl: `http://${host}:${port}`,
     close: async () => {
+      sseHub.closeAll();
       server.closeAllConnections();
       await new Promise<void>((resP, rejP) =>
         server.close((err) => (err ? rejP(err) : resP()))
@@ -234,6 +238,7 @@ async function handleHttp(
     readonly mountedRoutes: readonly MountedRoute[];
     readonly contextAdapter: NodeBackendContextAdapter;
     readonly outbox: TransactionalOutboxEffectAdapter;
+    readonly sseHub: UsmSseLivePushHub;
     readonly sqlLogs: readonly string[];
     readonly distSrcRoot: string;
   }
@@ -241,6 +246,11 @@ async function handleHttp(
   try {
     const method = (req.method ?? "GET").toUpperCase();
     const url = new URL(req.url ?? "/", "http://localhost");
+
+    if (method === "GET" && url.pathname === "/__usm/events") {
+      ctx.sseHub.handleSseSubscribe(req, res);
+      return;
+    }
 
     if (method === "GET" && (url.pathname === "/" || url.pathname === "/index.html")) {
       res.writeHead(200, { "Content-Type": "text/html; charset=utf-8" });
@@ -365,6 +375,21 @@ async function handleHttp(
           sendProblem(res, mapStatus(out.code), out.code, out.message, out.violations);
           return;
         }
+        const machinePlan = m.machine.skeleton.machines[binding.machineId];
+        const stateField = machinePlan?.stateField;
+        const nextState =
+          stateField && typeof out.data[stateField] === "string"
+            ? String(out.data[stateField])
+            : undefined;
+        ctx.sseHub.broadcastMutation({
+          moduleId: m.machine.skeleton.moduleId,
+          bindingId: m.plan.bindingId,
+          modelId: binding.modelId,
+          aggregateId: out.id,
+          version: out.version,
+          state: nextState,
+          source: "http"
+        });
         sendJson(res, m.plan.successStatus, out.data, out.version);
       });
       return;

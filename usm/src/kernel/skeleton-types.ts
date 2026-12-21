@@ -236,6 +236,8 @@ export interface StorageChildTablePlan {
   readonly domainField: string;
   readonly table: string;
   readonly foreignKey: string;
+  readonly columns: readonly StorageColumnPlan[];
+  readonly booleanFields: readonly string[];
   readonly delta: CompiledDeltaPlan;
 }
 

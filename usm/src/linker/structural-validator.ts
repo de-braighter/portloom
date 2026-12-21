@@ -1,0 +1,559 @@
+import type { JsonObj } from "../kernel/skeleton-types.js";
+import { SkeletonCompileError } from "./errors.js";
+
+function levenshtein(a: string, b: string): number {
+  const dp: number[][] = Array.from({ length: a.length + 1 }, () =>
+    Array<number>(b.length + 1).fill(0)
+  );
+  for (let i = 0; i <= a.length; i++) dp[i]![0] = i;
+  for (let j = 0; j <= b.length; j++) dp[0]![j] = j;
+  for (let i = 1; i <= a.length; i++) {
+    for (let j = 1; j <= b.length; j++) {
+      const cost = a[i - 1]?.toLowerCase() === b[j - 1]?.toLowerCase() ? 0 : 1;
+      dp[i]![j] = Math.min(
+        dp[i - 1]![j]! + 1,
+        dp[i]![j - 1]! + 1,
+        dp[i - 1]![j - 1]! + cost
+      );
+    }
+  }
+  return dp[a.length]![b.length]!;
+}
+
+function suggestClosestKey(unknownKey: string, allowed: ReadonlySet<string>): string | undefined {
+  let best: string | undefined;
+  let bestDist = Infinity;
+  for (const candidate of allowed) {
+    const d = levenshtein(unknownKey, candidate);
+    if (d < bestDist && d <= Math.max(2, Math.floor(candidate.length * 0.4))) {
+      bestDist = d;
+      best = candidate;
+    }
+  }
+  return best;
+}
+
+function assertAllowedKeys(
+  obj: unknown,
+  allowed: ReadonlySet<string>,
+  location: string
+): void {
+  if (!obj || typeof obj !== "object" || Array.isArray(obj)) return;
+  for (const key of Object.keys(obj as JsonObj)) {
+    if (!allowed.has(key)) {
+      const suggestion = suggestClosestKey(key, allowed);
+      const hint = suggestion ? ` (did you mean '${suggestion}'?)` : "";
+      throw new SkeletonCompileError(
+        "UNKNOWN_MANIFEST_PROPERTY",
+        `Unknown manifest property '${key}' at '${location}'${hint}`,
+        `${location}.${key}`
+      );
+    }
+  }
+}
+
+const RULE_LIBRARY_ROOT_KEYS = new Set([
+  "$schema",
+  "usmVersion",
+  "kind",
+  "library",
+  "version",
+  "description",
+  "rules",
+  "decisionTables"
+]);
+
+const LIBRARY_RULE_DEF_KEYS = new Set([
+  "description",
+  "params",
+  "returns",
+  "defaultErrorKey",
+  "logic",
+  "tests"
+]);
+
+const DECISION_TABLE_DEF_KEYS = new Set([
+  "description",
+  "$useDecision",
+  "with",
+  "hitPolicy",
+  "inputs",
+  "returns",
+  "defaultResult",
+  "rows",
+  "tests"
+]);
+
+const DECISION_ROW_KEYS = new Set(["id", "annotation", "when", "then"]);
+
+const BACKEND_ROOT_KEYS = new Set([
+  "$schema",
+  "usmVersion",
+  "kind",
+  "module",
+  "description",
+  "ruleLibraries",
+  "contracts",
+  "domain",
+  "rules",
+  "inbound",
+  "outbound"
+]);
+
+const CONTRACT_IMPORT_KEYS = new Set(["openapi", "affordanceField", "versionField"]);
+const RULE_LIB_IMPORT_KEYS = new Set(["source", "version"]);
+const SCHEMA_DELTA_KEYS = new Set(["include", "exclude", "extend", "narrow", "semantics"]);
+const PORT_DELTA_KEYS = new Set([
+  "include",
+  "exclude",
+  "rename",
+  "defaults",
+  "constants",
+  "enumMap",
+  "customMapper"
+]);
+
+const BACKEND_AGGREGATE_KEYS = new Set(["description", "schema", "commands", "stateMachine"]);
+const BACKEND_COMMAND_KEYS = new Set(["$fromOperation", "schema", "delta"]);
+const BACKEND_SM_KEYS = new Set(["stateField", "initial", "createCommand", "states"]);
+const BACKEND_CREATE_CMD_KEYS = new Set([
+  "command",
+  "accessPolicy",
+  "invariants",
+  "patchDelta",
+  "computed",
+  "invokeOutbound",
+  "decide",
+  "emitEvent"
+]);
+const BACKEND_STATE_NODE_KEYS = new Set([
+  "final",
+  "invariants",
+  "frozenFields",
+  "always",
+  "timers",
+  "on"
+]);
+const BACKEND_ALWAYS_KEYS = new Set(["guard", "when", "target", "computed", "emitEvent"]);
+const BACKEND_TIMER_KEYS = new Set(["id", "after", "intent"]);
+const BACKEND_TRANSITION_KEYS = new Set([
+  "command",
+  "target",
+  "decide",
+  "accessPolicy",
+  "guard",
+  "invariants",
+  "patchDelta",
+  "computed",
+  "emitEvent",
+  "invokeOutbound",
+  "customHandler"
+]);
+const DECIDE_BLOCK_KEYS = new Set([
+  "table",
+  "$useDecision",
+  "with",
+  "expr",
+  "traceField",
+  "outcomeField",
+  "branches"
+]);
+const DECIDE_BRANCH_KEYS = new Set(["target", "computed", "emitEvent"]);
+const BACKEND_RULES_KEYS = new Set([
+  "decisionTables",
+  "accessPolicies",
+  "guards",
+  "invariants",
+  "derivations",
+  "readPolicies"
+]);
+const INVARIANT_DEF_KEYS = new Set(["assert", "errorKey", "field", "description"]);
+const READ_POLICY_DEF_KEYS = new Set(["visibleWhen", "mask"]);
+const BACKEND_INBOUND_KEYS = new Set(["openapiBindings", "eventBindings"]);
+const OPENAPI_BINDING_KEYS = new Set([
+  "aggregate",
+  "kind",
+  "transitionIntent",
+  "requestDelta",
+  "responseDelta",
+  "customService"
+]);
+const EVENT_BINDING_KEYS = new Set([
+  "aggregate",
+  "kind",
+  "transitionIntent",
+  "targetIdFrom",
+  "requestDelta"
+]);
+const BACKEND_OUTBOUND_KEYS = new Set(["persistence", "outboxEvents", "externalPorts"]);
+const PERSISTENCE_PLAN_KEYS = new Set([
+  "table",
+  "tenantField",
+  "idStrategy",
+  "camelToSnake",
+  "optimisticLockColumn",
+  "auditColumns",
+  "auditTrail",
+  "flatten",
+  "jsonbColumns",
+  "childTables",
+  "delta",
+  "customAdapter"
+]);
+const CHILD_TABLE_KEYS = new Set(["table", "foreignKey", "delta"]);
+const OUTBOX_EVENT_KEYS = new Set(["topic", "includeDiff", "delta"]);
+const EXTERNAL_PORT_KEYS = new Set(["operation", "requestDelta", "responseDelta"]);
+
+const FRONTEND_ROOT_KEYS = new Set([
+  "$schema",
+  "usmVersion",
+  "kind",
+  "module",
+  "description",
+  "ruleLibraries",
+  "contracts",
+  "models",
+  "rules",
+  "stateMachine",
+  "routes",
+  "surfaces"
+]);
+const FRONTEND_MODEL_KEYS = new Set([
+  "$fromSchema",
+  "$fromOperation",
+  "ephemeral",
+  "properties",
+  "delta"
+]);
+const FRONTEND_RULES_KEYS = new Set([
+  "decisionTables",
+  "guards",
+  "fieldPolicies",
+  "derivations",
+  "readPolicies"
+]);
+const FIELD_POLICY_KEYS = new Set([
+  "visibleWhen",
+  "editableWhen",
+  "requiredWhen",
+  "validWhen",
+  "errorKey"
+]);
+const FRONTEND_SM_KEYS = new Set(["initial", "states"]);
+const FRONTEND_STATE_NODE_KEYS = new Set(["entry", "exit", "always", "on", "states"]);
+const FRONTEND_EXIT_KEYS = new Set(["resetModels"]);
+const FRONTEND_ALWAYS_KEYS = new Set(["guard", "when", "target"]);
+const FRONTEND_INVOKE_KEYS = new Set([
+  "invoke",
+  "params",
+  "inputFrom",
+  "outputTo",
+  "portDelta",
+  "onSuccess"
+]);
+const FRONTEND_TRANSITION_KEYS = new Set([
+  "guard",
+  "affordance",
+  "patch",
+  "resetModel",
+  "invoke",
+  "params",
+  "inputFrom",
+  "outputTo",
+  "portDelta",
+  "target",
+  "decide",
+  "onSuccess"
+]);
+const FRONTEND_AFFORDANCE_KEYS = new Set(["model", "operation"]);
+const FRONTEND_ON_SUCCESS_KEYS = new Set(["notify", "target", "decide"]);
+const ROUTE_BINDING_KEYS = new Set(["path", "state", "paramBindings", "queryBindings"]);
+const SURFACES_ROOT_KEYS = new Set(["root", "overlays"]);
+const SURFACE_NODE_KEYS = new Set([
+  "id",
+  "archetype",
+  "activeInStates",
+  "visibleInStates",
+  "model",
+  "bindPort",
+  "filterModel",
+  "rowIntent",
+  "customComponent",
+  "uiDelta",
+  "triggers",
+  "regions",
+  "content",
+  "steps"
+]);
+const UI_DELTA_KEYS = new Set(["columns", "fields", "hidden", "groups", "widgets"]);
+const TRIGGER_KEYS = new Set(["intent", "role"]);
+
+export function validateRuleLibraryStructure(raw: JsonObj, sourceLabel = "RuleLibrary"): void {
+  assertAllowedKeys(raw, RULE_LIBRARY_ROOT_KEYS, sourceLabel);
+  for (const [rName, rVal] of Object.entries((raw["rules"] as JsonObj | undefined) ?? {})) {
+    assertAllowedKeys(rVal, LIBRARY_RULE_DEF_KEYS, `${sourceLabel}.rules.${rName}`);
+  }
+  for (const [tName, tVal] of Object.entries((raw["decisionTables"] as JsonObj | undefined) ?? {})) {
+    validateDecisionTableStructure(tVal as JsonObj, `${sourceLabel}.decisionTables.${tName}`);
+  }
+}
+
+function validateDecisionTableStructure(rawTable: JsonObj, loc: string): void {
+  assertAllowedKeys(rawTable, DECISION_TABLE_DEF_KEYS, loc);
+  const rows = (rawTable["rows"] as readonly JsonObj[] | undefined) ?? [];
+  for (let i = 0; i < rows.length; i++) {
+    assertAllowedKeys(rows[i], DECISION_ROW_KEYS, `${loc}.rows[${i}]`);
+  }
+}
+
+function validateDecideBlockStructure(rawDecide: JsonObj, loc: string): void {
+  assertAllowedKeys(rawDecide, DECIDE_BLOCK_KEYS, loc);
+  for (const [bKey, bVal] of Object.entries((rawDecide["branches"] as JsonObj | undefined) ?? {})) {
+    assertAllowedKeys(bVal, DECIDE_BRANCH_KEYS, `${loc}.branches.${bKey}`);
+  }
+}
+
+export function validateBackendModuleStructure(raw: JsonObj): void {
+  assertAllowedKeys(raw, BACKEND_ROOT_KEYS, "BackendModule");
+
+  for (const [alias, libVal] of Object.entries((raw["ruleLibraries"] as JsonObj | undefined) ?? {})) {
+    assertAllowedKeys(libVal, RULE_LIB_IMPORT_KEYS, `ruleLibraries.${alias}`);
+  }
+  for (const [alias, cVal] of Object.entries((raw["contracts"] as JsonObj | undefined) ?? {})) {
+    assertAllowedKeys(cVal, CONTRACT_IMPORT_KEYS, `contracts.${alias}`);
+  }
+
+  const domain = (raw["domain"] as JsonObj | undefined) ?? {};
+  assertAllowedKeys(domain, new Set(["aggregates"]), "domain");
+  for (const [aggName, aggVal] of Object.entries((domain["aggregates"] as JsonObj | undefined) ?? {})) {
+    const agg = aggVal as JsonObj;
+    const aggLoc = `domain.aggregates.${aggName}`;
+    assertAllowedKeys(agg, BACKEND_AGGREGATE_KEYS, aggLoc);
+
+    const schemaSpec = (agg["schema"] as JsonObj | undefined) ?? {};
+    if (typeof schemaSpec["$fromSchema"] === "string") {
+      assertAllowedKeys(schemaSpec, new Set(["$fromSchema", "delta"]), `${aggLoc}.schema`);
+      if (schemaSpec["delta"]) {
+        assertAllowedKeys(schemaSpec["delta"], SCHEMA_DELTA_KEYS, `${aggLoc}.schema.delta`);
+      }
+    }
+
+    for (const [cmdName, cmdVal] of Object.entries((agg["commands"] as JsonObj | undefined) ?? {})) {
+      const cmdObj = cmdVal as JsonObj;
+      assertAllowedKeys(cmdObj, BACKEND_COMMAND_KEYS, `${aggLoc}.commands.${cmdName}`);
+      if (cmdObj["delta"]) {
+        assertAllowedKeys(cmdObj["delta"], SCHEMA_DELTA_KEYS, `${aggLoc}.commands.${cmdName}.delta`);
+      }
+    }
+
+    if (agg["stateMachine"] && typeof agg["stateMachine"] === "object") {
+      const sm = agg["stateMachine"] as JsonObj;
+      const smLoc = `${aggLoc}.stateMachine`;
+      assertAllowedKeys(sm, BACKEND_SM_KEYS, smLoc);
+      if (sm["createCommand"] && typeof sm["createCommand"] === "object") {
+        const cc = sm["createCommand"] as JsonObj;
+        assertAllowedKeys(cc, BACKEND_CREATE_CMD_KEYS, `${smLoc}.createCommand`);
+        if (cc["patchDelta"]) {
+          assertAllowedKeys(cc["patchDelta"], PORT_DELTA_KEYS, `${smLoc}.createCommand.patchDelta`);
+        }
+        if (cc["decide"] && typeof cc["decide"] === "object") {
+          validateDecideBlockStructure(cc["decide"] as JsonObj, `${smLoc}.createCommand.decide`);
+        }
+      }
+      for (const [stName, stVal] of Object.entries((sm["states"] as JsonObj | undefined) ?? {})) {
+        const stObj = (stVal as JsonObj | undefined) ?? {};
+        const stLoc = `${smLoc}.states.${stName}`;
+        assertAllowedKeys(stObj, BACKEND_STATE_NODE_KEYS, stLoc);
+        for (let i = 0; i < ((stObj["always"] as readonly JsonObj[] | undefined) ?? []).length; i++) {
+          assertAllowedKeys((stObj["always"] as readonly JsonObj[])[i], BACKEND_ALWAYS_KEYS, `${stLoc}.always[${i}]`);
+        }
+        for (let i = 0; i < ((stObj["timers"] as readonly JsonObj[] | undefined) ?? []).length; i++) {
+          assertAllowedKeys((stObj["timers"] as readonly JsonObj[])[i], BACKEND_TIMER_KEYS, `${stLoc}.timers[${i}]`);
+        }
+        for (const [intent, trVal] of Object.entries((stObj["on"] as JsonObj | undefined) ?? {})) {
+          const trObj = trVal as JsonObj;
+          const trLoc = `${stLoc}.on.${intent}`;
+          assertAllowedKeys(trObj, BACKEND_TRANSITION_KEYS, trLoc);
+          if (trObj["patchDelta"]) {
+            assertAllowedKeys(trObj["patchDelta"], PORT_DELTA_KEYS, `${trLoc}.patchDelta`);
+          }
+          if (trObj["decide"] && typeof trObj["decide"] === "object") {
+            validateDecideBlockStructure(trObj["decide"] as JsonObj, `${trLoc}.decide`);
+          }
+        }
+      }
+    }
+  }
+
+  if (raw["rules"] && typeof raw["rules"] === "object") {
+    const rules = raw["rules"] as JsonObj;
+    assertAllowedKeys(rules, BACKEND_RULES_KEYS, "rules");
+    for (const [tName, tVal] of Object.entries((rules["decisionTables"] as JsonObj | undefined) ?? {})) {
+      validateDecisionTableStructure(tVal as JsonObj, `rules.decisionTables.${tName}`);
+    }
+    for (const [invName, invVal] of Object.entries((rules["invariants"] as JsonObj | undefined) ?? {})) {
+      assertAllowedKeys(invVal, INVARIANT_DEF_KEYS, `rules.invariants.${invName}`);
+    }
+    for (const [rpName, rpVal] of Object.entries((rules["readPolicies"] as JsonObj | undefined) ?? {})) {
+      assertAllowedKeys(rpVal, READ_POLICY_DEF_KEYS, `rules.readPolicies.${rpName}`);
+    }
+  }
+
+  if (raw["inbound"] && typeof raw["inbound"] === "object") {
+    const inbound = raw["inbound"] as JsonObj;
+    assertAllowedKeys(inbound, BACKEND_INBOUND_KEYS, "inbound");
+    for (const [pRef, bVal] of Object.entries((inbound["openapiBindings"] as JsonObj | undefined) ?? {})) {
+      const bObj = bVal as JsonObj;
+      assertAllowedKeys(bObj, OPENAPI_BINDING_KEYS, `inbound.openapiBindings.${pRef}`);
+      if (bObj["requestDelta"]) assertAllowedKeys(bObj["requestDelta"], PORT_DELTA_KEYS, `inbound.openapiBindings.${pRef}.requestDelta`);
+      if (bObj["responseDelta"]) assertAllowedKeys(bObj["responseDelta"], PORT_DELTA_KEYS, `inbound.openapiBindings.${pRef}.responseDelta`);
+    }
+    for (const [eName, eVal] of Object.entries((inbound["eventBindings"] as JsonObj | undefined) ?? {})) {
+      const eObj = eVal as JsonObj;
+      assertAllowedKeys(eObj, EVENT_BINDING_KEYS, `inbound.eventBindings.${eName}`);
+      if (eObj["requestDelta"]) assertAllowedKeys(eObj["requestDelta"], PORT_DELTA_KEYS, `inbound.eventBindings.${eName}.requestDelta`);
+    }
+  }
+
+  if (raw["outbound"] && typeof raw["outbound"] === "object") {
+    const outbound = raw["outbound"] as JsonObj;
+    assertAllowedKeys(outbound, BACKEND_OUTBOUND_KEYS, "outbound");
+    for (const [aggName, pVal] of Object.entries((outbound["persistence"] as JsonObj | undefined) ?? {})) {
+      const pObj = pVal as JsonObj;
+      const pLoc = `outbound.persistence.${aggName}`;
+      assertAllowedKeys(pObj, PERSISTENCE_PLAN_KEYS, pLoc);
+      if (pObj["delta"]) assertAllowedKeys(pObj["delta"], PORT_DELTA_KEYS, `${pLoc}.delta`);
+      for (const [cField, cVal] of Object.entries((pObj["childTables"] as JsonObj | undefined) ?? {})) {
+        const cObj = cVal as JsonObj;
+        assertAllowedKeys(cObj, CHILD_TABLE_KEYS, `${pLoc}.childTables.${cField}`);
+        if (cObj["delta"]) assertAllowedKeys(cObj["delta"], PORT_DELTA_KEYS, `${pLoc}.childTables.${cField}.delta`);
+      }
+    }
+    for (const [evId, evVal] of Object.entries((outbound["outboxEvents"] as JsonObj | undefined) ?? {})) {
+      const evObj = evVal as JsonObj;
+      assertAllowedKeys(evObj, OUTBOX_EVENT_KEYS, `outbound.outboxEvents.${evId}`);
+      if (evObj["delta"]) assertAllowedKeys(evObj["delta"], PORT_DELTA_KEYS, `outbound.outboxEvents.${evId}.delta`);
+    }
+    for (const [extId, extVal] of Object.entries((outbound["externalPorts"] as JsonObj | undefined) ?? {})) {
+      const extObj = extVal as JsonObj;
+      assertAllowedKeys(extObj, EXTERNAL_PORT_KEYS, `outbound.externalPorts.${extId}`);
+      if (extObj["requestDelta"]) assertAllowedKeys(extObj["requestDelta"], PORT_DELTA_KEYS, `outbound.externalPorts.${extId}.requestDelta`);
+      if (extObj["responseDelta"]) assertAllowedKeys(extObj["responseDelta"], PORT_DELTA_KEYS, `outbound.externalPorts.${extId}.responseDelta`);
+    }
+  }
+}
+
+export function validateFrontendModuleStructure(raw: JsonObj): void {
+  assertAllowedKeys(raw, FRONTEND_ROOT_KEYS, "FrontendModule");
+
+  for (const [alias, libVal] of Object.entries((raw["ruleLibraries"] as JsonObj | undefined) ?? {})) {
+    assertAllowedKeys(libVal, RULE_LIB_IMPORT_KEYS, `ruleLibraries.${alias}`);
+  }
+  for (const [alias, cVal] of Object.entries((raw["contracts"] as JsonObj | undefined) ?? {})) {
+    assertAllowedKeys(cVal, CONTRACT_IMPORT_KEYS, `contracts.${alias}`);
+  }
+  for (const [mName, mVal] of Object.entries((raw["models"] as JsonObj | undefined) ?? {})) {
+    const mObj = mVal as JsonObj;
+    assertAllowedKeys(mObj, FRONTEND_MODEL_KEYS, `models.${mName}`);
+    if (mObj["delta"]) assertAllowedKeys(mObj["delta"], SCHEMA_DELTA_KEYS, `models.${mName}.delta`);
+  }
+
+  if (raw["rules"] && typeof raw["rules"] === "object") {
+    const rules = raw["rules"] as JsonObj;
+    assertAllowedKeys(rules, FRONTEND_RULES_KEYS, "rules");
+    for (const [tName, tVal] of Object.entries((rules["decisionTables"] as JsonObj | undefined) ?? {})) {
+      validateDecisionTableStructure(tVal as JsonObj, `rules.decisionTables.${tName}`);
+    }
+    for (const [fpKey, fpVal] of Object.entries((rules["fieldPolicies"] as JsonObj | undefined) ?? {})) {
+      assertAllowedKeys(fpVal, FIELD_POLICY_KEYS, `rules.fieldPolicies.${fpKey}`);
+    }
+  }
+
+  if (raw["stateMachine"] && typeof raw["stateMachine"] === "object") {
+    const sm = raw["stateMachine"] as JsonObj;
+    assertAllowedKeys(sm, FRONTEND_SM_KEYS, "stateMachine");
+    validateFrontendStateMap((sm["states"] as JsonObj | undefined) ?? {}, "stateMachine.states");
+  }
+
+  const routes = (raw["routes"] as readonly JsonObj[] | undefined) ?? [];
+  for (let i = 0; i < routes.length; i++) {
+    assertAllowedKeys(routes[i], ROUTE_BINDING_KEYS, `routes[${i}]`);
+  }
+
+  if (raw["surfaces"] && typeof raw["surfaces"] === "object") {
+    const surf = raw["surfaces"] as JsonObj;
+    assertAllowedKeys(surf, SURFACES_ROOT_KEYS, "surfaces");
+    if (surf["root"] && typeof surf["root"] === "object") {
+      validateSurfaceNode(surf["root"] as JsonObj, "surfaces.root");
+    }
+    const overlays = (surf["overlays"] as readonly JsonObj[] | undefined) ?? [];
+    for (let i = 0; i < overlays.length; i++) {
+      validateSurfaceNode(overlays[i]!, `surfaces.overlays[${i}]`);
+    }
+  }
+}
+
+function validateFrontendStateMap(statesObj: JsonObj, locPrefix: string): void {
+  for (const [stName, stVal] of Object.entries(statesObj)) {
+    const stObj = (stVal as JsonObj | undefined) ?? {};
+    const stLoc = `${locPrefix}.${stName}`;
+    assertAllowedKeys(stObj, FRONTEND_STATE_NODE_KEYS, stLoc);
+
+    const entries = (stObj["entry"] as readonly JsonObj[] | undefined) ?? [];
+    for (let i = 0; i < entries.length; i++) {
+      assertAllowedKeys(entries[i], FRONTEND_INVOKE_KEYS, `${stLoc}.entry[${i}]`);
+    }
+    if (stObj["exit"] && typeof stObj["exit"] === "object") {
+      assertAllowedKeys(stObj["exit"], FRONTEND_EXIT_KEYS, `${stLoc}.exit`);
+    }
+    const alwaysList = (stObj["always"] as readonly JsonObj[] | undefined) ?? [];
+    for (let i = 0; i < alwaysList.length; i++) {
+      assertAllowedKeys(alwaysList[i], FRONTEND_ALWAYS_KEYS, `${stLoc}.always[${i}]`);
+    }
+    for (const [intent, trVal] of Object.entries((stObj["on"] as JsonObj | undefined) ?? {})) {
+      const trObj = trVal as JsonObj;
+      const trLoc = `${stLoc}.on.${intent}`;
+      assertAllowedKeys(trObj, FRONTEND_TRANSITION_KEYS, trLoc);
+      if (trObj["affordance"]) assertAllowedKeys(trObj["affordance"], FRONTEND_AFFORDANCE_KEYS, `${trLoc}.affordance`);
+      if (trObj["portDelta"]) assertAllowedKeys(trObj["portDelta"], PORT_DELTA_KEYS, `${trLoc}.portDelta`);
+      if (trObj["decide"] && typeof trObj["decide"] === "object") {
+        validateDecideBlockStructure(trObj["decide"] as JsonObj, `${trLoc}.decide`);
+      }
+      if (trObj["onSuccess"] && typeof trObj["onSuccess"] === "object") {
+        const os = trObj["onSuccess"] as JsonObj;
+        assertAllowedKeys(os, FRONTEND_ON_SUCCESS_KEYS, `${trLoc}.onSuccess`);
+        if (os["decide"] && typeof os["decide"] === "object") {
+          validateDecideBlockStructure(os["decide"] as JsonObj, `${trLoc}.onSuccess.decide`);
+        }
+      }
+    }
+    if (stObj["states"] && typeof stObj["states"] === "object") {
+      validateFrontendStateMap(stObj["states"] as JsonObj, `${stLoc}.states`);
+    }
+  }
+}
+
+function validateSurfaceNode(node: JsonObj, loc: string): void {
+  assertAllowedKeys(node, SURFACE_NODE_KEYS, loc);
+  if (node["uiDelta"] && typeof node["uiDelta"] === "object") {
+    assertAllowedKeys(node["uiDelta"], UI_DELTA_KEYS, `${loc}.uiDelta`);
+  }
+  const triggers = (node["triggers"] as readonly JsonObj[] | undefined) ?? [];
+  for (let i = 0; i < triggers.length; i++) {
+    assertAllowedKeys(triggers[i], TRIGGER_KEYS, `${loc}.triggers[${i}]`);
+  }
+  for (const [rKey, rVal] of Object.entries((node["regions"] as JsonObj | undefined) ?? {})) {
+    validateSurfaceNode(rVal as JsonObj, `${loc}.regions.${rKey}`);
+  }
+  if (node["content"] && typeof node["content"] === "object") {
+    validateSurfaceNode(node["content"] as JsonObj, `${loc}.content`);
+  }
+  const steps = (node["steps"] as readonly JsonObj[] | undefined) ?? [];
+  for (let i = 0; i < steps.length; i++) {
+    const st = steps[i]!;
+    assertAllowedKeys(st, new Set(["state", "content", "triggers"]), `${loc}.steps[${i}]`);
+    if (st["content"] && typeof st["content"] === "object") {
+      validateSurfaceNode(st["content"] as JsonObj, `${loc}.steps[${i}].content`);
+    }
+  }
+}

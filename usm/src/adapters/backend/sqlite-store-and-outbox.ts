@@ -17,6 +17,7 @@ import type {
   ApplicationSkeleton,
   CompiledModelPlan,
   JsonObj,
+  StorageChildTablePlan,
   StorageColumnPlan,
   StorageTablePlan
 } from "../../kernel/skeleton-types.js";
@@ -47,6 +48,20 @@ export function generateSchemaDdl(skeleton: ApplicationSkeleton): string[] {
       colDefs.push(`"updated_at" TEXT NOT NULL`);
     }
     statements.push(`CREATE TABLE IF NOT EXISTS ${quoteIdent(plan.table)} (${colDefs.join(", ")})`);
+
+    for (const ct of plan.childTables) {
+      const ctDefs: string[] = [
+        `${quoteIdent(ct.foreignKey)} TEXT NOT NULL`,
+        `"_row_idx" INTEGER NOT NULL`
+      ];
+      for (const cCol of ct.columns) {
+        const cSqlType =
+          cCol.sqlKind === "INTEGER" ? "INTEGER" : cCol.sqlKind === "REAL" ? "REAL" : "TEXT";
+        ctDefs.push(`${quoteIdent(cCol.columnName)} ${cSqlType}`);
+      }
+      ctDefs.push(`PRIMARY KEY (${quoteIdent(ct.foreignKey)}, "_row_idx")`);
+      statements.push(`CREATE TABLE IF NOT EXISTS ${quoteIdent(ct.table)} (${ctDefs.join(", ")})`);
+    }
   }
 
   statements.push(
@@ -60,7 +75,10 @@ export function generateSchemaDdl(skeleton: ApplicationSkeleton): string[] {
       "principal_subject" TEXT NOT NULL,
       "payload_json" TEXT NOT NULL,
       "created_at" TEXT NOT NULL,
-      "published_at" TEXT
+      "published_at" TEXT,
+      "attempt_count" INTEGER NOT NULL DEFAULT 0,
+      "last_error" TEXT,
+      "quarantined_at" TEXT
     )`,
     `CREATE TABLE IF NOT EXISTS "usm_audit_log" (
       "id" TEXT PRIMARY KEY,
@@ -85,7 +103,10 @@ export function generateSchemaDdl(skeleton: ApplicationSkeleton): string[] {
       "due_at" TEXT NOT NULL,
       "created_at" TEXT NOT NULL,
       "cancelled_at" TEXT,
-      "fired_at" TEXT
+      "fired_at" TEXT,
+      "attempt_count" INTEGER NOT NULL DEFAULT 0,
+      "last_error" TEXT,
+      "quarantined_at" TEXT
     )`,
     `CREATE TABLE IF NOT EXISTS "usm_processed_events" (
       "dedup_key" TEXT PRIMARY KEY,
@@ -93,6 +114,28 @@ export function generateSchemaDdl(skeleton: ApplicationSkeleton): string[] {
       "target_module" TEXT NOT NULL,
       "binding_id" TEXT NOT NULL,
       "processed_at" TEXT NOT NULL
+    )`,
+    `CREATE TABLE IF NOT EXISTS "usm_dead_letters" (
+      "id" TEXT PRIMARY KEY,
+      "source_kind" TEXT NOT NULL,
+      "source_id" TEXT NOT NULL,
+      "module_id" TEXT NOT NULL,
+      "binding_id" TEXT NOT NULL,
+      "target_id" TEXT,
+      "payload_json" TEXT NOT NULL,
+      "error_code" TEXT NOT NULL,
+      "error_message" TEXT NOT NULL,
+      "attempts" INTEGER NOT NULL,
+      "quarantined_at" TEXT NOT NULL,
+      "replayed_at" TEXT
+    )`,
+    `CREATE TABLE IF NOT EXISTS "usm_idempotency_keys" (
+      "idempotency_key" TEXT PRIMARY KEY,
+      "request_fingerprint" TEXT NOT NULL,
+      "status_code" INTEGER NOT NULL,
+      "etag_version" INTEGER,
+      "response_json" TEXT NOT NULL,
+      "created_at" TEXT NOT NULL
     )`
   );
 
@@ -161,6 +204,20 @@ export class GenericSqliteJsonStoreAdapter implements StateStorePort {
         throw new Error(
           `Boot DB check failed: missing optimistic lock column '${plan.table}.${plan.optimisticLockColumn}'`
         );
+      }
+      for (const ct of plan.childTables) {
+        const ctRows = this.db
+          .prepare(`PRAGMA table_info(${quoteIdent(ct.table)})`)
+          .all() as { name: string }[];
+        if (ctRows.length === 0) {
+          throw new Error(`Boot DB check failed: child table '${ct.table}' does not exist`);
+        }
+        const ctCols = new Set(ctRows.map((r) => r.name));
+        for (const reqCol of [ct.foreignKey, "_row_idx", ...ct.columns.map((c) => c.columnName)]) {
+          if (!ctCols.has(reqCol)) {
+            throw new Error(`Boot DB check failed: missing column '${ct.table}.${reqCol}'`);
+          }
+        }
       }
     }
   }
@@ -293,6 +350,9 @@ export class GenericSqliteJsonStoreAdapter implements StateStorePort {
       const insertSql = `INSERT INTO ${quoteIdent(plan.table)} (${colNames.join(", ")}) VALUES (${placeholders.join(", ")})`;
       this.executedSqlLog.push(insertSql);
       this.db.prepare(insertSql).run(...values);
+      for (const ct of plan.childTables) {
+        this.replaceChildRows(ct, id, nextData[ct.domainField]);
+      }
       if (plan.auditTrail && audit) {
         this.appendAuditEntry(model, id, 1, diff, audit);
       }
@@ -327,6 +387,11 @@ export class GenericSqliteJsonStoreAdapter implements StateStorePort {
     const res = this.db.prepare(updateSql).run(...values);
     if (Number(res.changes) === 0) {
       throw new OptimisticLockConflictError(model, id, expectedVersion);
+    }
+    for (const ct of plan.childTables) {
+      if (changedKeys.has(ct.domainField)) {
+        this.replaceChildRows(ct, id, nextData[ct.domainField]);
+      }
     }
     if (plan.auditTrail && audit) {
       this.appendAuditEntry(model, id, nextVersion, diff, audit);
@@ -367,12 +432,21 @@ export class GenericSqliteJsonStoreAdapter implements StateStorePort {
       if (Number(res.changes) === 0) {
         throw new OptimisticLockConflictError(model, id, expectedVersion);
       }
+      for (const ct of plan.childTables) {
+        this.db.prepare(`DELETE FROM ${quoteIdent(ct.table)} WHERE ${quoteIdent(ct.foreignKey)} = ?`).run(id);
+      }
       return true;
     }
     const sql = `DELETE FROM ${quoteIdent(plan.table)} WHERE ${quoteIdent(plan.idColumn)} = ?`;
     this.executedSqlLog.push(sql);
     const res = this.db.prepare(sql).run(id);
-    return Number(res.changes) > 0;
+    if (Number(res.changes) > 0) {
+      for (const ct of plan.childTables) {
+        this.db.prepare(`DELETE FROM ${quoteIdent(ct.table)} WHERE ${quoteIdent(ct.foreignKey)} = ?`).run(id);
+      }
+      return true;
+    }
+    return false;
   }
 
   private appendAuditEntry(
@@ -444,7 +518,64 @@ export class GenericSqliteJsonStoreAdapter implements StateStorePort {
 
     const id = String(row[plan.idColumn]);
     const version = Number(row[plan.optimisticLockColumn] ?? 1);
+    for (const ct of plan.childTables) {
+      data[ct.domainField] = this.loadChildRows(ct, id);
+    }
     return { id, data, version };
+  }
+
+  private replaceChildRows(ct: StorageChildTablePlan, parentId: string, rawItems: unknown): void {
+    const delSql = `DELETE FROM ${quoteIdent(ct.table)} WHERE ${quoteIdent(ct.foreignKey)} = ?`;
+    this.executedSqlLog.push(delSql);
+    this.db.prepare(delSql).run(parentId);
+
+    const items = Array.isArray(rawItems) ? (rawItems as readonly JsonObj[]) : [];
+    if (items.length === 0) return;
+
+    const colNames = [
+      quoteIdent(ct.foreignKey),
+      `"_row_idx"`,
+      ...ct.columns.map((c) => quoteIdent(c.columnName))
+    ];
+    const placeholders = colNames.map(() => "?").join(", ");
+    const insSql = `INSERT INTO ${quoteIdent(ct.table)} (${colNames.join(", ")}) VALUES (${placeholders})`;
+    const stmt = this.db.prepare(insSql);
+    const boolSet = new Set(ct.booleanFields);
+
+    for (let idx = 0; idx < items.length; idx++) {
+      const item = items[idx] ?? {};
+      const rowVals: SQLInputValue[] = [parentId, idx];
+      for (const cCol of ct.columns) {
+        const v = getPathValue(item, cCol.sourcePath);
+        if (v === undefined || v === null) rowVals.push(null);
+        else if (cCol.sqlKind === "JSON") rowVals.push(JSON.stringify(v));
+        else if (boolSet.has(cCol.domainField) || typeof v === "boolean") rowVals.push(v ? 1 : 0);
+        else if (typeof v === "number" || typeof v === "string") rowVals.push(v);
+        else rowVals.push(JSON.stringify(v));
+      }
+      this.executedSqlLog.push(insSql);
+      stmt.run(...rowVals);
+    }
+  }
+
+  private loadChildRows(ct: StorageChildTablePlan, parentId: string): JsonObj[] {
+    const selSql = `SELECT * FROM ${quoteIdent(ct.table)} WHERE ${quoteIdent(ct.foreignKey)} = ? ORDER BY "_row_idx" ASC`;
+    this.executedSqlLog.push(selSql);
+    const rows = this.db.prepare(selSql).all(parentId) as Record<string, unknown>[];
+    const boolSet = new Set(ct.booleanFields);
+
+    return rows.map((r) => {
+      const item: JsonObj = {};
+      for (const cCol of ct.columns) {
+        const raw = r[cCol.columnName];
+        if (raw === null || raw === undefined) continue;
+        let parsed: unknown = raw;
+        if (cCol.sqlKind === "JSON" && typeof raw === "string") parsed = JSON.parse(raw);
+        else if (boolSet.has(cCol.domainField)) parsed = Number(raw) !== 0;
+        setPathValue(item, cCol.sourcePath, parsed);
+      }
+      return item;
+    });
   }
 }
 
@@ -492,7 +623,9 @@ export class TransactionalOutboxEffectAdapter implements EffectOutPort {
 
   readPendingOutbox(): OutboxEntry[] {
     const rows = this.db
-      .prepare(`SELECT * FROM "usm_outbox" WHERE "published_at" IS NULL ORDER BY "created_at" ASC`)
+      .prepare(
+        `SELECT * FROM "usm_outbox" WHERE "published_at" IS NULL AND "quarantined_at" IS NULL ORDER BY "created_at" ASC`
+      )
       .all() as Record<string, unknown>[];
     return rows.map((r) => ({
       id: String(r["id"]),

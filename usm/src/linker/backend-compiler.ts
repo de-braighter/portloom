@@ -42,6 +42,7 @@ import {
   toHttpCallPlan,
   type ParsedOpenApiContract
 } from "./schema-folder.js";
+import { validateBackendModuleStructure } from "./structural-validator.js";
 
 export function camelToSnakeCase(input: string): string {
   return input.replace(/([a-z0-9])([A-Z])/g, "$1_$2").toLowerCase();
@@ -57,6 +58,7 @@ export function compileBackendModule(
   if (raw["usmVersion"] !== "1.0" || raw["kind"] !== "BackendModule" || !moduleId) {
     throw new SkeletonCompileError("INVALID_MODULE_HEADER", "Invalid BackendModule header");
   }
+  validateBackendModuleStructure(raw);
 
   const requiredExtensions = new Set<string>();
   const requiredEffectPorts = new Set<string>();
@@ -1283,18 +1285,45 @@ function compileStorageTablePlan(
   const columnByDomainField: Record<string, StorageColumnPlan> = {};
 
   for (const [srcPath, colName] of Object.entries(rawFlatten)) {
+    const pathParts = srcPath.split(".");
+    let leafDesc: CompiledFieldDescriptor | undefined = fields[pathParts[0]!];
+    for (let i = 1; i < pathParts.length; i++) {
+      leafDesc = leafDesc?.properties?.[pathParts[i]!];
+    }
+    const flatKind: StorageColumnPlan["sqlKind"] =
+      leafDesc?.type === "integer" || leafDesc?.type === "boolean"
+        ? "INTEGER"
+        : leafDesc?.type === "number"
+          ? "REAL"
+          : "TEXT";
     const col: StorageColumnPlan = {
       domainField: srcPath,
       columnName: String(colName),
-      sqlKind: "TEXT",
+      sqlKind: flatKind,
       sourcePath: srcPath
     };
     columns.push(col);
     columnByDomainField[srcPath] = col;
   }
 
+  const flattenedRoots = new Set(
+    Object.keys(rawFlatten)
+      .filter((p) => p.includes("."))
+      .map((p) => p.split(".")[0]!)
+  );
+
   for (const [fieldName, desc] of Object.entries(fields)) {
     if (excluded.has(fieldName) || Object.hasOwn(rawChildTables, fieldName)) continue;
+    // If all sub-properties of an object field were explicitly flattened, skip duplicate JSON column unless in jsonbColumns
+    if (
+      desc.type === "object" &&
+      flattenedRoots.has(fieldName) &&
+      !jsonSet.has(fieldName) &&
+      desc.properties &&
+      Object.keys(desc.properties).every((sub) => Object.hasOwn(rawFlatten, `${fieldName}.${sub}`))
+    ) {
+      continue;
+    }
     const explicitCol = typeof deltaRenames[fieldName] === "string"
       ? (deltaRenames[fieldName] as string)
       : undefined;
@@ -1319,15 +1348,58 @@ function compileStorageTablePlan(
   }
 
   const childTables = Object.entries(rawChildTables).map(([domainField, ctRawVal]) => {
+    const fieldDesc = fields[domainField];
+    if (!fieldDesc || fieldDesc.type !== "array") {
+      throw new SkeletonCompileError(
+        "UNKNOWN_VAR_PATH",
+        `childTables.${domainField} on '${modelId}' must reference an array field on the aggregate`,
+        `outbound.persistence.${modelId}.childTables.${domainField}`
+      );
+    }
     const ctRaw = ctRawVal as JsonObj;
-    const itemProps = fields[domainField]?.items?.properties ?? {};
+    const itemProps = fieldDesc.items?.properties ?? {};
+    const ctDeltaRaw = ctRaw["delta"] as JsonObj | undefined;
+    const ctRenames = (ctDeltaRaw?.["rename"] as JsonObj | undefined) ?? {};
+    const ctExcluded = new Set(
+      Array.isArray(ctDeltaRaw?.["exclude"]) ? (ctDeltaRaw["exclude"] as readonly string[]) : []
+    );
+    const childCols: StorageColumnPlan[] = [];
+    const booleanFields: string[] = [];
+
+    for (const [itemField, itemDesc] of Object.entries(itemProps)) {
+      if (ctExcluded.has(itemField)) continue;
+      if (itemDesc.type === "boolean") booleanFields.push(itemField);
+      const colName =
+        typeof ctRenames[itemField] === "string"
+          ? String(ctRenames[itemField])
+          : camelToSnake
+            ? camelToSnakeCase(itemField)
+            : itemField;
+      const sqlKind: StorageColumnPlan["sqlKind"] =
+        itemDesc.type === "array" || itemDesc.type === "object"
+          ? "JSON"
+          : itemDesc.type === "integer" || itemDesc.type === "boolean"
+            ? "INTEGER"
+            : itemDesc.type === "number"
+              ? "REAL"
+              : "TEXT";
+      childCols.push({
+        domainField: itemField,
+        columnName: colName,
+        sqlKind,
+        sourcePath: itemField
+      });
+    }
+
     return {
       domainField,
       table: String(ctRaw["table"]),
       foreignKey: String(ctRaw["foreignKey"]),
+      columns: childCols,
+      booleanFields,
       delta: compilePortDeltaPlan(
         Object.keys(itemProps),
-        ctRaw["delta"] as JsonObj | undefined,
+        ctDeltaRaw,
         requiredExtensions
       )
     };

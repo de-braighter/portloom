@@ -1,5 +1,6 @@
 export * from "./kernel/index.js";
 export * from "./linker/index.js";
+export * from "./linker/structural-validator.js";
 export * from "./linker/diagram-generator.js";
 export * from "./adapters/common/in-memory-adapters.js";
 export * from "./adapters/backend/runtime-context.js";
@@ -9,6 +10,7 @@ export * from "./adapters/backend/postgres-jsonb-store.js";
 export * from "./adapters/backend/observability.js";
 export * from "./adapters/backend/oidc-jwks-security.js";
 export * from "./adapters/backend/external-openapi-adapter.js";
+export * from "./adapters/backend/sse-live-push.js";
 export * from "./adapters/backend/openapi-http-server.js";
 export * from "./adapters/frontend/reactive-snapshot-store.js";
 export * from "./adapters/frontend/openapi-fetch-adapter.js";

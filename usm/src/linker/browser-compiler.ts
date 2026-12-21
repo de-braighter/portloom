@@ -6,6 +6,7 @@ import { compileAndVerifyRuleLibrary, type ValidatedRuleLibrary } from "./rule-l
 import { parseOpenApiContract, type ParsedOpenApiContract } from "./schema-folder.js";
 
 export * from "./errors.js";
+export * from "./structural-validator.js";
 export * from "./decision-table-compiler.js";
 export * from "./rule-library.js";
 export * from "./schema-folder.js";

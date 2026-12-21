@@ -17,6 +17,7 @@ import type {
   ApplicationSkeleton,
   CompiledModelPlan,
   JsonObj,
+  StorageChildTablePlan,
   StorageColumnPlan,
   StorageTablePlan
 } from "../../kernel/skeleton-types.js";
@@ -83,6 +84,31 @@ export function generatePostgresDdl(skeleton: ApplicationSkeleton, schemaName = 
     statements.push(
       `CREATE TABLE IF NOT EXISTS ${qSchema}.${quotePgIdent(plan.table)} (${colDefs.join(", ")})`
     );
+
+    for (const ct of plan.childTables) {
+      const boolSet = new Set(ct.booleanFields);
+      const ctDefs: string[] = [
+        `${quotePgIdent(ct.foreignKey)} TEXT NOT NULL REFERENCES ${qSchema}.${quotePgIdent(plan.table)}(${quotePgIdent(plan.idColumn)}) ON DELETE CASCADE`,
+        `"_row_idx" INTEGER NOT NULL`
+      ];
+      for (const cCol of ct.columns) {
+        const pgType =
+          cCol.sqlKind === "JSON"
+            ? "JSONB"
+            : boolSet.has(cCol.domainField)
+              ? "BOOLEAN"
+              : cCol.sqlKind === "INTEGER"
+                ? "BIGINT"
+                : cCol.sqlKind === "REAL"
+                  ? "DOUBLE PRECISION"
+                  : "TEXT";
+        ctDefs.push(`${quotePgIdent(cCol.columnName)} ${pgType}`);
+      }
+      ctDefs.push(`PRIMARY KEY (${quotePgIdent(ct.foreignKey)}, "_row_idx")`);
+      statements.push(
+        `CREATE TABLE IF NOT EXISTS ${qSchema}.${quotePgIdent(ct.table)} (${ctDefs.join(", ")})`
+      );
+    }
   }
 
   statements.push(
@@ -211,7 +237,12 @@ export class GenericPostgresJsonbStoreAdapter implements StateStorePort {
     const sql = `SELECT * FROM ${this.qSchema}.${quotePgIdent(plan.table)} WHERE ${quotePgIdent(plan.idColumn)} = $1`;
     const res = await this.runQuery(sql, [id]);
     const row = res.rows[0];
-    return row ? this.hydrateRow(plan, row) : null;
+    if (!row) return null;
+    const record = this.hydrateRow(plan, row);
+    for (const ct of plan.childTables) {
+      record.data[ct.domainField] = await this.loadPgChildRows(ct, record.id);
+    }
+    return record;
   }
 
   async search(model: string, criteria: SearchCriteria): Promise<SearchPage<StoredRecord>> {
@@ -302,11 +333,20 @@ export class GenericPostgresJsonbStoreAdapter implements StateStorePort {
     const dataSql = `SELECT * FROM ${this.qSchema}.${quotePgIdent(plan.table)}${whereSql} ORDER BY ${quotePgIdent(sortCol)} ${sortDir} LIMIT ${limitParam} OFFSET ${offsetParam}`;
     const rowsRes = await this.runQuery(dataSql, dataValues);
 
+    const hydratedList: StoredRecord[] = [];
+    for (const r of rowsRes.rows) {
+      const rec = this.hydrateRow(plan, r);
+      for (const ct of plan.childTables) {
+        rec.data[ct.domainField] = await this.loadPgChildRows(ct, rec.id);
+      }
+      hydratedList.push(rec);
+    }
+
     return {
       pageNumber,
       pageSize,
       totalCount,
-      data: rowsRes.rows.map((r) => this.hydrateRow(plan, r))
+      data: hydratedList
     };
   }
 
@@ -344,6 +384,9 @@ export class GenericPostgresJsonbStoreAdapter implements StateStorePort {
 
       const insertSql = `INSERT INTO ${this.qSchema}.${quotePgIdent(plan.table)} (${colNames.join(", ")}) VALUES (${placeholders.join(", ")})`;
       await this.runQuery(insertSql, values);
+      for (const ct of plan.childTables) {
+        await this.replacePgChildRows(ct, id, nextData[ct.domainField]);
+      }
       if (plan.auditTrail && audit) {
         await this.appendPgAuditEntry(model, id, 1, diff, audit);
       }
@@ -380,6 +423,11 @@ export class GenericPostgresJsonbStoreAdapter implements StateStorePort {
     const res = await this.runQuery(updateSql, values);
     if ((res.rowCount ?? 0) === 0) {
       throw new OptimisticLockConflictError(model, id, expectedVersion);
+    }
+    for (const ct of plan.childTables) {
+      if (changedKeys.has(ct.domainField)) {
+        await this.replacePgChildRows(ct, id, nextData[ct.domainField]);
+      }
     }
     if (plan.auditTrail && audit) {
       await this.appendPgAuditEntry(model, id, nextVersion, diff, audit);
@@ -426,11 +474,89 @@ export class GenericPostgresJsonbStoreAdapter implements StateStorePort {
       if ((res.rowCount ?? 0) === 0) {
         throw new OptimisticLockConflictError(model, id, expectedVersion);
       }
+      for (const ct of plan.childTables) {
+        await this.runQuery(
+          `DELETE FROM ${this.qSchema}.${quotePgIdent(ct.table)} WHERE ${quotePgIdent(ct.foreignKey)} = $1`,
+          [id]
+        );
+      }
       return true;
     }
     const sql = `DELETE FROM ${this.qSchema}.${quotePgIdent(plan.table)} WHERE ${quotePgIdent(plan.idColumn)} = $1`;
     const res = await this.runQuery(sql, [id]);
-    return (res.rowCount ?? 0) > 0;
+    if ((res.rowCount ?? 0) > 0) {
+      for (const ct of plan.childTables) {
+        await this.runQuery(
+          `DELETE FROM ${this.qSchema}.${quotePgIdent(ct.table)} WHERE ${quotePgIdent(ct.foreignKey)} = $1`,
+          [id]
+        );
+      }
+      return true;
+    }
+    return false;
+  }
+
+  private async replacePgChildRows(
+    ct: StorageChildTablePlan,
+    parentId: string,
+    rawItems: unknown
+  ): Promise<void> {
+    await this.runQuery(
+      `DELETE FROM ${this.qSchema}.${quotePgIdent(ct.table)} WHERE ${quotePgIdent(ct.foreignKey)} = $1`,
+      [parentId]
+    );
+    const items = Array.isArray(rawItems) ? (rawItems as readonly JsonObj[]) : [];
+    const boolSet = new Set(ct.booleanFields);
+    for (let idx = 0; idx < items.length; idx++) {
+      const item = items[idx] ?? {};
+      const colNames = [
+        quotePgIdent(ct.foreignKey),
+        `"_row_idx"`,
+        ...ct.columns.map((c) => quotePgIdent(c.columnName))
+      ];
+      const vals: unknown[] = [parentId, idx];
+      const phs: string[] = ["$1", "$2"];
+      for (const cCol of ct.columns) {
+        const v = getPathValue(item, cCol.sourcePath);
+        vals.push(
+          v === undefined || v === null
+            ? null
+            : cCol.sqlKind === "JSON"
+              ? JSON.stringify(v)
+              : boolSet.has(cCol.domainField)
+                ? Boolean(v)
+                : v
+        );
+        phs.push(cCol.sqlKind === "JSON" ? `$${vals.length}::jsonb` : `$${vals.length}`);
+      }
+      await this.runQuery(
+        `INSERT INTO ${this.qSchema}.${quotePgIdent(ct.table)} (${colNames.join(", ")}) VALUES (${phs.join(", ")})`,
+        vals
+      );
+    }
+  }
+
+  private async loadPgChildRows(ct: StorageChildTablePlan, parentId: string): Promise<JsonObj[]> {
+    const res = await this.runQuery<Record<string, unknown>>(
+      `SELECT * FROM ${this.qSchema}.${quotePgIdent(ct.table)} WHERE ${quotePgIdent(ct.foreignKey)} = $1 ORDER BY "_row_idx" ASC`,
+      [parentId]
+    );
+    const boolSet = new Set(ct.booleanFields);
+    return res.rows.map((r) => {
+      const item: JsonObj = {};
+      for (const cCol of ct.columns) {
+        const raw = r[cCol.columnName];
+        if (raw === null || raw === undefined) continue;
+        let val: unknown = raw;
+        if (cCol.sqlKind === "JSON" && typeof raw === "string") val = JSON.parse(raw);
+        else if (boolSet.has(cCol.domainField)) val = Boolean(raw);
+        else if ((cCol.sqlKind === "INTEGER" || cCol.sqlKind === "REAL") && typeof raw === "string") {
+          val = Number(raw);
+        }
+        setPathValue(item, cCol.sourcePath, val);
+      }
+      return item;
+    });
   }
 
   private async appendPgAuditEntry(

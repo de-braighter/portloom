@@ -37,6 +37,7 @@ import {
   toHttpCallPlan,
   type ParsedOpenApiContract
 } from "./schema-folder.js";
+import { validateFrontendModuleStructure } from "./structural-validator.js";
 
 const UI_MACHINE_ID = "__ui__";
 const UI_SINGLETON_ID = "__singleton__";
@@ -51,6 +52,7 @@ export function compileFrontendModule(
   if (raw["usmVersion"] !== "1.0" || raw["kind"] !== "FrontendModule" || !moduleId) {
     throw new SkeletonCompileError("INVALID_MODULE_HEADER", "Invalid FrontendModule header");
   }
+  validateFrontendModuleStructure(raw);
 
   const requiredExtensions = new Set<string>();
   const requiredEffectPorts = new Set<string>();

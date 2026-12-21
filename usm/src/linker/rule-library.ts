@@ -6,6 +6,7 @@ import {
   type ValidatedLibraryDecisionTable
 } from "./decision-table-compiler.js";
 import { SkeletonCompileError } from "./errors.js";
+import { validateRuleLibraryStructure } from "./structural-validator.js";
 
 export interface ValidatedLibraryRule {
   readonly name: string;
@@ -30,6 +31,7 @@ export function compileAndVerifyRuleLibrary(raw: JsonObj, sourceLabel = "RuleLib
       sourceLabel
     );
   }
+  validateRuleLibraryStructure(raw, sourceLabel);
   const libraryName = String(raw["library"] ?? "");
   const version = String(raw["version"] ?? "");
   const rawRules = (raw["rules"] as JsonObj | undefined) ?? {};

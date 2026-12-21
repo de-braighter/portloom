@@ -19,7 +19,8 @@ export type CompileErrorCode =
   | "INVALID_DECISION_CELL"
   | "INCOMPLETE_DECISION_TABLE"
   | "UNREACHABLE_DECISION_ROW"
-  | "DECISION_BRANCH_MISMATCH";
+  | "DECISION_BRANCH_MISMATCH"
+  | "UNKNOWN_MANIFEST_PROPERTY";
 
 export class SkeletonCompileError extends Error {
   constructor(

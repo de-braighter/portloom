@@ -2,8 +2,29 @@ import type { EffectMetadata, EffectOutPort } from "../../kernel/ports.js";
 import type { ApplicationSkeleton, HttpCallPlan, JsonObj } from "../../kernel/skeleton-types.js";
 import type { UsmObservabilityHub } from "./observability.js";
 
+const RETRYABLE_UPSTREAM_STATUSES = new Set([429, 502, 503, 504]);
+const DEFAULT_UPSTREAM_TIMEOUT_MS = 5_000;
+const DEFAULT_MAX_RETRIES = 2;
+const DEFAULT_RETRY_BASE_DELAY_MS = 25;
+
+export class UpstreamExternalPortError extends Error {
+  constructor(
+    public readonly portId: string,
+    public readonly attempts: number,
+    message: string,
+    public readonly statusCode?: number,
+    options?: { readonly cause?: unknown }
+  ) {
+    super(message, options);
+    this.name = "UpstreamExternalPortError";
+  }
+}
+
 export class BackendExternalOpenApiAdapter implements EffectOutPort {
   private readonly callPlans: Readonly<Record<string, HttpCallPlan>>;
+  private readonly timeoutMs: number;
+  private readonly maxRetries: number;
+  private readonly retryBaseDelayMs: number;
 
   constructor(
     skeleton: ApplicationSkeleton,
@@ -12,9 +33,15 @@ export class BackendExternalOpenApiAdapter implements EffectOutPort {
       readonly observability?: UsmObservabilityHub;
       readonly getHeaders?: (metadata: EffectMetadata) => Readonly<Record<string, string>>;
       readonly fetchImpl?: typeof globalThis.fetch;
+      readonly timeoutMs?: number;
+      readonly maxRetries?: number;
+      readonly retryBaseDelayMs?: number;
     }
   ) {
     this.callPlans = skeleton.adapterPlans.openapiCalls ?? {};
+    this.timeoutMs = Math.max(1, options.timeoutMs ?? DEFAULT_UPSTREAM_TIMEOUT_MS);
+    this.maxRetries = Math.max(0, options.maxRetries ?? DEFAULT_MAX_RETRIES);
+    this.retryBaseDelayMs = Math.max(0, options.retryBaseDelayMs ?? DEFAULT_RETRY_BASE_DELAY_MS);
   }
 
   canHandle(portId: string): boolean {
@@ -63,18 +90,50 @@ export class BackendExternalOpenApiAdapter implements EffectOutPort {
     }
 
     const fetchFn = this.options.fetchImpl ?? globalThis.fetch;
-    const response = await fetchFn(url.toString(), {
-      method: plan.method,
-      headers,
-      body
-    });
-    const text = await response.text();
-    if (!response.ok) {
-      throw new Error(
-        `Upstream externalPort '${portId}' failed with HTTP ${response.status}: ${text}`
-      );
+
+    for (let attempt = 0; attempt <= this.maxRetries; attempt++) {
+      let response: Response;
+      try {
+        response = await fetchFn(url.toString(), {
+          method: plan.method,
+          headers,
+          body,
+          signal: AbortSignal.timeout(this.timeoutMs)
+        });
+      } catch (err) {
+        if (attempt < this.maxRetries) {
+          await sleepMs(this.retryBaseDelayMs * 2 ** attempt);
+          continue;
+        }
+        const reason = err instanceof Error ? err.message : String(err);
+        throw new UpstreamExternalPortError(
+          portId,
+          attempt + 1,
+          `Upstream externalPort '${portId}' network/timeout failure after ${attempt + 1} attempt(s): ${reason}`,
+          undefined,
+          { cause: err }
+        );
+      }
+
+      const text = await response.text();
+      if (!response.ok) {
+        if (RETRYABLE_UPSTREAM_STATUSES.has(response.status) && attempt < this.maxRetries) {
+          await sleepMs(this.retryBaseDelayMs * 2 ** attempt);
+          continue;
+        }
+        throw new UpstreamExternalPortError(
+          portId,
+          attempt + 1,
+          `Upstream externalPort '${portId}' failed with HTTP ${response.status}: ${text}`,
+          response.status
+        );
+      }
+
+      return text ? (JSON.parse(text) as JsonObj) : {};
     }
-    return text ? (JSON.parse(text) as JsonObj) : {};
+
+    /* c8 ignore next */
+    throw new Error(`Unreachable retry exit for '${portId}'`);
   }
 }
 
@@ -93,4 +152,9 @@ export class CompositeBackendEffectAdapter implements EffectOutPort {
     }
     throw new Error(`No EffectOutPort registered for '${portId}'`);
   }
+}
+
+function sleepMs(ms: number): Promise<void> {
+  if (ms <= 0) return Promise.resolve();
+  return new Promise((resolve) => setTimeout(resolve, ms));
 }

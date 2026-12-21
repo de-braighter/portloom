@@ -10,6 +10,11 @@ import { SurfaceProjector } from "./surface-projector.js";
 import { UrlRouterSyncAdapter } from "./url-router-adapter.js";
 import { WebDomDesignSystemAdapter } from "./web-dom-design-system.js";
 
+export interface LiveEventSourceLike {
+  addEventListener(type: string, listener: (ev: { readonly data?: unknown }) => void): void;
+  close(): void;
+}
+
 export interface BrowserBootOptions {
   readonly skeletonUrl?: string;
   readonly baseUrl?: string;
@@ -18,6 +23,9 @@ export interface BrowserBootOptions {
   readonly initialRoute?: string;
   readonly getHeaders?: () => Readonly<Record<string, string>>;
   readonly messages?: Readonly<Record<string, string>>;
+  readonly enableLivePush?: boolean;
+  readonly liveEventsUrl?: string;
+  readonly eventSourceFactory?: (url: string) => LiveEventSourceLike;
 }
 
 export async function bootBrowserFrontendApp(opts: BrowserBootOptions): Promise<{
@@ -97,14 +105,36 @@ export async function bootBrowserFrontendApp(opts: BrowserBootOptions): Promise<
 
   await router.navigate(startRoute);
 
+  const reloadCurrentRoute = async () => {
+    await router.navigate(router.getUrl());
+  };
+
+  let liveSource: LiveEventSourceLike | undefined;
+  if (opts.enableLivePush !== false) {
+    const eventsUrl = opts.liveEventsUrl ?? "/__usm/events";
+    const globalEventSource = (globalThis as unknown as {
+      readonly EventSource?: new (url: string) => LiveEventSourceLike;
+    }).EventSource;
+    const factory =
+      opts.eventSourceFactory ??
+      (typeof globalEventSource === "function"
+        ? (u: string) => new globalEventSource(u)
+        : undefined);
+    if (factory) {
+      liveSource = factory(eventsUrl);
+      liveSource.addEventListener("mutation", () => {
+        void reloadCurrentRoute();
+      });
+    }
+  }
+
   return {
     machine,
     store,
     router,
-    reloadCurrentRoute: async () => {
-      await router.navigate(router.getUrl());
-    },
+    reloadCurrentRoute,
     dispose: () => {
+      liveSource?.close();
       unsubHistory();
       unmountDom();
       router.dispose();
