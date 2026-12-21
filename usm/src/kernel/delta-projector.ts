@@ -136,6 +136,41 @@ export function computeFieldDiff(before: JsonObj, after: JsonObj): JsonObj {
   return diff;
 }
 
+export const AUDIT_REDACTED_PLACEHOLDER = "[REDACTED]";
+
+export function redactSensitiveDiff(
+  diff: JsonObj,
+  sensitiveFields: readonly string[] | undefined
+): JsonObj {
+  if (!sensitiveFields || sensitiveFields.length === 0) {
+    return diff;
+  }
+  const cloned = structuredClone(diff);
+  for (const dottedPath of sensitiveFields) {
+    const parts = dottedPath.split(".");
+    let cursor: unknown = cloned;
+    for (let i = 0; i < parts.length - 1; i++) {
+      if (!cursor || typeof cursor !== "object" || Array.isArray(cursor)) {
+        cursor = undefined;
+        break;
+      }
+      cursor = (cursor as JsonObj)[parts[i]!];
+    }
+    const leaf = parts[parts.length - 1];
+    if (
+      leaf &&
+      cursor &&
+      typeof cursor === "object" &&
+      !Array.isArray(cursor) &&
+      Object.hasOwn(cursor, leaf) &&
+      (cursor as JsonObj)[leaf] !== undefined
+    ) {
+      (cursor as JsonObj)[leaf] = AUDIT_REDACTED_PLACEHOLDER;
+    }
+  }
+  return cloned;
+}
+
 export function applyModelDerivations(
   modelPlan: CompiledModelPlan | undefined,
   entityData: JsonObj,

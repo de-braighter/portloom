@@ -216,6 +216,12 @@ export class HttpInvalidJsonError extends Error {
   }
 }
 
+export interface CorsPolicyOptions {
+  readonly allowedOrigins: readonly string[];
+  readonly allowCredentials?: boolean;
+  readonly maxAgeSeconds?: number;
+}
+
 interface CompiledRouteMatcher {
   readonly plan: CompiledHttpRoutePlan;
   readonly regex: RegExp;
@@ -236,6 +242,8 @@ export class GenericOpenApiHttpAdapter {
   private readonly observability?: UsmObservabilityHub;
   private readonly maxBodyBytes: number;
   private readonly idempotencyStore: IdempotencyStorePort;
+  private readonly cors?: CorsPolicyOptions;
+  private readonly allowedOriginSet?: ReadonlySet<string>;
   private readonly portTarget: SkeletonMachine | InstrumentedMachineDecorator;
   private server?: Server;
   private draining = false;
@@ -258,6 +266,7 @@ export class GenericOpenApiHttpAdapter {
       readonly maxBodyBytes?: number;
       readonly idempotencyStore?: IdempotencyStorePort;
       readonly sseHub?: UsmSseLivePushHub;
+      readonly cors?: CorsPolicyOptions;
     }
   ) {
     const routes = machine.skeleton.adapterPlans.httpRoutes ?? [];
@@ -267,6 +276,10 @@ export class GenericOpenApiHttpAdapter {
     this.maxBodyBytes = options?.maxBodyBytes ?? DEFAULT_MAX_BODY_BYTES;
     this.idempotencyStore = options?.idempotencyStore ?? new InMemoryIdempotencyStore();
     this.sseHub = options?.sseHub ?? new UsmSseLivePushHub();
+    this.cors = options?.cors;
+    this.allowedOriginSet = options?.cors
+      ? new Set(options.cors.allowedOrigins)
+      : undefined;
     this.portTarget = options?.observability
       ? new InstrumentedMachineDecorator(machine.skeleton.moduleId, machine, options.observability)
       : machine;
@@ -284,6 +297,10 @@ export class GenericOpenApiHttpAdapter {
     const addr = this.server.address();
     const assignedPort = typeof addr === "object" && addr ? addr.port : port;
     return { port: assignedPort, baseUrl: `http://${host}:${assignedPort}` };
+  }
+
+  markDraining(): void {
+    this.draining = true;
   }
 
   async drainAndClose(timeoutMs = 5_000): Promise<void> {
@@ -329,6 +346,45 @@ export class GenericOpenApiHttpAdapter {
   private async handleRequest(req: IncomingMessage, res: ServerResponse): Promise<void> {
     const method = (req.method ?? "GET").toUpperCase();
     const parsedUrl = new URL(req.url ?? "/", "http://localhost");
+
+    // CORS Origin Allowlist & Preflight Gate
+    if (this.cors && this.allowedOriginSet) {
+      const origin = typeof req.headers["origin"] === "string" ? req.headers["origin"] : undefined;
+      if (origin) {
+        res.setHeader("Vary", "Origin");
+        if (!this.allowedOriginSet.has(origin)) {
+          this.sendProblem(
+            res,
+            403,
+            "CORS_ORIGIN_FORBIDDEN",
+            `Origin '${origin}' is not permitted by CORS allowlist`
+          );
+          return;
+        }
+        res.setHeader("Access-Control-Allow-Origin", origin);
+        if (this.cors.allowCredentials) {
+          res.setHeader("Access-Control-Allow-Credentials", "true");
+        }
+        res.setHeader(
+          "Access-Control-Expose-Headers",
+          "ETag, traceparent, X-Idempotent-Replay, Retry-After"
+        );
+      }
+      if (method === "OPTIONS") {
+        res.setHeader("Access-Control-Allow-Methods", "GET, POST, PUT, PATCH, DELETE, OPTIONS");
+        res.setHeader(
+          "Access-Control-Allow-Headers",
+          "Authorization, Content-Type, If-Match, Idempotency-Key, traceparent"
+        );
+        res.setHeader(
+          "Access-Control-Max-Age",
+          String(this.cors.maxAgeSeconds ?? 600)
+        );
+        res.writeHead(204);
+        res.end();
+        return;
+      }
+    }
 
     // Liveness probe always responds even while draining
     if (method === "GET" && parsedUrl.pathname === "/healthz") {

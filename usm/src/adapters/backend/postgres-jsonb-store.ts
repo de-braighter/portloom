@@ -122,12 +122,15 @@ export function generatePostgresDdl(skeleton: ApplicationSkeleton, schemaName = 
       "principal_subject" TEXT NOT NULL,
       "payload" JSONB NOT NULL,
       "created_at" TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-      "published_at" TIMESTAMPTZ
+      "published_at" TIMESTAMPTZ,
+      "attempt_count" INTEGER NOT NULL DEFAULT 0,
+      "last_error" TEXT,
+      "quarantined_at" TIMESTAMPTZ
     )`
   );
 
   statements.push(
-    `CREATE INDEX IF NOT EXISTS "idx_usm_outbox_pending" ON ${qSchema}."usm_outbox" ("created_at") WHERE "published_at" IS NULL`
+    `CREATE INDEX IF NOT EXISTS "idx_usm_outbox_pending" ON ${qSchema}."usm_outbox" ("created_at") WHERE "published_at" IS NULL AND "quarantined_at" IS NULL`
   );
 
   statements.push(
@@ -142,6 +145,52 @@ export function generatePostgresDdl(skeleton: ApplicationSkeleton, schemaName = 
       "timestamp" TIMESTAMPTZ NOT NULL,
       "diff" JSONB NOT NULL,
       "decision_trace" JSONB
+    )`,
+    `CREATE TABLE IF NOT EXISTS ${qSchema}."usm_timers" (
+      "id" TEXT PRIMARY KEY,
+      "module_id" TEXT NOT NULL,
+      "model_id" TEXT NOT NULL,
+      "aggregate_id" TEXT NOT NULL,
+      "state" TEXT NOT NULL,
+      "timer_id" TEXT NOT NULL,
+      "binding_id" TEXT NOT NULL,
+      "due_at" TIMESTAMPTZ NOT NULL,
+      "created_at" TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+      "cancelled_at" TIMESTAMPTZ,
+      "fired_at" TIMESTAMPTZ,
+      "attempt_count" INTEGER NOT NULL DEFAULT 0,
+      "last_error" TEXT,
+      "quarantined_at" TIMESTAMPTZ
+    )`,
+    `CREATE INDEX IF NOT EXISTS "idx_usm_timers_due" ON ${qSchema}."usm_timers" ("due_at") WHERE "fired_at" IS NULL AND "cancelled_at" IS NULL AND "quarantined_at" IS NULL`,
+    `CREATE TABLE IF NOT EXISTS ${qSchema}."usm_processed_events" (
+      "dedup_key" TEXT PRIMARY KEY,
+      "outbox_id" TEXT NOT NULL,
+      "target_module" TEXT NOT NULL,
+      "binding_id" TEXT NOT NULL,
+      "processed_at" TIMESTAMPTZ NOT NULL
+    )`,
+    `CREATE TABLE IF NOT EXISTS ${qSchema}."usm_dead_letters" (
+      "id" TEXT PRIMARY KEY,
+      "source_kind" TEXT NOT NULL,
+      "source_id" TEXT NOT NULL,
+      "module_id" TEXT NOT NULL,
+      "binding_id" TEXT NOT NULL,
+      "target_id" TEXT,
+      "payload" JSONB NOT NULL,
+      "error_code" TEXT NOT NULL,
+      "error_message" TEXT NOT NULL,
+      "attempts" INTEGER NOT NULL,
+      "quarantined_at" TIMESTAMPTZ NOT NULL,
+      "replayed_at" TIMESTAMPTZ
+    )`,
+    `CREATE TABLE IF NOT EXISTS ${qSchema}."usm_idempotency_keys" (
+      "idempotency_key" TEXT PRIMARY KEY,
+      "request_fingerprint" TEXT NOT NULL,
+      "status_code" INTEGER NOT NULL,
+      "etag_version" INTEGER,
+      "response" JSONB NOT NULL,
+      "created_at" TIMESTAMPTZ NOT NULL
     )`
   );
 
@@ -584,7 +633,7 @@ export class GenericPostgresJsonbStoreAdapter implements StateStorePort {
         audit.state,
         audit.principalSubject,
         audit.timestamp,
-        JSON.stringify(diff),
+        JSON.stringify(audit.redactedDiff ?? diff),
         audit.decisionTrace ? JSON.stringify(audit.decisionTrace) : null
       ]
     );

@@ -2,6 +2,7 @@ import type {
   ApplicationSkeleton,
   CompiledAlwaysTransitionPlan,
   CompiledBindingPlan,
+  CompiledContextLoadPlan,
   CompiledDecisionBranchPlan,
   CompiledDecisionTablePlan,
   CompiledEffectPlan,
@@ -49,6 +50,29 @@ import { validateBackendModuleStructure } from "./structural-validator.js";
 
 export function camelToSnakeCase(input: string): string {
   return input.replace(/([a-z0-9])([A-Z])/g, "$1_$2").toLowerCase();
+}
+
+const SENSITIVE_SEMANTIC_KINDS = new Set(["pii", "secret", "password", "credential", "token"]);
+
+function collectSensitiveFieldPaths(
+  fields: Readonly<Record<string, CompiledFieldDescriptor>>,
+  prefix = ""
+): string[] {
+  const out: string[] = [];
+  for (const [fName, desc] of Object.entries(fields)) {
+    const path = prefix ? `${prefix}.${fName}` : fName;
+    if (
+      desc.writeOnly ||
+      (desc.semantics?.kind && SENSITIVE_SEMANTIC_KINDS.has(desc.semantics.kind.toLowerCase()))
+    ) {
+      out.push(path);
+      continue;
+    }
+    if (desc.type === "object" && desc.properties) {
+      out.push(...collectSensitiveFieldPaths(desc.properties, path));
+    }
+  }
+  return out;
 }
 
 export function compileBackendModule(
@@ -181,12 +205,12 @@ export function compileBackendModule(
     }
   }
 
-  // Pass 2 & 3 & 4 per Aggregate
+  // Pre-fold all aggregate field schemas first so cross-aggregate loadContext works regardless of YAML order
+  const preFoldedAggFields: Record<string, Record<string, CompiledFieldDescriptor>> = {};
   for (const [aggName, aggRawVal] of Object.entries(rawAggregates)) {
     const aggRaw = aggRawVal as JsonObj;
     const schemaSpec = (aggRaw["schema"] as JsonObj | undefined) ?? {};
     let baseFields: Readonly<Record<string, CompiledFieldDescriptor>>;
-
     if (typeof schemaSpec["$fromSchema"] === "string") {
       baseFields = resolveSchemaRefFields(
         schemaSpec["$fromSchema"],
@@ -197,15 +221,14 @@ export function compileBackendModule(
       const built = buildFieldFromSchemaNode({}, aggName, schemaSpec, false);
       baseFields = built.properties ?? {};
     }
-
-    const aggFields = foldModelFields(
+    const folded = foldModelFields(
       `domain.aggregates.${aggName}`,
       baseFields,
       schemaSpec["delta"] as JsonObj | undefined,
       contracts
     );
-    if (!aggFields["id"]) {
-      aggFields["id"] = {
+    if (!folded["id"]) {
+      folded["id"] = {
         name: "id",
         type: "string",
         format: "uuid",
@@ -214,6 +237,24 @@ export function compileBackendModule(
         writeOnly: false
       };
     }
+    const pRaw = rawPersistence[aggName] as JsonObj | undefined;
+    const tField = typeof pRaw?.["tenantField"] === "string" ? pRaw["tenantField"] : undefined;
+    if (tField && !folded[tField]) {
+      folded[tField] = {
+        name: tField,
+        type: "string",
+        required: true,
+        readOnly: true,
+        writeOnly: false
+      };
+    }
+    preFoldedAggFields[aggName] = folded;
+  }
+
+  // Pass 2 & 3 & 4 per Aggregate
+  for (const [aggName, aggRawVal] of Object.entries(rawAggregates)) {
+    const aggRaw = aggRawVal as JsonObj;
+    const aggFields = preFoldedAggFields[aggName]!;
 
     // Fold Command models for this aggregate
     const rawCommands = (aggRaw["commands"] as JsonObj | undefined) ?? {};
@@ -248,11 +289,52 @@ export function compileBackendModule(
       models[cmdId] = commandModels[cmdName]!;
     }
 
-    // Compile module-level decisionTables scoped to this aggregate (plus command fields if single-aggregate)
+    // Pre-collect all loadContext aliases declared on this aggregate's stateMachine so module-level decisionTables can reference context.<alias>.*
+    const aggLevelContextScope: Record<string, CompiledFieldDescriptor> = {};
+    const collectLoadCtxPreview = (rawLc: JsonObj | undefined, previewLoc: string): void => {
+      if (!rawLc) return;
+      for (const [cAlias, cSpecVal] of Object.entries(rawLc)) {
+        const cModelId = String((cSpecVal as JsonObj)?.["model"] ?? "");
+        const targetF = preFoldedAggFields[cModelId];
+        if (!targetF) {
+          throw new SkeletonCompileError(
+            "PORT_CONTRACT_MISMATCH",
+            `loadContext.${cAlias} references unknown domain model '${cModelId}'`,
+            `${previewLoc}.loadContext.${cAlias}`
+          );
+        }
+        aggLevelContextScope[cAlias] = {
+          name: cAlias,
+          type: "object",
+          required: (cSpecVal as JsonObj)?.["required"] !== false,
+          readOnly: true,
+          writeOnly: false,
+          properties: targetF
+        };
+      }
+    };
+    const previewSm = aggRaw["stateMachine"] as JsonObj | undefined;
+    if (previewSm) {
+      collectLoadCtxPreview(
+        (previewSm["createCommand"] as JsonObj | undefined)?.["loadContext"] as JsonObj | undefined,
+        `domain.aggregates.${aggName}.stateMachine.createCommand`
+      );
+      for (const [pStName, stVal] of Object.entries((previewSm["states"] as JsonObj | undefined) ?? {})) {
+        for (const [pIntent, trVal] of Object.entries(((stVal as JsonObj | undefined)?.["on"] as JsonObj | undefined) ?? {})) {
+          collectLoadCtxPreview(
+            (trVal as JsonObj | undefined)?.["loadContext"] as JsonObj | undefined,
+            `domain.aggregates.${aggName}.stateMachine.states.${pStName}.on.${pIntent}`
+          );
+        }
+      }
+    }
+
+    // Compile module-level decisionTables scoped to this aggregate (plus command & loadContext fields)
     const baseScope: ScopeModelsMap = {
       entity: aggFields,
       [aggName]: aggFields,
-      ...Object.fromEntries(Object.entries(commandModels).map(([k, v]) => [k, v.fields]))
+      ...Object.fromEntries(Object.entries(commandModels).map(([k, v]) => [k, v.fields])),
+      ...(Object.keys(aggLevelContextScope).length > 0 ? { context: aggLevelContextScope } : {})
     };
     if (Object.keys(rawDecisionTables).length > 0 && Object.keys(compiledDecisionTables).length === 0) {
       Object.assign(
@@ -291,12 +373,15 @@ export function compileBackendModule(
       `domain.aggregates.${aggName}.derivations`
     );
 
+    const sensitiveFields = collectSensitiveFieldPaths(aggFields);
+
     models[aggName] = {
       id: aggName,
       ephemeral: false,
       fields: aggFields,
       derivations: aggDerivations,
-      derivationOrder
+      derivationOrder,
+      ...(sensitiveFields.length > 0 ? { sensitiveFields } : {})
     };
 
     const persistRaw = (rawPersistence[aggName] as JsonObj | undefined);
@@ -339,6 +424,96 @@ export function compileBackendModule(
           )
         };
       });
+    };
+
+    const compileContextLoads = (
+      rawLoadCtx: JsonObj | undefined,
+      cmdFieldsMap: Readonly<Record<string, CompiledFieldDescriptor>> | undefined,
+      loc: string
+    ): {
+      readonly plans: readonly CompiledContextLoadPlan[];
+      readonly contextScopeFields: Readonly<Record<string, CompiledFieldDescriptor>>;
+    } => {
+      if (!rawLoadCtx) {
+        return { plans: [], contextScopeFields: {} };
+      }
+      const plans: CompiledContextLoadPlan[] = [];
+      const contextScopeFields: Record<string, CompiledFieldDescriptor> = {};
+
+      for (const [alias, rawEntryVal] of Object.entries(rawLoadCtx)) {
+        const entry = rawEntryVal as JsonObj;
+        const entryLoc = `${loc}.loadContext.${alias}`;
+        const targetModelId = String(entry["model"] ?? "");
+        const targetFields = preFoldedAggFields[targetModelId];
+        if (!targetFields) {
+          throw new SkeletonCompileError(
+            "PORT_CONTRACT_MISMATCH",
+            `loadContext.${alias} references unknown domain model '${targetModelId}'`,
+            entryLoc
+          );
+        }
+        const idFrom = String(entry["idFrom"] ?? "");
+        let idSourceRoot: "command" | "entity";
+        let idSourcePath: string;
+        if (idFrom.startsWith("command.")) {
+          idSourceRoot = "command";
+          idSourcePath = idFrom.slice("command.".length);
+          const rootKey = idSourcePath.split(".")[0]!;
+          if (!cmdFieldsMap || !Object.hasOwn(cmdFieldsMap, rootKey)) {
+            throw new SkeletonCompileError(
+              "UNKNOWN_VAR_PATH",
+              `loadContext.${alias}.idFrom '${idFrom}' does not exist on command model`,
+              `${entryLoc}.idFrom`
+            );
+          }
+        } else if (idFrom.startsWith("entity.")) {
+          idSourceRoot = "entity";
+          idSourcePath = idFrom.slice("entity.".length);
+          const rootKey = idSourcePath.split(".")[0]!;
+          if (!Object.hasOwn(aggFields, rootKey)) {
+            throw new SkeletonCompileError(
+              "UNKNOWN_VAR_PATH",
+              `loadContext.${alias}.idFrom '${idFrom}' does not exist on aggregate '${aggName}'`,
+              `${entryLoc}.idFrom`
+            );
+          }
+        } else if (idFrom.startsWith(`${aggName}.`)) {
+          idSourceRoot = "entity";
+          idSourcePath = idFrom.slice(aggName.length + 1);
+          const rootKey = idSourcePath.split(".")[0]!;
+          if (!Object.hasOwn(aggFields, rootKey)) {
+            throw new SkeletonCompileError(
+              "UNKNOWN_VAR_PATH",
+              `loadContext.${alias}.idFrom '${idFrom}' does not exist on aggregate '${aggName}'`,
+              `${entryLoc}.idFrom`
+            );
+          }
+        } else {
+          throw new SkeletonCompileError(
+            "UNKNOWN_VAR_PATH",
+            `loadContext.${alias}.idFrom '${idFrom}' must start with 'command.' or 'entity.'`,
+            `${entryLoc}.idFrom`
+          );
+        }
+
+        const required = entry["required"] !== false;
+        plans.push({
+          alias,
+          modelId: targetModelId,
+          idSourceRoot,
+          idSourcePath,
+          required
+        });
+        contextScopeFields[alias] = {
+          name: alias,
+          type: "object",
+          required,
+          readOnly: true,
+          writeOnly: false,
+          properties: targetFields
+        };
+      }
+      return { plans, contextScopeFields };
     };
 
     // Pass 4: Compile StateMachine (or Delta = 0 single-state ACTIVE CRUD machine!)
@@ -653,7 +828,19 @@ export function compileBackendModule(
             `domain.aggregates.${aggName}.stateMachine.createCommand`
           );
         }
-        const stepScope: ScopeModelsMap = { entity: aggFields, [aggName]: aggFields, command: cmdModel.fields };
+        const compiledCreateCtx = compileContextLoads(
+          cc["loadContext"] as JsonObj | undefined,
+          cmdModel.fields,
+          `domain.aggregates.${aggName}.stateMachine.createCommand`
+        );
+        const stepScope: ScopeModelsMap = {
+          entity: aggFields,
+          [aggName]: aggFields,
+          command: cmdModel.fields,
+          ...(compiledCreateCtx.plans.length > 0
+            ? { context: compiledCreateCtx.contextScopeFields }
+            : {})
+        };
         const accessAst = typeof cc["accessPolicy"] === "string"
           ? compileNamedRule(cc["accessPolicy"], rawAccessPolicies, libraries, { entity: aggFields, [aggName]: aggFields }, requiredExtensions, "rules.accessPolicies", compiledDecisionTables)
           : undefined;
@@ -699,6 +886,7 @@ export function compileBackendModule(
           accessAst,
           invariants,
           commandModelId: cmdModel.id,
+          ...(compiledCreateCtx.plans.length > 0 ? { contextLoads: compiledCreateCtx.plans } : {}),
           resetModels: [],
           commandDelta: cmdDelta,
           patchDelta,
@@ -743,18 +931,26 @@ export function compileBackendModule(
             );
           }
 
+          const compiledTransCtx = compileContextLoads(
+            tRaw["loadContext"] as JsonObj | undefined,
+            cmdModel?.fields,
+            `domain.aggregates.${aggName}.stateMachine.states.${stateName}.on.${intent}`
+          );
           const preScope: ScopeModelsMap = { entity: aggFields, [aggName]: aggFields };
           const stepScope: ScopeModelsMap = {
             entity: aggFields,
             [aggName]: aggFields,
-            command: cmdModel?.fields ?? {}
+            command: cmdModel?.fields ?? {},
+            ...(compiledTransCtx.plans.length > 0
+              ? { context: compiledTransCtx.contextScopeFields }
+              : {})
           };
 
           const accessAst = typeof tRaw["accessPolicy"] === "string"
             ? compileNamedRule(tRaw["accessPolicy"], rawAccessPolicies, libraries, preScope, requiredExtensions, "rules.accessPolicies", compiledDecisionTables)
             : undefined;
           const guardAst = typeof tRaw["guard"] === "string"
-            ? compileNamedRule(tRaw["guard"], rawGuards, libraries, preScope, requiredExtensions, "rules.guards", compiledDecisionTables)
+            ? compileNamedRule(tRaw["guard"], rawGuards, libraries, stepScope, requiredExtensions, "rules.guards", compiledDecisionTables)
             : undefined;
           const invariants = compileInvariantRefs(
             (tRaw["invariants"] as readonly string[] | undefined) ?? [],
@@ -830,6 +1026,7 @@ export function compileBackendModule(
             guardAst,
             invariants,
             commandModelId: cmdModel?.id,
+            ...(compiledTransCtx.plans.length > 0 ? { contextLoads: compiledTransCtx.plans } : {}),
             resetModels: [],
             commandDelta: compilePortDeltaPlan(
               cmdModel ? Object.keys(cmdModel.fields) : [],

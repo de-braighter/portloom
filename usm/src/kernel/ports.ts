@@ -134,6 +134,7 @@ export interface AuditWriteContext {
   readonly principalSubject: string;
   readonly timestamp: string;
   readonly decisionTrace?: DecisionExecutionTrace;
+  readonly redactedDiff?: JsonObj;
 }
 
 export interface StateStorePort {

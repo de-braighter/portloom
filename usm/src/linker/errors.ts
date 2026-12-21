@@ -20,7 +20,8 @@ export type CompileErrorCode =
   | "INCOMPLETE_DECISION_TABLE"
   | "UNREACHABLE_DECISION_ROW"
   | "DECISION_BRANCH_MISMATCH"
-  | "UNKNOWN_MANIFEST_PROPERTY";
+  | "UNKNOWN_MANIFEST_PROPERTY"
+  | "MISSING_I18N_KEY";
 
 export class SkeletonCompileError extends Error {
   constructor(

@@ -43,6 +43,15 @@ export interface CompiledModelPlan {
   readonly fields: Readonly<Record<string, CompiledFieldDescriptor>>;
   readonly derivations: Readonly<Record<string, JsonLogicAst>>;
   readonly derivationOrder: readonly string[];
+  readonly sensitiveFields?: readonly string[];
+}
+
+export interface CompiledContextLoadPlan {
+  readonly alias: string;
+  readonly modelId: string;
+  readonly idSourceRoot: "command" | "entity";
+  readonly idSourcePath: string;
+  readonly required: boolean;
 }
 
 export interface CompiledDeltaPlan {
@@ -135,6 +144,7 @@ export interface CompiledTransitionPlan {
   readonly guardAst?: JsonLogicAst;
   readonly invariants: readonly CompiledInvariant[];
   readonly commandModelId?: string;
+  readonly contextLoads?: readonly CompiledContextLoadPlan[];
   readonly patchPath?: string;
   readonly resetModels: readonly string[];
   readonly commandDelta: CompiledDeltaPlan;

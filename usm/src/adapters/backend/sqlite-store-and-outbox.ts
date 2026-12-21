@@ -489,7 +489,7 @@ export class GenericSqliteJsonStoreAdapter implements StateStorePort {
         audit.state,
         audit.principalSubject,
         audit.timestamp,
-        JSON.stringify(diff),
+        JSON.stringify(audit.redactedDiff ?? diff),
         audit.decisionTrace ? JSON.stringify(audit.decisionTrace) : null
       );
   }

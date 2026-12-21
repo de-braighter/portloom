@@ -5,6 +5,7 @@ import {
   computeFieldDiff,
   deepEqual,
   projectDelta,
+  redactSensitiveDiff,
   setPathValue
 } from "./delta-projector.js";
 import { evalJsonLogic, evalPredicate, getPathValue } from "./json-logic.js";
@@ -143,6 +144,7 @@ export class SkeletonMachine implements DispatchPort, QueryPort {
             readonly transition: NonNullable<typeof machine.createTransition>;
             readonly expectedVersion: number | null;
             readonly cleanCommand: JsonObj;
+            readonly contextData: JsonObj;
             readonly stepScope: JsonObj;
           }
       > => {
@@ -202,7 +204,7 @@ export class SkeletonMachine implements DispatchPort, QueryPort {
           };
         }
 
-        // Stroke 4: AccessPolicy & State-Guard (system timer/event bindings bypass user RBAC)
+        // Stroke 4a: AccessPolicy (evaluated before command projection or context loads)
         const preScope: JsonObj = {
           entity: loaded.data,
           [binding.modelId]: loaded.data,
@@ -223,19 +225,8 @@ export class SkeletonMachine implements DispatchPort, QueryPort {
             }
           };
         }
-        if (!evalPredicate(transition.guardAst, preScope, this.caps.extensions)) {
-          return {
-            ok: false,
-            failure: {
-              ok: false,
-              code: "STATE_CONFLICT",
-              message: `Guard rejected transition '${transition.intent}' in state '${String(currentState)}'`,
-              currentState: currentState ?? undefined
-            }
-          };
-        }
 
-        // Stroke 5: Inbound & Command Whitelist Projection + Schema/Invariant Checks
+        // Stroke 5a: Inbound & Command Whitelist Projection + Schema Checks
         const inboundProjected = projectDelta(envelope.payload, binding.requestDelta, this.caps.extensions);
         const cleanCommand = projectDelta(inboundProjected, transition.commandDelta, this.caps.extensions);
         const schemaViolations = this.validateAgainstModel(
@@ -254,7 +245,55 @@ export class SkeletonMachine implements DispatchPort, QueryPort {
           };
         }
 
-        const stepScope: JsonObj = { ...preScope, command: cleanCommand };
+        // Stroke 5b: Declarative Read-Only Context Loads (master data / sibling aggregates)
+        const contextData: JsonObj = {};
+        for (const cl of transition.contextLoads ?? []) {
+          const idOwner = cl.idSourceRoot === "command" ? cleanCommand : loaded.data;
+          const rawLookupId = getPathValue(idOwner, cl.idSourcePath);
+          const lookupId =
+            rawLookupId !== undefined && rawLookupId !== null ? String(rawLookupId) : "";
+          const loadedCtx = lookupId ? await this.caps.store.load(cl.modelId, lookupId) : null;
+          const ctxMachine = this.skeleton.machines[cl.modelId];
+          const tenantAllowed =
+            !ctxMachine?.tenantField ||
+            binding.systemBypassAccess ||
+            (loadedCtx !== null && loadedCtx.data[ctxMachine.tenantField] === principal.tenantId);
+          const validCtx = loadedCtx && tenantAllowed ? loadedCtx : null;
+
+          if (!validCtx && cl.required) {
+            return {
+              ok: false,
+              failure: {
+                ok: false,
+                code: "INVARIANT_VIOLATION",
+                message: `Referenced context '${cl.alias}' (${cl.modelId}/${lookupId}) not found`,
+                violations: [{ field: cl.idSourcePath, errorKey: `context.${cl.alias}.notFound` }]
+              }
+            };
+          }
+          contextData[cl.alias] = validCtx ? structuredClone(validCtx.data) : null;
+        }
+
+        const stepScope: JsonObj = {
+          ...preScope,
+          command: cleanCommand,
+          context: contextData
+        };
+
+        // Stroke 4b: State-Guard (with full entity + command + context visibility!)
+        if (!evalPredicate(transition.guardAst, stepScope, this.caps.extensions)) {
+          return {
+            ok: false,
+            failure: {
+              ok: false,
+              code: "STATE_CONFLICT",
+              message: `Guard rejected transition '${transition.intent}' in state '${String(currentState)}'`,
+              currentState: currentState ?? undefined
+            }
+          };
+        }
+
+        // Stroke 5c: Transition Domain Invariants
         const invariantViolations = transition.invariants
           .filter((inv) => !evalPredicate(inv.assertAst, stepScope, this.caps.extensions))
           .map((inv) => ({ field: inv.field, errorKey: inv.errorKey }));
@@ -278,6 +317,7 @@ export class SkeletonMachine implements DispatchPort, QueryPort {
           transition,
           expectedVersion,
           cleanCommand,
+          contextData,
           stepScope
         };
       };
@@ -362,6 +402,7 @@ export class SkeletonMachine implements DispatchPort, QueryPort {
         let transition: NonNullable<typeof machine.createTransition>;
         let expectedVersion: number | null;
         let cleanCommand: JsonObj;
+        let contextData: JsonObj;
         let stepScope: JsonObj;
 
         if (preValidatedOutsideTx) {
@@ -385,6 +426,7 @@ export class SkeletonMachine implements DispatchPort, QueryPort {
           transition = preValidatedOutsideTx.transition;
           expectedVersion = isCreate ? null : preValidatedOutsideTx.loaded.version;
           cleanCommand = preValidatedOutsideTx.cleanCommand;
+          contextData = preValidatedOutsideTx.contextData;
           stepScope = preValidatedOutsideTx.stepScope;
         } else {
           const pre = await prepareAndValidatePreState();
@@ -394,6 +436,7 @@ export class SkeletonMachine implements DispatchPort, QueryPort {
           transition = pre.transition;
           expectedVersion = pre.expectedVersion;
           cleanCommand = pre.cleanCommand;
+          contextData = pre.contextData;
           stepScope = pre.stepScope;
         }
 
@@ -424,6 +467,7 @@ export class SkeletonMachine implements DispatchPort, QueryPort {
                 [binding.modelId]: nextData,
                 state: String(nextData[machine.stateField] ?? ""),
                 command: cleanCommand,
+                context: contextData,
                 principal,
                 now
               };
@@ -438,7 +482,7 @@ export class SkeletonMachine implements DispatchPort, QueryPort {
         nextData = applyModelDerivations(
           this.skeleton.models[binding.modelId],
           nextData,
-          { principal, now, state: String(nextData[machine.stateField] ?? "") },
+          { principal, now, state: String(nextData[machine.stateField] ?? ""), context: contextData },
           this.caps.extensions
         );
 
@@ -453,6 +497,7 @@ export class SkeletonMachine implements DispatchPort, QueryPort {
             [binding.modelId]: nextData,
             state: currentState ?? effectiveTargetState,
             command: cleanCommand,
+            context: contextData,
             principal,
             now
           };
@@ -501,6 +546,7 @@ export class SkeletonMachine implements DispatchPort, QueryPort {
                 [binding.modelId]: nextData,
                 state: effectiveTargetState,
                 command: cleanCommand,
+                context: contextData,
                 principal,
                 now
               };
@@ -510,7 +556,7 @@ export class SkeletonMachine implements DispatchPort, QueryPort {
           nextData = applyModelDerivations(
             this.skeleton.models[binding.modelId],
             nextData,
-            { principal, now, state: effectiveTargetState },
+            { principal, now, state: effectiveTargetState, context: contextData },
             this.caps.extensions
           );
           effectiveEffects = [...transition.effects, ...branch.effects];
@@ -618,8 +664,12 @@ export class SkeletonMachine implements DispatchPort, QueryPort {
         }
 
         const diff = computeFieldDiff(isCreate ? {} : loaded.data, nextData);
+        const redactedDiff = redactSensitiveDiff(
+          diff,
+          this.skeleton.models[binding.modelId]?.sensitiveFields
+        );
 
-        // Stroke 7a & 7b: Save Atomically (incl. Audit Log + Regulatory Decision Trace) & Emit Outbox + SLA Timers
+        // Stroke 7a & 7b: Save Atomically (incl. Audit Log + Regulatory Decision Trace + DSG/GDPR PII Redaction) & Emit Outbox + SLA Timers
         const savedVersion = await this.caps.store.save(
           binding.modelId,
           id,
@@ -631,6 +681,7 @@ export class SkeletonMachine implements DispatchPort, QueryPort {
             state: effectiveTargetState,
             principalSubject: principal.subject,
             timestamp: now,
+            redactedDiff,
             ...(decisionTrace ? { decisionTrace } : {})
           }
         );

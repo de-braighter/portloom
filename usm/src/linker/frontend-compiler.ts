@@ -654,6 +654,24 @@ export function compileFrontendModule(
         const effects: CompiledEffectPlan[] = [];
         if (typeof tRaw["invoke"] === "string") {
           effects.push(compileUiInvokeEffect(tRaw, anc.chain, loc));
+        } else if (
+          tRaw["onSuccess"] &&
+          typeof tRaw["onSuccess"] === "object" &&
+          (tRaw["onSuccess"] as JsonObj)["notify"] &&
+          typeof (tRaw["onSuccess"] as JsonObj)["notify"] === "object"
+        ) {
+          const nObj = (tRaw["onSuccess"] as JsonObj)["notify"] as JsonObj;
+          effects.push({
+            effectId: `notify::${intent}`,
+            portId: "ui.notify",
+            kind: "notify",
+            includeDiff: false,
+            delta: compilePortDeltaPlan([], undefined, requiredExtensions),
+            onSuccessNotify: {
+              level: (String(nObj["level"] ?? "info") as "info" | "success" | "warning" | "error"),
+              key: String(nObj["key"] ?? "")
+            }
+          });
         }
 
         const emptyDelta = compilePortDeltaPlan([], undefined, requiredExtensions);

@@ -118,6 +118,7 @@ const BACKEND_COMMAND_KEYS = new Set(["$fromOperation", "schema", "delta"]);
 const BACKEND_SM_KEYS = new Set(["stateField", "initial", "createCommand", "states"]);
 const BACKEND_CREATE_CMD_KEYS = new Set([
   "command",
+  "loadContext",
   "accessPolicy",
   "invariants",
   "patchDelta",
@@ -126,6 +127,7 @@ const BACKEND_CREATE_CMD_KEYS = new Set([
   "decide",
   "emitEvent"
 ]);
+const LOAD_CONTEXT_ENTRY_KEYS = new Set(["model", "idFrom", "required"]);
 const BACKEND_STATE_NODE_KEYS = new Set([
   "final",
   "invariants",
@@ -138,6 +140,7 @@ const BACKEND_ALWAYS_KEYS = new Set(["guard", "when", "target", "computed", "emi
 const BACKEND_TIMER_KEYS = new Set(["id", "after", "intent"]);
 const BACKEND_TRANSITION_KEYS = new Set([
   "command",
+  "loadContext",
   "target",
   "decide",
   "accessPolicy",
@@ -373,6 +376,11 @@ export function validateBackendModuleStructure(raw: JsonObj): void {
         if (cc["patchDelta"]) {
           assertAllowedKeys(cc["patchDelta"], PORT_DELTA_KEYS, `${smLoc}.createCommand.patchDelta`);
         }
+        if (cc["loadContext"] && typeof cc["loadContext"] === "object") {
+          for (const [cAlias, cSpec] of Object.entries(cc["loadContext"] as JsonObj)) {
+            assertAllowedKeys(cSpec, LOAD_CONTEXT_ENTRY_KEYS, `${smLoc}.createCommand.loadContext.${cAlias}`);
+          }
+        }
         if (cc["decide"] && typeof cc["decide"] === "object") {
           validateDecideBlockStructure(cc["decide"] as JsonObj, `${smLoc}.createCommand.decide`);
         }
@@ -393,6 +401,11 @@ export function validateBackendModuleStructure(raw: JsonObj): void {
           assertAllowedKeys(trObj, BACKEND_TRANSITION_KEYS, trLoc);
           if (trObj["patchDelta"]) {
             assertAllowedKeys(trObj["patchDelta"], PORT_DELTA_KEYS, `${trLoc}.patchDelta`);
+          }
+          if (trObj["loadContext"] && typeof trObj["loadContext"] === "object") {
+            for (const [cAlias, cSpec] of Object.entries(trObj["loadContext"] as JsonObj)) {
+              assertAllowedKeys(cSpec, LOAD_CONTEXT_ENTRY_KEYS, `${trLoc}.loadContext.${cAlias}`);
+            }
           }
           if (trObj["decide"] && typeof trObj["decide"] === "object") {
             validateDecideBlockStructure(trObj["decide"] as JsonObj, `${trLoc}.decide`);

@@ -16,7 +16,12 @@ import {
   parseOrCreateTraceContext,
   type UsmObservabilityHub
 } from "./observability.js";
-import { generateUuidV7, type NodeBackendContextAdapter } from "./runtime-context.js";
+import {
+  toOperationalLedger,
+  type ClaimedWorkDisposition,
+  type OperationalLedgerPort
+} from "./operational-ledger.js";
+import type { NodeBackendContextAdapter } from "./runtime-context.js";
 import type { UsmSseLivePushHub } from "./sse-live-push.js";
 
 export interface KafkaWireRecord {
@@ -318,190 +323,135 @@ function validateFieldValue(
  */
 export class GenericOpenApiKafkaOutboxProducerAdapter {
   private readonly producerPlans: Readonly<Record<string, CompiledKafkaOutboundPlan>>;
+  private readonly ledger: OperationalLedgerPort;
   private readonly maxAttempts: number;
+  private readonly batchSize: number;
   private readonly observability?: UsmObservabilityHub;
 
   constructor(
-    private readonly db: DatabaseSync,
+    dbOrLedger: DatabaseSync | OperationalLedgerPort,
     private readonly skeleton: ApplicationSkeleton,
     private readonly producerTransport: KafkaProducerTransportPort,
     options?: {
       readonly maxAttempts?: number;
+      readonly batchSize?: number;
       readonly observability?: UsmObservabilityHub;
     }
   ) {
+    this.ledger = toOperationalLedger(dbOrLedger);
     this.producerPlans = skeleton.adapterPlans.kafkaProducers ?? {};
     this.maxAttempts = Math.max(1, options?.maxAttempts ?? 3);
+    this.batchSize = Math.max(1, options?.batchSize ?? 100);
     this.observability = options?.observability;
   }
 
   async publishPendingOutbox(asOfIsoTimestamp = new Date().toISOString()): Promise<number> {
-    const rows = this.db
-      .prepare(
-        `SELECT *
-           FROM "usm_outbox"
-          WHERE "published_at" IS NULL
-            AND "quarantined_at" IS NULL
-            AND "module_id" = ?
-          ORDER BY "created_at" ASC`
-      )
-      .all(this.skeleton.moduleId) as Record<string, unknown>[];
+    return this.ledger.runPendingOutboxBatch(
+      asOfIsoTimestamp,
+      this.batchSize,
+      this.skeleton.moduleId,
+      async (row): Promise<ClaimedWorkDisposition> => {
+        const eventName = row.eventName;
+        const plan = this.producerPlans[eventName];
+        if (!plan) return { action: "SKIP" };
 
-    let publishedCount = 0;
+        const aggregateId = row.aggregateId;
+        const aggregateVersion = row.aggregateVersion;
+        const principalSubject = row.principalSubject;
+        const payload = row.payload;
+        const nextAttempts = row.attemptCount + 1;
 
-    for (const row of rows) {
-      const outboxId = String(row["id"]);
-      const eventName = String(row["event_name"]);
-      const plan = this.producerPlans[eventName];
-      if (!plan) continue;
+        if (plan.messageModelId && !plan.includeDiff) {
+          const modelPlan = this.skeleton.models[plan.messageModelId];
+          const violations = validateOpenApiMessagePayload(payload, modelPlan);
+          if (violations.length > 0) {
+            const msg = `Outbound OpenAPI message schema violation on '${eventName}': ${violations
+              .map((v) => v.errorKey)
+              .join(", ")}`;
+            return {
+              action: "QUARANTINE",
+              nextAttempts,
+              errorCode: "OPENAPI_MESSAGE_CONTRACT_VIOLATION",
+              errorMessage: msg,
+              deadLetterModuleId: this.skeleton.moduleId,
+              deadLetterBindingId: `kafka.out::${plan.topic}::${eventName}`,
+              deadLetterTargetId: aggregateId,
+              deadLetterPayload: payload
+            };
+          }
+        }
 
-      const aggregateId = String(row["aggregate_id"]);
-      const aggregateVersion = Number(row["aggregate_version"]);
-      const principalSubject = String(row["principal_subject"]);
-      const payload = JSON.parse(String(row["payload_json"])) as JsonObj;
-      const nextAttempts = Number(row["attempt_count"] ?? 0) + 1;
+        const extractedKey =
+          getPathValue(payload, plan.keyPath) ??
+          (payload["entity"] && typeof payload["entity"] === "object"
+            ? getPathValue(payload["entity"] as JsonObj, plan.keyPath)
+            : undefined) ??
+          aggregateId;
+        const partitionKey =
+          extractedKey !== undefined && extractedKey !== null && String(extractedKey).length > 0
+            ? String(extractedKey)
+            : aggregateId;
 
-      if (plan.messageModelId && !plan.includeDiff) {
-        const modelPlan = this.skeleton.models[plan.messageModelId];
-        const violations = validateOpenApiMessagePayload(payload, modelPlan);
-        if (violations.length > 0) {
-          const msg = `Outbound OpenAPI message schema violation on '${eventName}': ${violations
-            .map((v) => v.errorKey)
-            .join(", ")}`;
-          this.quarantineOutboxRow(
-            outboxId,
-            eventName,
-            plan.topic,
-            aggregateId,
-            payload,
-            "OPENAPI_MESSAGE_CONTRACT_VIOLATION",
-            msg,
+        const traceparent =
+          this.observability?.currentTraceparentHeader() ??
+          formatTraceparent(parseOrCreateTraceContext(undefined));
+        const tenantVal =
+          typeof payload["tenantId"] === "string"
+            ? payload["tenantId"]
+            : payload["entity"] &&
+                typeof payload["entity"] === "object" &&
+                typeof (payload["entity"] as JsonObj)["tenantId"] === "string"
+              ? String((payload["entity"] as JsonObj)["tenantId"])
+              : undefined;
+
+        const headers: Record<string, string> = {
+          ...plan.staticHeaders,
+          "content-type": "application/json",
+          "message-id": row.id,
+          "idempotency-key": `${this.skeleton.moduleId}:${eventName}:${aggregateId}:v${aggregateVersion}`,
+          "event-type": eventName,
+          "source-module": this.skeleton.moduleId,
+          "aggregate-id": aggregateId,
+          "aggregate-version": String(aggregateVersion),
+          "principal-subject": principalSubject,
+          traceparent,
+          ...(plan.messageModelId ? { "openapi-message-model": plan.messageModelId } : {}),
+          ...(tenantVal ? { "tenant-id": tenantVal } : {})
+        };
+
+        const wireRecord: KafkaWireRecord = {
+          topic: plan.topic,
+          key: partitionKey,
+          value: JSON.stringify(payload),
+          headers,
+          timestamp: row.createdAt
+        };
+
+        try {
+          await this.producerTransport.sendBatch([wireRecord]);
+          return { action: "COMPLETE" };
+        } catch (err) {
+          const errMsg = err instanceof Error ? err.message : String(err);
+          if (nextAttempts >= this.maxAttempts) {
+            return {
+              action: "QUARANTINE",
+              nextAttempts,
+              errorCode: "KAFKA_PRODUCER_ERROR",
+              errorMessage: errMsg,
+              deadLetterModuleId: this.skeleton.moduleId,
+              deadLetterBindingId: `kafka.out::${plan.topic}::${eventName}`,
+              deadLetterTargetId: aggregateId,
+              deadLetterPayload: payload
+            };
+          }
+          return {
+            action: "RETRY",
             nextAttempts,
-            asOfIsoTimestamp
-          );
-          continue;
+            errorSummary: errMsg
+          };
         }
       }
-
-      const extractedKey =
-        getPathValue(payload, plan.keyPath) ??
-        (payload["entity"] && typeof payload["entity"] === "object"
-          ? getPathValue(payload["entity"] as JsonObj, plan.keyPath)
-          : undefined) ??
-        aggregateId;
-      const partitionKey =
-        extractedKey !== undefined && extractedKey !== null && String(extractedKey).length > 0
-          ? String(extractedKey)
-          : aggregateId;
-
-      const traceparent =
-        this.observability?.currentTraceparentHeader() ??
-        formatTraceparent(parseOrCreateTraceContext(undefined));
-      const tenantVal =
-        typeof payload["tenantId"] === "string"
-          ? payload["tenantId"]
-          : payload["entity"] &&
-              typeof payload["entity"] === "object" &&
-              typeof (payload["entity"] as JsonObj)["tenantId"] === "string"
-            ? String((payload["entity"] as JsonObj)["tenantId"])
-            : undefined;
-
-      const headers: Record<string, string> = {
-        ...plan.staticHeaders,
-        "content-type": "application/json",
-        "message-id": outboxId,
-        "idempotency-key": `${this.skeleton.moduleId}:${eventName}:${aggregateId}:v${aggregateVersion}`,
-        "event-type": eventName,
-        "source-module": this.skeleton.moduleId,
-        "aggregate-id": aggregateId,
-        "aggregate-version": String(aggregateVersion),
-        "principal-subject": principalSubject,
-        traceparent,
-        ...(plan.messageModelId ? { "openapi-message-model": plan.messageModelId } : {}),
-        ...(tenantVal ? { "tenant-id": tenantVal } : {})
-      };
-
-      const wireRecord: KafkaWireRecord = {
-        topic: plan.topic,
-        key: partitionKey,
-        value: JSON.stringify(payload),
-        headers,
-        timestamp: String(row["created_at"])
-      };
-
-      try {
-        await this.producerTransport.sendBatch([wireRecord]);
-        this.db
-          .prepare(
-            `UPDATE "usm_outbox"
-                SET "published_at" = ?, "attempt_count" = ?, "last_error" = NULL
-              WHERE "id" = ?`
-          )
-          .run(asOfIsoTimestamp, nextAttempts, outboxId);
-        publishedCount += 1;
-      } catch (err) {
-        const errMsg = err instanceof Error ? err.message : String(err);
-        if (nextAttempts >= this.maxAttempts) {
-          this.quarantineOutboxRow(
-            outboxId,
-            eventName,
-            plan.topic,
-            aggregateId,
-            payload,
-            "KAFKA_PRODUCER_ERROR",
-            errMsg,
-            nextAttempts,
-            asOfIsoTimestamp
-          );
-        } else {
-          this.db
-            .prepare(`UPDATE "usm_outbox" SET "attempt_count" = ?, "last_error" = ? WHERE "id" = ?`)
-            .run(nextAttempts, errMsg, outboxId);
-        }
-      }
-    }
-
-    return publishedCount;
-  }
-
-  private quarantineOutboxRow(
-    outboxId: string,
-    eventName: string,
-    topic: string,
-    aggregateId: string,
-    payload: JsonObj,
-    errorCode: string,
-    errorMessage: string,
-    attempts: number,
-    quarantinedAt: string
-  ): void {
-    this.db
-      .prepare(
-        `INSERT INTO "usm_dead_letters" (
-          "id", "source_kind", "source_id", "module_id", "binding_id", "target_id",
-          "payload_json", "error_code", "error_message", "attempts", "quarantined_at"
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
-      )
-      .run(
-        generateUuidV7(),
-        "outbox",
-        outboxId,
-        this.skeleton.moduleId,
-        `kafka.out::${topic}::${eventName}`,
-        aggregateId,
-        JSON.stringify(payload),
-        errorCode,
-        errorMessage,
-        attempts,
-        quarantinedAt
-      );
-    this.db
-      .prepare(
-        `UPDATE "usm_outbox"
-            SET "attempt_count" = ?, "last_error" = ?, "quarantined_at" = ?
-          WHERE "id" = ?`
-      )
-      .run(attempts, `${errorCode}: ${errorMessage}`, quarantinedAt, outboxId);
+    );
   }
 }
 
@@ -530,6 +480,7 @@ export type KafkaConsumeOutcome =
  */
 export class GenericOpenApiKafkaConsumerAdapter {
   private readonly consumerPlansByTopic = new Map<string, CompiledKafkaInboundPlan[]>();
+  private readonly ledger: OperationalLedgerPort;
   private readonly portTarget: SkeletonMachine | InstrumentedMachineDecorator;
   private readonly defaultConsumerGroup: string;
   private readonly maxAttempts: number;
@@ -541,7 +492,7 @@ export class GenericOpenApiKafkaConsumerAdapter {
 
   constructor(
     private readonly machine: SkeletonMachine,
-    private readonly db: DatabaseSync,
+    dbOrLedger: DatabaseSync | OperationalLedgerPort,
     private readonly contextAdapter: NodeBackendContextAdapter,
     options?: {
       readonly consumerGroup?: string;
@@ -552,6 +503,7 @@ export class GenericOpenApiKafkaConsumerAdapter {
       readonly sseHub?: UsmSseLivePushHub;
     }
   ) {
+    this.ledger = toOperationalLedger(dbOrLedger);
     this.defaultConsumerGroup =
       options?.consumerGroup ?? `${machine.skeleton.moduleId}-cg`;
     this.maxAttempts = Math.max(1, options?.maxAttempts ?? 3);
@@ -620,9 +572,7 @@ export class GenericOpenApiKafkaConsumerAdapter {
     const dedupKey = `kafka::${messageUid}::${moduleId}::${plan.bindingId}`;
 
     // 1. Effectively-Once Consumer Deduplication
-    const already = this.db
-      .prepare(`SELECT 1 FROM "usm_processed_events" WHERE "dedup_key" = ?`)
-      .get(dedupKey);
+    const already = await this.ledger.hasProcessedEvent(dedupKey);
     if (already) {
       return { status: "DUPLICATE_SKIPPED", subscriptionId: plan.subscriptionId };
     }
@@ -726,13 +676,13 @@ export class GenericOpenApiKafkaConsumerAdapter {
 
         if (dispatchRes.ok) {
           const nowIso = new Date().toISOString();
-          this.db
-            .prepare(
-              `INSERT OR IGNORE INTO "usm_processed_events" (
-                "dedup_key", "outbox_id", "target_module", "binding_id", "processed_at"
-              ) VALUES (?, ?, ?, ?, ?)`
-            )
-            .run(dedupKey, messageUid, moduleId, plan.bindingId, nowIso);
+          await this.ledger.recordProcessedEvent({
+            dedupKey,
+            outboxId: messageUid,
+            targetModule: moduleId,
+            bindingId: plan.bindingId,
+            processedAt: nowIso
+          });
 
           if (this.sseHub) {
             const binding = this.machine.skeleton.bindings[plan.bindingId];
@@ -794,26 +744,18 @@ export class GenericOpenApiKafkaConsumerAdapter {
           ? String(getPathValue(parsedPayload, plan.targetIdPath) ?? "") || undefined
           : undefined;
 
-    this.db
-      .prepare(
-        `INSERT INTO "usm_dead_letters" (
-          "id", "source_kind", "source_id", "module_id", "binding_id", "target_id",
-          "payload_json", "error_code", "error_message", "attempts", "quarantined_at"
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
-      )
-      .run(
-        generateUuidV7(),
-        "kafka",
-        `${record.topic}:${record.partition}:${record.offset}`,
-        this.machine.skeleton.moduleId,
-        plan.bindingId,
-        targetId ?? null,
-        parsedPayload ? JSON.stringify(parsedPayload) : JSON.stringify({ rawValue: record.value }),
-        errorCode,
-        errorMessage,
-        attempts,
-        nowIso
-      );
+    await this.ledger.insertDeadLetter({
+      sourceKind: "kafka",
+      sourceId: `${record.topic}:${record.partition}:${record.offset}`,
+      moduleId: this.machine.skeleton.moduleId,
+      bindingId: plan.bindingId,
+      targetId,
+      payload: parsedPayload ?? { rawValue: record.value },
+      errorCode,
+      errorMessage,
+      attempts,
+      quarantinedAt: nowIso
+    });
 
     if (this.dltProducer) {
       await this.dltProducer.sendBatch([

@@ -14,6 +14,7 @@ export * from "./rule-inliner.js";
 export * from "./backend-compiler.js";
 export * from "./frontend-compiler.js";
 export * from "./diagram-generator.js";
+export * from "./i18n-validator.js";
 
 export interface InMemoryBundleInput {
   readonly moduleDoc: JsonObj;

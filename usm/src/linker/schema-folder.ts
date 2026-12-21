@@ -302,15 +302,7 @@ export function foldModelFields(
   }
 
   if (rawDelta["semantics"] && typeof rawDelta["semantics"] === "object") {
-    for (const [fieldName, semRaw] of Object.entries(rawDelta["semantics"] as JsonObj)) {
-      const base = fields[fieldName];
-      if (!base) {
-        throw new SkeletonCompileError(
-          "UNKNOWN_VAR_PATH",
-          `Cannot attach semantics to non-existent field '${fieldName}'`,
-          modelLocation
-        );
-      }
+    for (const [fieldPath, semRaw] of Object.entries(rawDelta["semantics"] as JsonObj)) {
       const semObj = semRaw as JsonObj;
       const sem: CompiledFieldSemantics = {
         kind: String(semObj["kind"] ?? "text"),
@@ -320,9 +312,34 @@ export function foldModelFields(
         valueField: typeof semObj["valueField"] === "string" ? semObj["valueField"] : undefined
       };
       if (sem.searchPort) {
-        resolveContractOperation(contracts, sem.searchPort, `${modelLocation}.semantics.${fieldName}`);
+        resolveContractOperation(contracts, sem.searchPort, `${modelLocation}.semantics.${fieldPath}`);
       }
-      fields[fieldName] = { ...base, semantics: sem };
+
+      const attachNestedSemantics = (
+        map: Readonly<Record<string, CompiledFieldDescriptor>>,
+        parts: readonly string[]
+      ): Record<string, CompiledFieldDescriptor> | null => {
+        const head = parts[0]!;
+        const target = map[head];
+        if (!target) return null;
+        if (parts.length === 1) {
+          return { ...map, [head]: { ...target, semantics: sem } };
+        }
+        if (!target.properties) return null;
+        const updatedChildren = attachNestedSemantics(target.properties, parts.slice(1));
+        if (!updatedChildren) return null;
+        return { ...map, [head]: { ...target, properties: updatedChildren } };
+      };
+
+      const updated = attachNestedSemantics(fields, fieldPath.split("."));
+      if (!updated) {
+        throw new SkeletonCompileError(
+          "UNKNOWN_VAR_PATH",
+          `Cannot attach semantics to non-existent field '${fieldPath}'`,
+          modelLocation
+        );
+      }
+      Object.assign(fields, updated);
     }
   }
 
