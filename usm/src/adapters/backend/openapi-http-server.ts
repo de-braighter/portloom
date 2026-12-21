@@ -29,21 +29,60 @@ export interface IdempotencyRecord {
   readonly createdAt: string;
 }
 
+export type IdempotencyClaimResult =
+  | { readonly status: "CLAIMED" }
+  | { readonly status: "COMPLETED"; readonly record: IdempotencyRecord }
+  | { readonly status: "IN_FLIGHT" }
+  | { readonly status: "MISMATCH" };
+
 export interface IdempotencyStorePort {
   get(key: string): Promise<IdempotencyRecord | null> | IdempotencyRecord | null;
   put(record: IdempotencyRecord): Promise<void> | void;
+  tryClaim?(
+    key: string,
+    fingerprint: string,
+    nowIso: string
+  ): Promise<IdempotencyClaimResult> | IdempotencyClaimResult;
+  releaseClaim?(key: string): Promise<void> | void;
 }
 
 export class InMemoryIdempotencyStore implements IdempotencyStorePort {
   private readonly entries = new Map<string, IdempotencyRecord>();
+  private readonly claims = new Map<string, { readonly fingerprint: string; readonly claimedAtMs: number }>();
 
-  constructor(private readonly maxEntries = 10_000) {}
+  constructor(
+    private readonly maxEntries = 10_000,
+    private readonly claimLeaseMs = 60_000
+  ) {}
 
   get(key: string): IdempotencyRecord | null {
     return this.entries.get(key) ?? null;
   }
 
+  tryClaim(key: string, fingerprint: string, nowIso: string): IdempotencyClaimResult {
+    const existing = this.entries.get(key);
+    if (existing) {
+      if (existing.fingerprint !== fingerprint) return { status: "MISMATCH" };
+      return { status: "COMPLETED", record: existing };
+    }
+    const nowMs = Number.isFinite(Date.parse(nowIso)) ? Date.parse(nowIso) : Date.now();
+    const activeClaim = this.claims.get(key);
+    if (activeClaim) {
+      if (activeClaim.fingerprint !== fingerprint) return { status: "MISMATCH" };
+      if (nowMs - activeClaim.claimedAtMs <= this.claimLeaseMs) {
+        return { status: "IN_FLIGHT" };
+      }
+    }
+    this.claims.set(key, { fingerprint, claimedAtMs: nowMs });
+    return { status: "CLAIMED" };
+  }
+
+  releaseClaim(key: string): void {
+    this.claims.delete(key);
+  }
+
   put(record: IdempotencyRecord): void {
+    this.claims.delete(record.key);
     if (!this.entries.has(record.key) && this.entries.size >= this.maxEntries) {
       const oldestKey = this.entries.keys().next().value;
       if (oldestKey !== undefined) {
@@ -55,23 +94,81 @@ export class InMemoryIdempotencyStore implements IdempotencyStorePort {
 }
 
 export class SqliteIdempotencyStore implements IdempotencyStorePort {
-  constructor(private readonly db: DatabaseSync) {}
+  constructor(
+    private readonly db: DatabaseSync,
+    private readonly claimLeaseMs = 60_000
+  ) {}
 
   get(key: string): IdempotencyRecord | null {
     const row = this.db
-      .prepare(`SELECT * FROM "usm_idempotency_keys" WHERE "idempotency_key" = ?`)
+      .prepare(
+        `SELECT * FROM "usm_idempotency_keys" WHERE "idempotency_key" = ? AND "status_code" > 0`
+      )
       .get(key) as Record<string, unknown> | undefined;
     if (!row) return null;
-    return {
-      key: String(row["idempotency_key"]),
-      fingerprint: String(row["request_fingerprint"]),
-      statusCode: Number(row["status_code"]),
-      ...(row["etag_version"] !== null && row["etag_version"] !== undefined
-        ? { etagVersion: Number(row["etag_version"]) }
-        : {}),
-      responseBody: JSON.parse(String(row["response_json"])) as unknown,
-      createdAt: String(row["created_at"])
+    return this.hydrateRecord(row);
+  }
+
+  tryClaim(key: string, fingerprint: string, nowIso: string): IdempotencyClaimResult {
+    const inspectExisting = (): IdempotencyClaimResult | null => {
+      const row = this.db
+        .prepare(`SELECT * FROM "usm_idempotency_keys" WHERE "idempotency_key" = ?`)
+        .get(key) as Record<string, unknown> | undefined;
+      if (!row) return null;
+
+      if (String(row["request_fingerprint"]) !== fingerprint) {
+        return { status: "MISMATCH" };
+      }
+      const statusCode = Number(row["status_code"]);
+      if (statusCode > 0) {
+        return { status: "COMPLETED", record: this.hydrateRecord(row) };
+      }
+
+      // status_code === 0 is an active distributed claim; check crash-recovery lease TTL
+      const claimedMs = Date.parse(String(row["created_at"]));
+      const nowMs = Number.isFinite(Date.parse(nowIso)) ? Date.parse(nowIso) : Date.now();
+      if (Number.isFinite(claimedMs) && nowMs - claimedMs > this.claimLeaseMs) {
+        const takeover = this.db
+          .prepare(
+            `UPDATE "usm_idempotency_keys"
+                SET "created_at" = ?
+              WHERE "idempotency_key" = ?
+                AND "status_code" = 0
+                AND "created_at" = ?`
+          )
+          .run(nowIso, key, String(row["created_at"]));
+        if (Number(takeover.changes) === 1) {
+          return { status: "CLAIMED" };
+        }
+      }
+      return { status: "IN_FLIGHT" };
     };
+
+    const pre = inspectExisting();
+    if (pre) return pre;
+
+    const ins = this.db
+      .prepare(
+        `INSERT INTO "usm_idempotency_keys" (
+          "idempotency_key", "request_fingerprint", "status_code", "etag_version", "response_json", "created_at"
+        ) VALUES (?, ?, 0, NULL, '{}', ?)
+        ON CONFLICT("idempotency_key") DO NOTHING`
+      )
+      .run(key, fingerprint, nowIso);
+
+    if (Number(ins.changes) === 1) {
+      return { status: "CLAIMED" };
+    }
+
+    return inspectExisting() ?? { status: "IN_FLIGHT" };
+  }
+
+  releaseClaim(key: string): void {
+    this.db
+      .prepare(
+        `DELETE FROM "usm_idempotency_keys" WHERE "idempotency_key" = ? AND "status_code" = 0`
+      )
+      .run(key);
   }
 
   put(record: IdempotencyRecord): void {
@@ -89,6 +186,19 @@ export class SqliteIdempotencyStore implements IdempotencyStorePort {
         JSON.stringify(record.responseBody),
         record.createdAt
       );
+  }
+
+  private hydrateRecord(row: Record<string, unknown>): IdempotencyRecord {
+    return {
+      key: String(row["idempotency_key"]),
+      fingerprint: String(row["request_fingerprint"]),
+      statusCode: Number(row["status_code"]),
+      ...(row["etag_version"] !== null && row["etag_version"] !== undefined
+        ? { etagVersion: Number(row["etag_version"]) }
+        : {}),
+      responseBody: JSON.parse(String(row["response_json"])) as unknown,
+      createdAt: String(row["created_at"])
+    };
   }
 }
 
@@ -112,6 +222,11 @@ interface CompiledRouteMatcher {
   readonly paramNames: readonly string[];
 }
 
+type InFlightIdempotencySettlement =
+  | { readonly kind: "completed"; readonly record: IdempotencyRecord }
+  | { readonly kind: "mismatch" }
+  | { readonly kind: "aborted" };
+
 const DEFAULT_MAX_BODY_BYTES = 1_048_576; // 1 MiB
 
 export class GenericOpenApiHttpAdapter {
@@ -126,6 +241,13 @@ export class GenericOpenApiHttpAdapter {
   private draining = false;
   private inFlightRequests = 0;
   private readonly drainWaiters: Array<() => void> = [];
+  private readonly inFlightIdempotency = new Map<
+    string,
+    {
+      readonly fingerprint: string;
+      readonly promise: Promise<InFlightIdempotencySettlement>;
+    }
+  >();
 
   constructor(
     private readonly machine: SkeletonMachine,
@@ -345,18 +467,77 @@ export class GenericOpenApiHttpAdapter {
             ? rawIdempotencyHeader.trim()
             : undefined;
 
-        let scopedIdempotencyKey: string | undefined;
-        let requestFingerprint: string | undefined;
+        const expectedVersion = parseIfMatchHeader(req.headers["if-match"]);
+        const targetId = plan.targetIdParam ? pathParams[plan.targetIdParam] : undefined;
 
-        if (idempotencyKey) {
-          scopedIdempotencyKey = `${principal.tenantId ?? "_"}:${principal.subject}:${idempotencyKey}`;
-          requestFingerprint = createHash("sha256")
-            .update(`${method}:${parsedUrl.pathname}:${rawText}`)
-            .digest("hex");
+        if (!idempotencyKey) {
+          await this.executeMutationAndRespond(res, plan, binding, targetId, expectedVersion, body);
+          return;
+        }
 
-          const cached = await this.idempotencyStore.get(scopedIdempotencyKey);
-          if (cached) {
-            if (cached.fingerprint !== requestFingerprint) {
+        const scopedKey = `${principal.tenantId ?? "_"}:${principal.subject}:${idempotencyKey}`;
+        const requestFingerprint = createHash("sha256")
+          .update(`${method}:${parsedUrl.pathname}:${rawText}`)
+          .digest("hex");
+
+        // 1. Check in-process Single-Flight registry synchronously (zero microtask race window!)
+        const activeFlight = this.inFlightIdempotency.get(scopedKey);
+        if (activeFlight) {
+          if (activeFlight.fingerprint !== requestFingerprint) {
+            this.sendProblem(
+              res,
+              422,
+              "IDEMPOTENCY_KEY_PAYLOAD_MISMATCH",
+              `Idempotency-Key '${idempotencyKey}' is currently in flight with a different request route or payload`
+            );
+            return;
+          }
+          const settled = await activeFlight.promise;
+          if (settled.kind === "completed") {
+            res.setHeader("X-Idempotent-Replay", "true");
+            this.sendJson(
+              res,
+              settled.record.statusCode,
+              settled.record.responseBody,
+              settled.record.etagVersion
+            );
+            return;
+          }
+          res.setHeader("Retry-After", "1");
+          this.sendProblem(
+            res,
+            409,
+            "IDEMPOTENCY_KEY_IN_FLIGHT",
+            `Concurrent primary request for Idempotency-Key '${idempotencyKey}' did not complete; retry safely`
+          );
+          return;
+        }
+
+        // 2. Register this request synchronously as the local Single-Flight leader
+        let settleFlight!: (outcome: InFlightIdempotencySettlement) => void;
+        const flightPromise = new Promise<InFlightIdempotencySettlement>((resolve) => {
+          settleFlight = resolve;
+        });
+        this.inFlightIdempotency.set(scopedKey, {
+          fingerprint: requestFingerprint,
+          promise: flightPromise
+        });
+
+        let claimHeldInStore = false;
+        let flightSettled = false;
+        const finishFlight = (outcome: InFlightIdempotencySettlement) => {
+          if (!flightSettled) {
+            flightSettled = true;
+            settleFlight(outcome);
+          }
+        };
+
+        try {
+          const nowIso = new Date().toISOString();
+          if (this.idempotencyStore.tryClaim) {
+            const claim = await this.idempotencyStore.tryClaim(scopedKey, requestFingerprint, nowIso);
+            if (claim.status === "MISMATCH") {
+              finishFlight({ kind: "mismatch" });
               this.sendProblem(
                 res,
                 422,
@@ -365,62 +546,83 @@ export class GenericOpenApiHttpAdapter {
               );
               return;
             }
-            res.setHeader("X-Idempotent-Replay", "true");
-            this.sendJson(res, cached.statusCode, cached.responseBody, cached.etagVersion);
-            return;
+            if (claim.status === "COMPLETED") {
+              finishFlight({ kind: "completed", record: claim.record });
+              res.setHeader("X-Idempotent-Replay", "true");
+              this.sendJson(
+                res,
+                claim.record.statusCode,
+                claim.record.responseBody,
+                claim.record.etagVersion
+              );
+              return;
+            }
+            if (claim.status === "IN_FLIGHT") {
+              finishFlight({ kind: "aborted" });
+              res.setHeader("Retry-After", "1");
+              this.sendProblem(
+                res,
+                409,
+                "IDEMPOTENCY_KEY_IN_FLIGHT",
+                `Idempotency-Key '${idempotencyKey}' is currently being processed by another worker`
+              );
+              return;
+            }
+            claimHeldInStore = true;
+          } else {
+            const cached = await this.idempotencyStore.get(scopedKey);
+            if (cached) {
+              if (cached.fingerprint !== requestFingerprint) {
+                finishFlight({ kind: "mismatch" });
+                this.sendProblem(
+                  res,
+                  422,
+                  "IDEMPOTENCY_KEY_PAYLOAD_MISMATCH",
+                  `Idempotency-Key '${idempotencyKey}' was already used with a different request route or payload`
+                );
+                return;
+              }
+              finishFlight({ kind: "completed", record: cached });
+              res.setHeader("X-Idempotent-Replay", "true");
+              this.sendJson(res, cached.statusCode, cached.responseBody, cached.etagVersion);
+              return;
+            }
           }
-        }
 
-        const expectedVersion = parseIfMatchHeader(req.headers["if-match"]);
-        const targetId = plan.targetIdParam ? pathParams[plan.targetIdParam] : undefined;
-
-        const result = await this.portTarget.dispatch({
-          bindingId: plan.bindingId,
-          targetId,
-          expectedVersion,
-          payload: body
-        });
-
-        if (!result.ok) {
-          this.sendProblem(
+          const record = await this.executeMutationAndRespond(
             res,
-            mapErrorStatus(result.code),
-            result.code,
-            result.message,
-            result.violations
+            plan,
+            binding,
+            targetId,
+            expectedVersion,
+            body,
+            {
+              scopedKey,
+              requestFingerprint
+            }
           );
-          return;
+
+          if (record) {
+            claimHeldInStore = false; // put() upgraded claim to permanent record
+            finishFlight({ kind: "completed", record });
+          } else {
+            if (claimHeldInStore) {
+              await this.idempotencyStore.releaseClaim?.(scopedKey);
+              claimHeldInStore = false;
+            }
+            finishFlight({ kind: "aborted" });
+          }
+        } finally {
+          if (claimHeldInStore) {
+            try {
+              await this.idempotencyStore.releaseClaim?.(scopedKey);
+            } catch {
+              // ignore cleanup errors on closed DB
+            }
+          }
+          finishFlight({ kind: "aborted" });
+          this.inFlightIdempotency.delete(scopedKey);
         }
-
-        if (scopedIdempotencyKey && requestFingerprint) {
-          await this.idempotencyStore.put({
-            key: scopedIdempotencyKey,
-            fingerprint: requestFingerprint,
-            statusCode: plan.successStatus,
-            etagVersion: result.version,
-            responseBody: result.data,
-            createdAt: new Date().toISOString()
-          });
-        }
-
-        const machinePlan = this.machine.skeleton.machines[binding.machineId];
-        const stateField = machinePlan?.stateField;
-        const nextState =
-          stateField && typeof result.data[stateField] === "string"
-            ? String(result.data[stateField])
-            : undefined;
-
-        this.sseHub.broadcastMutation({
-          moduleId: this.machine.skeleton.moduleId,
-          bindingId: plan.bindingId,
-          modelId: binding.modelId,
-          aggregateId: result.id,
-          version: result.version,
-          state: nextState,
-          source: "http"
-        });
-
-        this.sendJson(res, plan.successStatus, result.data, result.version);
       };
 
       await this.contextAdapter.runWithPrincipal(principal, () =>
@@ -445,6 +647,70 @@ export class GenericOpenApiHttpAdapter {
         }
       }
     }
+  }
+
+  private async executeMutationAndRespond(
+    res: ServerResponse,
+    plan: CompiledHttpRoutePlan,
+    binding: NonNullable<SkeletonMachine["skeleton"]["bindings"][string]>,
+    targetId: string | undefined,
+    expectedVersion: number | undefined,
+    body: JsonObj,
+    idempotencyMeta?: {
+      readonly scopedKey: string;
+      readonly requestFingerprint: string;
+    }
+  ): Promise<IdempotencyRecord | null> {
+    const result = await this.portTarget.dispatch({
+      bindingId: plan.bindingId,
+      targetId,
+      expectedVersion,
+      payload: body
+    });
+
+    if (!result.ok) {
+      this.sendProblem(
+        res,
+        mapErrorStatus(result.code),
+        result.code,
+        result.message,
+        result.violations
+      );
+      return null;
+    }
+
+    let savedRecord: IdempotencyRecord | null = null;
+    if (idempotencyMeta) {
+      savedRecord = {
+        key: idempotencyMeta.scopedKey,
+        fingerprint: idempotencyMeta.requestFingerprint,
+        statusCode: plan.successStatus,
+        etagVersion: result.version,
+        responseBody: result.data,
+        createdAt: new Date().toISOString()
+      };
+      await this.idempotencyStore.put(savedRecord);
+    }
+
+    const machinePlan = this.machine.skeleton.machines[binding.machineId];
+    const stateField = machinePlan?.stateField;
+    const nextState =
+      stateField && typeof result.data[stateField] === "string"
+        ? String(result.data[stateField])
+        : undefined;
+
+    this.sseHub.broadcastMutation({
+      moduleId: this.machine.skeleton.moduleId,
+      bindingId: plan.bindingId,
+      modelId: binding.modelId,
+      aggregateId: result.id,
+      version: result.version,
+      state: nextState,
+      source: "http"
+    });
+
+    this.sendJson(res, plan.successStatus, result.data, result.version);
+    return savedRecord;
   }
 
   private matchRoute(

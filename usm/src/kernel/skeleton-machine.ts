@@ -84,8 +84,8 @@ export class SkeletonMachine implements DispatchPort, QueryPort {
     }
 
     try {
-      return await this.caps.uow.executeAtomically(async () => {
-        if (binding.kind === "delete") {
+      if (binding.kind === "delete") {
+        return await this.caps.uow.executeAtomically(async () => {
           if (!envelope.targetId) {
             return { ok: false, code: "NOT_FOUND", message: "Missing targetId for delete" };
           }
@@ -113,18 +113,39 @@ export class SkeletonMachine implements DispatchPort, QueryPort {
             diff: {},
             emittedEffects: []
           };
-        }
+        });
+      }
 
-        const isCreate = binding.kind === "create";
-        const providedId = typeof envelope.payload?.["id"] === "string" ? envelope.payload["id"] : undefined;
-        const id = isCreate
-          ? this.caps.context.newId(machine.idStrategy, providedId)
-          : envelope.targetId ?? "";
+      const isCreate = binding.kind === "create";
+      const mayInvokeExternalOutbound = isCreate
+        ? (machine.createTransition?.outboundCalls?.length ?? 0) > 0 &&
+          !machine.createTransition?.customHandler
+        : Object.values(machine.states).some((st) => {
+            const tr = st.transitions[binding.transitionIntent ?? ""];
+            return (tr?.outboundCalls?.length ?? 0) > 0 && !tr?.customHandler;
+          });
 
-        if (!id) {
-          return { ok: false, code: "NOT_FOUND", message: "Missing targetId" };
-        }
+      const providedId = typeof envelope.payload?.["id"] === "string" ? envelope.payload["id"] : undefined;
+      const id = isCreate
+        ? this.caps.context.newId(machine.idStrategy, providedId)
+        : envelope.targetId ?? "";
 
+      if (!id) {
+        return { ok: false, code: "NOT_FOUND", message: "Missing targetId" };
+      }
+
+      const prepareAndValidatePreState = async (): Promise<
+        | { readonly ok: false; readonly failure: ExecutionResult }
+        | {
+            readonly ok: true;
+            readonly loaded: { readonly id: string; readonly data: JsonObj; readonly version: number };
+            readonly currentState: string | null;
+            readonly transition: NonNullable<typeof machine.createTransition>;
+            readonly expectedVersion: number | null;
+            readonly cleanCommand: JsonObj;
+            readonly stepScope: JsonObj;
+          }
+      > => {
         // Stroke 3: Load current state
         const loaded = isCreate
           ? { id, data: this.buildModelDefaults(this.skeleton.models[binding.modelId], id), version: 0 }
@@ -137,7 +158,10 @@ export class SkeletonMachine implements DispatchPort, QueryPort {
             machine.tenantField &&
             loaded.data[machine.tenantField] !== principal.tenantId)
         ) {
-          return { ok: false, code: "NOT_FOUND", message: `${binding.modelId}/${id} not found` };
+          return {
+            ok: false,
+            failure: { ok: false, code: "NOT_FOUND", message: `${binding.modelId}/${id} not found` }
+          };
         }
 
         const currentState = isCreate ? null : String(loaded.data[machine.stateField] ?? "");
@@ -148,9 +172,12 @@ export class SkeletonMachine implements DispatchPort, QueryPort {
         if (!transition) {
           return {
             ok: false,
-            code: "STATE_CONFLICT",
-            message: `Transition '${binding.transitionIntent ?? binding.bindingId}' is not allowed in state '${String(currentState)}'`,
-            currentState: currentState ?? undefined
+            failure: {
+              ok: false,
+              code: "STATE_CONFLICT",
+              message: `Transition '${binding.transitionIntent ?? binding.bindingId}' is not allowed in state '${String(currentState)}'`,
+              currentState: currentState ?? undefined
+            }
           };
         }
 
@@ -166,9 +193,12 @@ export class SkeletonMachine implements DispatchPort, QueryPort {
         if (!isCreate && expectedVersion !== loaded.version) {
           return {
             ok: false,
-            code: "VERSION_CONFLICT",
-            message: `Version mismatch on ${binding.modelId}/${id}: expected ${String(expectedVersion)}, actual ${String(loaded.version)}`,
-            currentState: currentState ?? undefined
+            failure: {
+              ok: false,
+              code: "VERSION_CONFLICT",
+              message: `Version mismatch on ${binding.modelId}/${id}: expected ${String(expectedVersion)}, actual ${String(loaded.version)}`,
+              currentState: currentState ?? undefined
+            }
           };
         }
 
@@ -186,16 +216,22 @@ export class SkeletonMachine implements DispatchPort, QueryPort {
         ) {
           return {
             ok: false,
-            code: "FORBIDDEN",
-            message: `Access denied for '${binding.bindingId}'`
+            failure: {
+              ok: false,
+              code: "FORBIDDEN",
+              message: `Access denied for '${binding.bindingId}'`
+            }
           };
         }
         if (!evalPredicate(transition.guardAst, preScope, this.caps.extensions)) {
           return {
             ok: false,
-            code: "STATE_CONFLICT",
-            message: `Guard rejected transition '${transition.intent}' in state '${String(currentState)}'`,
-            currentState: currentState ?? undefined
+            failure: {
+              ok: false,
+              code: "STATE_CONFLICT",
+              message: `Guard rejected transition '${transition.intent}' in state '${String(currentState)}'`,
+              currentState: currentState ?? undefined
+            }
           };
         }
 
@@ -209,9 +245,12 @@ export class SkeletonMachine implements DispatchPort, QueryPort {
         if (schemaViolations.length > 0) {
           return {
             ok: false,
-            code: "INVARIANT_VIOLATION",
-            message: "Command schema validation failed",
-            violations: schemaViolations
+            failure: {
+              ok: false,
+              code: "INVARIANT_VIOLATION",
+              message: "Command schema validation failed",
+              violations: schemaViolations
+            }
           };
         }
 
@@ -223,30 +262,75 @@ export class SkeletonMachine implements DispatchPort, QueryPort {
         if (invariantViolations.length > 0) {
           return {
             ok: false,
-            code: "INVARIANT_VIOLATION",
-            message: "Domain invariant violation",
-            violations: invariantViolations
+            failure: {
+              ok: false,
+              code: "INVARIANT_VIOLATION",
+              message: "Domain invariant violation",
+              violations: invariantViolations
+            }
           };
         }
 
-        // Stroke 6: Compute Next State, Synchronous External Ports, Computed Fields, Derivations & Exact Diff
-        let nextData: JsonObj;
-        if (transition.customHandler) {
-          const customOut = await this.caps.extensions.callHandler(transition.customHandler, stepScope);
-          nextData = { ...loaded.data, ...customOut, id, [machine.stateField]: transition.targetState };
-        } else {
-          const commandPatch = projectDelta(cleanCommand, transition.patchDelta, this.caps.extensions);
-          nextData = {
-            ...loaded.data,
+        return {
+          ok: true,
+          loaded,
+          currentState,
+          transition,
+          expectedVersion,
+          cleanCommand,
+          stepScope
+        };
+      };
+
+      // Two-Phase Lock-Free OCC Split when synchronous external HTTP calls (outboundCalls) are present:
+      // Phase 1 runs pre-validation & external HTTP calls OUTSIDE uow.executeAtomically (0 DB connections/locks held!),
+      // Phase 2 opens uow.executeAtomically, re-verifies optimistic version, and commits state + outbox + timers atomically.
+      let preValidatedOutsideTx:
+        | Extract<Awaited<ReturnType<typeof prepareAndValidatePreState>>, { readonly ok: true }>
+        | undefined;
+      let preFetchedOutboundSeedData: JsonObj | undefined;
+
+      if (mayInvokeExternalOutbound) {
+        const pre = await prepareAndValidatePreState();
+        if (!pre.ok) return pre.failure;
+
+        if ((pre.transition.outboundCalls?.length ?? 0) > 0 && !pre.transition.customHandler) {
+          const commandPatch = projectDelta(
+            pre.cleanCommand,
+            pre.transition.patchDelta,
+            this.caps.extensions
+          );
+          let stagedData: JsonObj = {
+            ...pre.loaded.data,
             ...commandPatch,
             id,
             ...(isCreate && machine.tenantField ? { [machine.tenantField]: principal.tenantId } : {}),
-            [machine.stateField]: transition.targetState
+            [machine.stateField]: pre.transition.targetState
           };
 
-          for (const extCall of transition.outboundCalls ?? []) {
+          // Early frozenFields check BEFORE firing external side-effect calls
+          if (!isCreate && pre.currentState) {
+            const frozenList = machine.states[pre.currentState]?.frozenFields ?? [];
+            const earlyFrozenViolations = frozenList
+              .filter((fName) => !deepEqual(pre.loaded.data[fName], stagedData[fName]))
+              .map((fName) => ({
+                field: fName,
+                errorKey: `state.${pre.currentState}.frozenField.${fName}`
+              }));
+            if (earlyFrozenViolations.length > 0) {
+              return {
+                ok: false,
+                code: "INVARIANT_VIOLATION",
+                message: `Cannot modify frozen field(s) in state '${pre.currentState}'`,
+                violations: earlyFrozenViolations,
+                currentState: pre.currentState
+              };
+            }
+          }
+
+          for (const extCall of pre.transition.outboundCalls ?? []) {
             const extReq = projectDelta(
-              { ...nextData, ...cleanCommand },
+              { ...stagedData, ...pre.cleanCommand },
               extCall.requestDelta,
               this.caps.extensions
             );
@@ -254,7 +338,7 @@ export class SkeletonMachine implements DispatchPort, QueryPort {
               moduleId: this.skeleton.moduleId,
               modelId: binding.modelId,
               aggregateId: id,
-              version: loaded.version + 1,
+              version: pre.loaded.version + 1,
               principalSubject: principal.subject,
               timestamp: now
             });
@@ -264,8 +348,72 @@ export class SkeletonMachine implements DispatchPort, QueryPort {
                 extCall.responseDelta,
                 this.caps.extensions
               );
-              nextData = { ...nextData, ...extPatch };
+              stagedData = { ...stagedData, ...extPatch };
             }
+          }
+          preValidatedOutsideTx = pre;
+          preFetchedOutboundSeedData = stagedData;
+        }
+      }
+
+      return await this.caps.uow.executeAtomically(async () => {
+        let loaded: { readonly id: string; readonly data: JsonObj; readonly version: number };
+        let currentState: string | null;
+        let transition: NonNullable<typeof machine.createTransition>;
+        let expectedVersion: number | null;
+        let cleanCommand: JsonObj;
+        let stepScope: JsonObj;
+
+        if (preValidatedOutsideTx) {
+          // Strict OCC Re-Verification inside the atomic transaction after external I/O completes
+          if (!isCreate) {
+            const freshInTx = await this.caps.store.load(binding.modelId, id);
+            if (!freshInTx) {
+              return { ok: false, code: "NOT_FOUND", message: `${binding.modelId}/${id} not found` };
+            }
+            if (freshInTx.version !== preValidatedOutsideTx.loaded.version) {
+              return {
+                ok: false,
+                code: "VERSION_CONFLICT",
+                message: `Concurrent modification detected on ${binding.modelId}/${id} during external call: expected version ${String(preValidatedOutsideTx.loaded.version)}, actual ${String(freshInTx.version)}`,
+                currentState: String(freshInTx.data[machine.stateField] ?? "")
+              };
+            }
+          }
+          loaded = preValidatedOutsideTx.loaded;
+          currentState = preValidatedOutsideTx.currentState;
+          transition = preValidatedOutsideTx.transition;
+          expectedVersion = isCreate ? null : preValidatedOutsideTx.loaded.version;
+          cleanCommand = preValidatedOutsideTx.cleanCommand;
+          stepScope = preValidatedOutsideTx.stepScope;
+        } else {
+          const pre = await prepareAndValidatePreState();
+          if (!pre.ok) return pre.failure;
+          loaded = pre.loaded;
+          currentState = pre.currentState;
+          transition = pre.transition;
+          expectedVersion = pre.expectedVersion;
+          cleanCommand = pre.cleanCommand;
+          stepScope = pre.stepScope;
+        }
+
+        // Stroke 6: Compute Next State, Computed Fields, Derivations & Exact Diff
+        let nextData: JsonObj;
+        if (transition.customHandler) {
+          const customOut = await this.caps.extensions.callHandler(transition.customHandler, stepScope);
+          nextData = { ...loaded.data, ...customOut, id, [machine.stateField]: transition.targetState };
+        } else {
+          if (preFetchedOutboundSeedData) {
+            nextData = { ...preFetchedOutboundSeedData };
+          } else {
+            const commandPatch = projectDelta(cleanCommand, transition.patchDelta, this.caps.extensions);
+            nextData = {
+              ...loaded.data,
+              ...commandPatch,
+              id,
+              ...(isCreate && machine.tenantField ? { [machine.tenantField]: principal.tenantId } : {}),
+              [machine.stateField]: transition.targetState
+            };
           }
 
           for (const compField of transition.computedOrder) {

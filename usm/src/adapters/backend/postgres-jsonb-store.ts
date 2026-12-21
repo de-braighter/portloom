@@ -153,6 +153,10 @@ export class PostgresUnitOfWorkAdapter implements UnitOfWorkPort {
 
   constructor(private readonly pool: PgPoolLike) {}
 
+  isInTransaction(): boolean {
+    return this.txClientAls.getStore() !== undefined;
+  }
+
   currentClientOrPool(): Pick<PgClientLike, "query"> {
     return this.txClientAls.getStore() ?? this.pool;
   }

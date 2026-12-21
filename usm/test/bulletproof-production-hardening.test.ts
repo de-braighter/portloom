@@ -3,6 +3,7 @@ import { DatabaseSync } from "node:sqlite";
 import { describe, it } from "node:test";
 import {
   BackendExternalOpenApiAdapter,
+  CompositeBackendEffectAdapter,
   GenericOpenApiHttpAdapter,
   GenericPostgresJsonbStoreAdapter,
   GenericSqliteJsonStoreAdapter,
@@ -1407,6 +1408,446 @@ describe("Bulletproof Mini-OS Production Hardening Suite", () => {
         await httpServer.close();
         db.close();
       }
+    });
+  });
+
+  describe("6. Rocket-Grade Concurrency & Transaction Isolation Races", () => {
+    it("6a) serializes parallel async SQLite transactions via AsyncLocalStorage FIFO mutex while allowing nested reentrancy without deadlock", async () => {
+      const db = new DatabaseSync(":memory:");
+      db.exec(`CREATE TABLE "rocket_ledger" ("id" TEXT PRIMARY KEY, "step" INTEGER NOT NULL)`);
+      const uow = new SqliteUnitOfWorkAdapter(db);
+
+      let activeExclusiveOwners = 0;
+      let maxObservedConcurrency = 0;
+
+      const tasks = Array.from({ length: 12 }, (_, idx) =>
+        uow
+          .executeAtomically(async () => {
+            assert.equal(uow.isInTransaction(), true);
+            activeExclusiveOwners += 1;
+            maxObservedConcurrency = Math.max(maxObservedConcurrency, activeExclusiveOwners);
+            // Must NEVER exceed 1 exclusive transaction owner on single SQLite connection!
+            assert.equal(activeExclusiveOwners, 1);
+
+            db.prepare(`INSERT INTO "rocket_ledger" ("id", "step") VALUES (?, ?)`).run(
+              `tx-${idx}`,
+              1
+            );
+
+            // Suspend across event-loop ticks while holding the transaction
+            await new Promise((r) => setTimeout(r, 6));
+
+            // Nested reentrant executeAtomically within the SAME async causal chain must NOT deadlock!
+            await uow.executeAtomically(async () => {
+              assert.equal(uow.isInTransaction(), true);
+              db.prepare(`UPDATE "rocket_ledger" SET "step" = 2 WHERE "id" = ?`).run(`tx-${idx}`);
+            });
+
+            activeExclusiveOwners -= 1;
+
+            // Simulate rollback on 2 out of 12 concurrent transactions
+            if (idx === 3 || idx === 8) {
+              throw new Error(`Simulated abort on tx-${idx}`);
+            }
+            return `ok-${idx}`;
+          })
+          .catch((err: unknown) => (err instanceof Error ? err.message : String(err)))
+      );
+
+      const outcomes = await Promise.all(tasks);
+      assert.equal(maxObservedConcurrency, 1);
+      assert.equal(uow.isInTransaction(), false);
+      assert.equal(outcomes.filter((o) => o.startsWith("ok-")).length, 10);
+      assert.equal(outcomes.filter((o) => o.startsWith("Simulated abort")).length, 2);
+
+      const committedRows = db
+        .prepare(`SELECT * FROM "rocket_ledger" ORDER BY "id" ASC`)
+        .all() as Record<string, unknown>[];
+      assert.equal(committedRows.length, 10);
+      assert.equal(committedRows.every((r) => r["step"] === 2), true);
+      assert.equal(committedRows.some((r) => r["id"] === "tx-3" || r["id"] === "tx-8"), false);
+      db.close();
+    });
+
+    it("6b) coalesces 15 simultaneous in-flight POSTs sharing an Idempotency-Key into 1 execution and enforces multi-worker DB claims", async () => {
+      const skeleton = compileFromMemory({
+        moduleDoc: createOrderBackendManifest(),
+        contracts: { ordersApi: ORDER_WITH_LINES_OPENAPI }
+      });
+
+      const db = new DatabaseSync(":memory:");
+      for (const stmt of generateSchemaDdl(skeleton)) db.exec(stmt);
+
+      const store = new GenericSqliteJsonStoreAdapter(db, skeleton);
+      const uow = new SqliteUnitOfWorkAdapter(db);
+      const outbox = new TransactionalOutboxEffectAdapter(db);
+      const effects = new SqliteBackendLifecycleEffectAdapter(db, outbox);
+      const ctx = new NodeBackendContextAdapter();
+
+      let actualSaves = 0;
+      const origSave = store.save.bind(store);
+      store.save = async (...args) => {
+        actualSaves += 1;
+        await new Promise((r) => setTimeout(r, 55));
+        return origSave(...args);
+      };
+
+      const machine = new SkeletonMachine(skeleton, {
+        store,
+        uow,
+        effects,
+        context: ctx,
+        extensions: new MapExtensionAdapter()
+      });
+
+      const idemStore = new SqliteIdempotencyStore(db, 30);
+      const httpServer = new GenericOpenApiHttpAdapter(machine, ctx, {
+        idempotencyStore: idemStore
+      });
+      const { baseUrl } = await httpServer.listen(0);
+
+      try {
+        const sharedPayload = {
+          customerId: "cust-rocket-burst",
+          note: "Simultaneous launch",
+          shippingAddress: { postalCode: "8005", floor: 7 },
+          items: [{ sku: "BOOSTER-9", quantity: 1, unitPrice: 9500, giftWrap: false }]
+        };
+
+        // Fire 15 identical POSTs + 1 divergent-payload POST in the exact same millisecond!
+        const identicalPromises = Array.from({ length: 15 }, () =>
+          fetch(`${baseUrl}/orders`, {
+            method: "POST",
+            headers: {
+              "Content-Type": "application/json",
+              "Idempotency-Key": "rocket-idem-burst-1",
+              "x-usm-subject": "flight-director"
+            },
+            body: JSON.stringify(sharedPayload)
+          })
+        );
+
+        const mismatchDuringFlightPromise = (async () => {
+          await new Promise((r) => setTimeout(r, 10));
+          return fetch(`${baseUrl}/orders`, {
+            method: "POST",
+            headers: {
+              "Content-Type": "application/json",
+              "Idempotency-Key": "rocket-idem-burst-1",
+              "x-usm-subject": "flight-director"
+            },
+            body: JSON.stringify({ ...sharedPayload, customerId: "INTRUDER_PAYLOAD" })
+          });
+        })();
+
+        const [responses, mismatchRes] = await Promise.all([
+          Promise.all(identicalPromises),
+          mismatchDuringFlightPromise
+        ]);
+
+        // Divergent payload during active flight is rejected with 422 immediately!
+        assert.equal(mismatchRes.status, 422);
+        assert.equal(
+          ((await mismatchRes.json()) as JsonObj)["code"],
+          "IDEMPOTENCY_KEY_PAYLOAD_MISMATCH"
+        );
+
+        // All 15 identical concurrent requests succeed with 201 and the SINGLE created order ID!
+        assert.equal(actualSaves, 1);
+        const bodies = await Promise.all(responses.map((r) => r.json() as Promise<JsonObj>));
+        for (const r of responses) {
+          assert.equal(r.status, 201);
+        }
+        const uniqueOrderIds = new Set(bodies.map((b) => String(b["id"])));
+        assert.equal(uniqueOrderIds.size, 1);
+
+        const replayCount = responses.filter(
+          (r) => r.headers.get("x-idempotent-replay") === "true"
+        ).length;
+        assert.equal(replayCount, 14);
+
+        // Multi-worker distributed DB claim check (Worker B hitting shared SQLite while Worker A holds claim)
+        const nowIso = new Date().toISOString();
+        assert.deepEqual(idemStore.tryClaim("dist-key-1", "fp-alpha", nowIso), {
+          status: "CLAIMED"
+        });
+        assert.deepEqual(idemStore.tryClaim("dist-key-1", "fp-alpha", nowIso), {
+          status: "IN_FLIGHT"
+        });
+        assert.deepEqual(idemStore.tryClaim("dist-key-1", "fp-beta", nowIso), {
+          status: "MISMATCH"
+        });
+
+        // Crash-recovery lease takeover after claimLeaseMs (30ms) elapses
+        const expiredIso = new Date(Date.parse(nowIso) + 100).toISOString();
+        assert.deepEqual(idemStore.tryClaim("dist-key-1", "fp-alpha", expiredIso), {
+          status: "CLAIMED"
+        });
+        idemStore.releaseClaim("dist-key-1");
+      } finally {
+        await httpServer.close();
+        db.close();
+      }
+    });
+
+    it("6c) executes synchronous invokeOutbound HTTP calls lock-free outside DB transactions and aborts on concurrent OCC modification", async () => {
+      const paymentOpenApi: JsonObj = {
+        openapi: "3.1.0",
+        info: { title: "Payment Gateway", version: "1.0.0" },
+        paths: {
+          "/charges": {
+            post: {
+              operationId: "authorizeCharge",
+              requestBody: {
+                required: true,
+                content: {
+                  "application/json": {
+                    schema: {
+                      type: "object",
+                      properties: { amount: { type: "number" } }
+                    }
+                  }
+                }
+              },
+              responses: {
+                "200": {
+                  description: "Authorized",
+                  content: {
+                    "application/json": {
+                      schema: {
+                        type: "object",
+                        properties: { chargeTxId: { type: "string" } }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      };
+
+      const moduleDoc: JsonObj = {
+        usmVersion: "1.0",
+        kind: "BackendModule",
+        module: "rocket-checkout",
+        contracts: { paymentApi: { openapi: "./payment.yaml" } },
+        domain: {
+          aggregates: {
+            Checkout: {
+              schema: {
+                properties: {
+                  id: { type: "string" },
+                  amount: { type: "number" },
+                  note: { type: "string" },
+                  chargeTxId: { type: "string" },
+                  status: { type: "string", enum: ["OPEN", "AUTHORIZED"] }
+                }
+              },
+              commands: {
+                CreateCheckout: {
+                  schema: {
+                    required: ["amount"],
+                    properties: { amount: { type: "number" }, note: { type: "string" } }
+                  }
+                },
+                EditNote: {
+                  schema: {
+                    required: ["note"],
+                    properties: { note: { type: "string" } }
+                  }
+                }
+              },
+              stateMachine: {
+                stateField: "status",
+                initial: "OPEN",
+                createCommand: { command: "CreateCheckout" },
+                states: {
+                  OPEN: {
+                    on: {
+                      EDIT_NOTE: {
+                        command: "EditNote",
+                        target: "OPEN"
+                      },
+                      AUTHORIZE: {
+                        target: "AUTHORIZED",
+                        invokeOutbound: ["chargeGateway"],
+                        emitEvent: "CheckoutAuthorized"
+                      }
+                    }
+                  },
+                  AUTHORIZED: { final: true }
+                }
+              }
+            }
+          }
+        },
+        inbound: {
+          openapiBindings: {}
+        },
+        outbound: {
+          persistence: {
+            Checkout: {
+              table: "checkouts",
+              camelToSnake: true,
+              optimisticLockColumn: "version"
+            }
+          },
+          outboxEvents: {
+            CheckoutAuthorized: { topic: "checkout.authorized.v1" }
+          },
+          externalPorts: {
+            chargeGateway: {
+              operation: "paymentApi.authorizeCharge",
+              requestDelta: { include: ["amount"] },
+              responseDelta: { include: ["chargeTxId"] }
+            }
+          }
+        }
+      };
+
+      const skeleton = compileFromMemory({
+        moduleDoc,
+        contracts: { paymentApi: paymentOpenApi }
+      });
+
+      // Add programmatic bindings for test dispatches
+      const anyBindings = skeleton.bindings as Record<string, unknown>;
+      const emptyDelta = {
+        targetWhitelist: ["id", "amount", "note", "chargeTxId", "status"],
+        renames: {},
+        defaults: {},
+        constants: {},
+        enumMaps: {}
+      };
+      anyBindings["cmd.create"] = {
+        bindingId: "cmd.create",
+        machineId: "Checkout",
+        modelId: "Checkout",
+        kind: "create",
+        requestDelta: emptyDelta,
+        responseDelta: emptyDelta
+      };
+      anyBindings["cmd.editNote"] = {
+        bindingId: "cmd.editNote",
+        machineId: "Checkout",
+        modelId: "Checkout",
+        kind: "transition",
+        transitionIntent: "EDIT_NOTE",
+        requestDelta: emptyDelta,
+        responseDelta: emptyDelta
+      };
+      anyBindings["cmd.authorize"] = {
+        bindingId: "cmd.authorize",
+        machineId: "Checkout",
+        modelId: "Checkout",
+        kind: "transition",
+        transitionIntent: "AUTHORIZE",
+        requestDelta: emptyDelta,
+        responseDelta: emptyDelta
+      };
+
+      const db = new DatabaseSync(":memory:");
+      for (const stmt of generateSchemaDdl(skeleton)) db.exec(stmt);
+
+      const store = new GenericSqliteJsonStoreAdapter(db, skeleton);
+      const uow = new SqliteUnitOfWorkAdapter(db);
+      const outbox = new TransactionalOutboxEffectAdapter(db);
+      const ctx = new NodeBackendContextAdapter({
+        subject: "pilot",
+        roles: ["PILOT"],
+        claims: {}
+      });
+
+      let observedTxDuringExternalHttp: boolean | undefined;
+      let externalDelayMs = 20;
+
+      const externalAdapter = new BackendExternalOpenApiAdapter(skeleton, {
+        baseUrls: { paymentApi: "https://pay.rocket.internal" },
+        fetchImpl: async () => {
+          // CRITICAL ASSERTION: Zero DB transaction is held open during upstream HTTP I/O!
+          observedTxDuringExternalHttp = uow.isInTransaction();
+          await new Promise((r) => setTimeout(r, externalDelayMs));
+          return new Response(JSON.stringify({ chargeTxId: "TX-MOON-777" }), { status: 200 });
+        }
+      });
+
+      const effects = new CompositeBackendEffectAdapter(outbox, externalAdapter);
+      const machine = new SkeletonMachine(skeleton, {
+        store,
+        uow,
+        effects,
+        context: ctx,
+        extensions: new MapExtensionAdapter()
+      });
+
+      // 1. Happy Path: lock-free external call + atomic Phase-2 commit
+      const c1 = await machine.dispatch({
+        bindingId: "cmd.create",
+        payload: { amount: 420, note: "Nominal" }
+      });
+      assert.equal(c1.ok, true);
+      if (!c1.ok) return;
+
+      const authOk = await machine.dispatch({
+        bindingId: "cmd.authorize",
+        targetId: c1.id,
+        payload: {}
+      });
+      assert.equal(observedTxDuringExternalHttp, false);
+      assert.equal(authOk.ok, true);
+      if (authOk.ok) {
+        assert.equal(authOk.version, 2);
+        assert.equal(authOk.data["status"], "AUTHORIZED");
+        assert.equal(authOk.data["chargeTxId"], "TX-MOON-777");
+      }
+      assert.equal(outbox.readPendingOutbox().length, 1);
+
+      // 2. Concurrent Race: fast local EDIT_NOTE mutates c2 while slow external HTTP AUTHORIZE is mid-flight!
+      const c2 = await machine.dispatch({
+        bindingId: "cmd.create",
+        payload: { amount: 900, note: "Before race" }
+      });
+      assert.equal(c2.ok, true);
+      if (!c2.ok) return;
+
+      externalDelayMs = 80;
+      const slowAuthorizePromise = machine.dispatch({
+        bindingId: "cmd.authorize",
+        targetId: c2.id,
+        payload: {}
+      });
+
+      // Wait 20ms so slowAuthorize is suspended inside external HTTP fetch (outside DB lock!)
+      await new Promise((r) => setTimeout(r, 20));
+
+      // Fast local update runs immediately without waiting on external HTTP and bumps c2 to version 2!
+      const fastEdit = await machine.dispatch({
+        bindingId: "cmd.editNote",
+        targetId: c2.id,
+        expectedVersion: 1,
+        payload: { note: "Concurrent pilot override" }
+      });
+      assert.equal(fastEdit.ok, true);
+      if (fastEdit.ok) {
+        assert.equal(fastEdit.version, 2);
+      }
+
+      // When slowAuthorize returns from HTTP, Phase-2 OCC re-check catches version 2 !== 1 -> VERSION_CONFLICT!
+      const slowAuthorizeResult = await slowAuthorizePromise;
+      assert.equal(slowAuthorizeResult.ok, false);
+      if (!slowAuthorizeResult.ok) {
+        assert.equal(slowAuthorizeResult.code, "VERSION_CONFLICT");
+      }
+
+      // Fast edit is 100% preserved (no Lost Update!) and no second Outbox event was emitted!
+      const finalRecord = await store.load("Checkout", c2.id);
+      assert.ok(finalRecord);
+      assert.equal(finalRecord.version, 2);
+      assert.equal(finalRecord.data["status"], "OPEN");
+      assert.equal(finalRecord.data["note"], "Concurrent pilot override");
+      assert.equal(outbox.readPendingOutbox().length, 1);
+      db.close();
     });
   });
 });

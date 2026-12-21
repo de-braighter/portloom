@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from "node:async_hooks";
 import { DatabaseSync, type SQLInputValue } from "node:sqlite";
 import { setPathValue } from "../../kernel/delta-projector.js";
 import { getPathValue } from "../../kernel/json-logic.js";
@@ -143,18 +144,34 @@ export function generateSchemaDdl(skeleton: ApplicationSkeleton): string[] {
 }
 
 export class SqliteUnitOfWorkAdapter implements UnitOfWorkPort {
-  private txDepth = 0;
+  private readonly activeTxAls = new AsyncLocalStorage<symbol>();
+  private mutexTail: Promise<void> = Promise.resolve();
 
   constructor(private readonly db: DatabaseSync) {}
 
+  isInTransaction(): boolean {
+    return this.activeTxAls.getStore() !== undefined;
+  }
+
   async executeAtomically<T>(work: () => Promise<T>): Promise<T> {
-    if (this.txDepth > 0) {
+    // Reentrant nested call within the exact same async causal execution chain
+    if (this.activeTxAls.getStore() !== undefined) {
       return work();
     }
+
+    // Separate concurrent callers serialize strictly FIFO before touching BEGIN IMMEDIATE
+    const previous = this.mutexTail;
+    let releaseMutex!: () => void;
+    this.mutexTail = new Promise<void>((resolve) => {
+      releaseMutex = resolve;
+    });
+
+    await previous;
+
+    const txToken = Symbol("usm-sqlite-tx");
     this.db.exec("BEGIN IMMEDIATE");
-    this.txDepth += 1;
     try {
-      const result = await work();
+      const result = await this.activeTxAls.run(txToken, work);
       this.db.exec("COMMIT");
       return result;
     } catch (err) {
@@ -165,7 +182,7 @@ export class SqliteUnitOfWorkAdapter implements UnitOfWorkPort {
       }
       throw err;
     } finally {
-      this.txDepth -= 1;
+      releaseMutex();
     }
   }
 }
