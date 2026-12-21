@@ -1,0 +1,52 @@
+name: USM v1.0 Skeleton Runtime CI
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "usm/**"
+      - "docs/usm-architecture/**"
+      - ".github/workflows/usm-ci.yml"
+  pull_request:
+    paths:
+      - "usm/**"
+      - "docs/usm-architecture/**"
+      - ".github/workflows/usm-ci.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  usm-runtime-and-golden-mission:
+    name: USM v1.0 Build, 49-Suite Coverage & Golden Mission Verification (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+          cache: npm
+          cache-dependency-path: usm/package-lock.json
+
+      - name: Install dependencies
+        working-directory: usm
+        run: npm ci
+
+      - name: Build, run all 49 test suites & generate coverage report
+        working-directory: usm
+        run: npm run test:coverage
+
+      - name: Validate RuleLibraries, BackendModules & FrontendModules (Classic + Golden Mission)
+        working-directory: usm
+        run: |
+          node --disable-warning=ExperimentalWarning dist/src/cli.js check ../docs/usm-architecture/examples/governance-core.rules.yaml ../docs/usm-architecture/examples/customer.backend.yaml ../docs/usm-architecture/examples/order.backend.yaml ../docs/usm-architecture/examples/order-cockpit.frontend.yaml ../docs/usm-architecture/examples/golden-mission/customs-governance.rules.yaml ../docs/usm-architecture/examples/golden-mission/customs-mission.backend.yaml ../docs/usm-architecture/examples/golden-mission/customs-cockpit.frontend.yaml
+
+      - name: Execute declarative E2E VerificationSuite (API + Headless MCP Agent)
+        working-directory: usm
+        run: |
+          node --disable-warning=ExperimentalWarning dist/src/cli.js verify ../docs/usm-architecture/examples/orders.e2e.usm.yaml --backend ../docs/usm-architecture/examples/customer.backend.yaml --backend ../docs/usm-architecture/examples/order.backend.yaml --frontend ../docs/usm-architecture/examples/order-cockpit.frontend.yaml
