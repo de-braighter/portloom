@@ -52,7 +52,7 @@ export async function runUsmCli(argv: readonly string[], io: CliIo = DEFAULT_IO)
         "Portloom USM CLI v1.0",
         "Commands:",
         "  usm check <file1.yaml> [file2.yaml ...]                 Validate & prove RuleLibraries, Backend- & FrontendModules",
-        "  usm compile <module.yaml> [--out <file.skeleton.json>]  Fold YAML + OpenAPI + Rules into ApplicationSkeleton IR",
+        "  usm compile <module.yaml> [--yaml] [--out <file>]       Fold YAML + OpenAPI + Rules into ApplicationSkeleton IR",
         "  usm diagram <module.yaml> [--out <diagrams.md>]         Generate Mermaid Statechart & Hexagon Topology diagrams",
         "  usm diff <v1.module.yaml> <v2.module.yaml>              Classify additive vs. breaking changes & emit SQL ALTER DDL",
         "  usm migrate-v1 <v1.openapi.yaml> [--ui <v1.ui.yaml>] [--out-dir <dir>]",
@@ -93,18 +93,24 @@ export async function runUsmCli(argv: readonly string[], io: CliIo = DEFAULT_IO)
       case "compile": {
         const modFile = rest[0];
         if (!modFile) {
-          io.stderr("Usage: usm compile <module.yaml> [--out <file.skeleton.json>]");
+          io.stderr("Usage: usm compile <module.yaml> [--yaml] [--out <file>]");
           return 1;
         }
         const skel = compileFromFile(resolve(modFile));
-        const json = JSON.stringify(skel, null, 2);
         const outIdx = rest.indexOf("--out");
-        if (outIdx >= 0 && rest[outIdx + 1]) {
-          const outPath = resolve(rest[outIdx + 1]!);
-          writeFileSync(outPath, json, "utf8");
+        const outTarget = outIdx >= 0 ? rest[outIdx + 1] : undefined;
+        const asYaml =
+          rest.includes("--yaml") ||
+          (typeof outTarget === "string" && /\.ya?ml$/i.test(outTarget));
+        const serialized = asYaml
+          ? stringifyYaml(skel, { indent: 2 })
+          : JSON.stringify(skel, null, 2);
+        if (outTarget) {
+          const outPath = resolve(outTarget);
+          writeFileSync(outPath, serialized, "utf8");
           io.stdout(`Wrote ApplicationSkeleton to ${outPath}`);
         } else {
-          io.stdout(json);
+          io.stdout(serialized);
         }
         return 0;
       }

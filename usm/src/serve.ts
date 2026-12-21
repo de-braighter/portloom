@@ -199,6 +199,7 @@ export async function startUsmWorkbenchServer(opts: WorkbenchServerOptions): Pro
   }
 
   const distSrcRoot = resolve(fileURLToPath(new URL(".", import.meta.url)));
+  const yamlBrowserRoot = resolve(distSrcRoot, "../../node_modules/yaml/browser");
   const studioInitialBundle = buildStudioInitialBundle(opts.backendFiles, opts.frontendFile);
   const initialRoutePath =
     frontendSkeleton.adapterPlans.urlRoutes?.[0]?.pathTemplate ?? "/orders";
@@ -206,7 +207,7 @@ export async function startUsmWorkbenchServer(opts: WorkbenchServerOptions): Pro
   const server = createServer((req, res) => {
     void handleHttp(req, res, {
       frontendSkeleton,
-       backendSkeletons,
+      backendSkeletons,
       studioInitialBundle,
       initialRoutePath,
       isGoldenMission,
@@ -214,7 +215,8 @@ export async function startUsmWorkbenchServer(opts: WorkbenchServerOptions): Pro
       outbox,
       sseHub,
       sqlLogs,
-      distSrcRoot
+      distSrcRoot,
+      yamlBrowserRoot
     });
   });
 
@@ -437,6 +439,7 @@ async function handleHttp(
     readonly sseHub: UsmSseLivePushHub;
     readonly sqlLogs: readonly string[];
     readonly distSrcRoot: string;
+    readonly yamlBrowserRoot: string;
   }
 ): Promise<void> {
   try {
@@ -491,6 +494,26 @@ async function handleHttp(
           recentSql: ctx.sqlLogs.slice(-12)
         })
       );
+      return;
+    }
+
+    if (method === "GET" && url.pathname.startsWith("/__usm/vendor/yaml/")) {
+      const rel = normalize(url.pathname.slice("/__usm/vendor/yaml/".length)).replace(
+        /^(\.\.(\/|\\|$))+/,
+        ""
+      );
+      const targetFile = resolve(ctx.yamlBrowserRoot, rel);
+      const allowedPrefix = (
+        ctx.yamlBrowserRoot.endsWith(sep) ? ctx.yamlBrowserRoot : ctx.yamlBrowserRoot + sep
+      ).toLowerCase();
+      if (!targetFile.toLowerCase().startsWith(allowedPrefix) || extname(targetFile) !== ".js") {
+        res.writeHead(403);
+        res.end("Forbidden");
+        return;
+      }
+      const code = readFileSync(targetFile, "utf8");
+      res.writeHead(200, { "Content-Type": "text/javascript; charset=utf-8" });
+      res.end(code);
       return;
     }
 
@@ -602,6 +625,7 @@ ${USM_WEB_DESIGN_SYSTEM_CSS}
 
   <script type="module">
     import { bootBrowserFrontendApp } from "/__usm/js/adapters/frontend/browser-client.js";
+    import { stringify as stringifyYaml } from "/__usm/vendor/yaml/index.js";
 
     const MESSAGES = ${JSON.stringify(DEFAULT_DE_MESSAGES)};
     const personaSelect = document.getElementById("persona-select");
@@ -627,10 +651,9 @@ ${USM_WEB_DESIGN_SYSTEM_CSS}
       if (inspectorPanel.hidden) return;
       const r = await fetch("/__usm/inspector.json");
       const data = await r.json();
-      inspectorPre.textContent = JSON.stringify(
+      inspectorPre.textContent = stringifyYaml(
         { uiState: app.store.getSnapshot().state, ...data },
-        null,
-        2
+        { indent: 2, lineWidth: 110 }
       );
     }
 
@@ -742,19 +765,40 @@ ${USM_WEB_DESIGN_SYSTEM_CSS}
 }
 .studio-status.ok { background: #064e3b; color: #a7f3d0; }
 .studio-status.err { background: #7f1d1d; color: #fecaca; }
+.studio-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.studio-tab {
+  background: #1e293b;
+  color: #cbd5e1;
+  border: 1px solid #334155;
+  border-radius: 6px;
+  padding: 5px 10px;
+  font-size: 0.78rem;
+  font-weight: 600;
+  cursor: pointer;
+}
+.studio-tab.active {
+  background: #0284c7;
+  color: #f8fafc;
+  border-color: #38bdf8;
+}
   </style>
 </head>
 <body>
   <div class="usm-devbar" style="background:#0f172a;color:#f8fafc;padding:10px 20px;display:flex;justify-content:space-between;align-items:center">
-    <div><strong>Portloom USM Serverless Live-Studio</strong> · 100 % In-Browser Linker + Loopback Backend + 12-Slot UI + MCP</div>
+    <div><strong>Portloom USM Serverless Live-Studio</strong> · 100 % YAML In-Browser Linker + Loopback Backend + 12-Slot UI + MCP</div>
     <a href="/" style="color:#38bdf8;text-decoration:none;font-weight:600">← Zur SQLite/HTTP Workbench</a>
   </div>
   <div class="studio-grid">
     <div class="studio-editor-pane">
-      <div style="display:flex;justify-content:space-between;align-items:center">
-        <strong>Live Bundle JSON (Rules + OpenAPI + Backend + Frontend)</strong>
-        <button id="recompile-btn" class="usm-btn usm-btn-primary" type="button">Neu kompilieren &amp; Beweisen</button>
+      <div style="display:flex;justify-content:space-between;align-items:center;gap:8px">
+        <strong>Live USM YAML-Editor (Frontend · Backend · Rules · OpenAPI)</strong>
+        <button id="recompile-btn" class="usm-btn usm-btn-primary" type="button">YAML kompilieren &amp; Beweisen</button>
       </div>
+      <div id="studio-tabs" class="studio-tabs"></div>
       <div id="compile-status" class="studio-status ok">Initialisiere Browser-Compiler…</div>
       <textarea id="bundle-editor" spellcheck="false"></textarea>
       <details>
@@ -769,14 +813,83 @@ ${USM_WEB_DESIGN_SYSTEM_CSS}
   <script type="module">
     import { createServerlessStudioRuntime } from "/__usm/js/studio/in-browser-runtime.js";
     import { WebDomDesignSystemAdapter } from "/__usm/js/adapters/frontend/web-dom-design-system.js";
+    import { parse as parseYaml, stringify as stringifyYaml } from "/__usm/vendor/yaml/index.js";
 
     const editor = document.getElementById("bundle-editor");
+    const tabsEl = document.getElementById("studio-tabs");
     const statusEl = document.getElementById("compile-status");
     const mermaidOut = document.getElementById("mermaid-out");
     const mountEl = document.getElementById("studio-mount");
 
-    const initialBundle = await (await fetch("/__usm/studio-bundle.json")).json();
-    editor.value = JSON.stringify(initialBundle, null, 2);
+    const bundleState = await (await fetch("/__usm/studio-bundle.json")).json();
+
+    const sections = [
+      {
+        id: "frontend",
+        label: "Frontend (.yaml)",
+        read: () => bundleState.frontendModule,
+        write: (val) => { bundleState.frontendModule = val; }
+      },
+      ...bundleState.backendModules.map((bm, idx) => ({
+        id: "backend-" + idx,
+        label: "Backend: " + (bm.module ?? idx) + " (.yaml)",
+        read: () => bundleState.backendModules[idx],
+        write: (val) => { bundleState.backendModules[idx] = val; }
+      })),
+      ...Object.keys(bundleState.ruleLibraries ?? {}).map((alias) => ({
+        id: "rules-" + alias,
+        label: "Rules: " + alias + " (.yaml)",
+        read: () => bundleState.ruleLibraries[alias],
+        write: (val) => { bundleState.ruleLibraries[alias] = val; }
+      })),
+      ...Object.keys(bundleState.contracts ?? {}).map((alias) => ({
+        id: "openapi-" + alias,
+        label: "OpenAPI: " + alias + " (.yaml)",
+        read: () => bundleState.contracts[alias],
+        write: (val) => { bundleState.contracts[alias] = val; }
+      })),
+      {
+        id: "all",
+        label: "Gesamt-Bundle (.yaml)",
+        read: () => bundleState,
+        write: (val) => {
+          if (val && typeof val === "object") {
+            if (val.frontendModule) bundleState.frontendModule = val.frontendModule;
+            if (Array.isArray(val.backendModules)) bundleState.backendModules = val.backendModules;
+            if (val.ruleLibraries) bundleState.ruleLibraries = val.ruleLibraries;
+            if (val.contracts) bundleState.contracts = val.contracts;
+          }
+        }
+      }
+    ];
+
+    let activeSection = sections[0];
+
+    function renderTabs() {
+      tabsEl.innerHTML = "";
+      for (const sec of sections) {
+        const btn = document.createElement("button");
+        btn.type = "button";
+        btn.className = "studio-tab" + (sec.id === activeSection.id ? " active" : "");
+        btn.textContent = sec.label;
+        btn.addEventListener("click", () => {
+          try {
+            activeSection.write(parseYaml(editor.value));
+          } catch (err) {
+            statusEl.className = "studio-status err";
+            statusEl.textContent = "YAML-Syntaxfehler im aktuellen Tab: " + (err instanceof Error ? err.message : String(err));
+            return;
+          }
+          activeSection = sec;
+          editor.value = stringifyYaml(activeSection.read(), { indent: 2, lineWidth: 105 });
+          renderTabs();
+        });
+        tabsEl.appendChild(btn);
+      }
+    }
+
+    renderTabs();
+    editor.value = stringifyYaml(activeSection.read(), { indent: 2, lineWidth: 105 });
 
     let activeRuntime = null;
     let unmountDom = null;
@@ -784,8 +897,8 @@ ${USM_WEB_DESIGN_SYSTEM_CSS}
     async function bootFromEditor() {
       const t0 = performance.now();
       try {
-        const parsed = JSON.parse(editor.value);
-        const rt = createServerlessStudioRuntime(parsed);
+        activeSection.write(parseYaml(editor.value));
+        const rt = createServerlessStudioRuntime(bundleState);
         unmountDom?.();
         activeRuntime?.dispose();
         activeRuntime = rt;

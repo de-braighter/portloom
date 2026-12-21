@@ -36,6 +36,7 @@ const { Pool } = pg;
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const USM_ROOT = resolve(__dirname, "..");
 const DIST_SRC_ROOT = resolve(USM_ROOT, "dist/src");
+const YAML_BROWSER_ROOT = resolve(USM_ROOT, "node_modules/yaml/browser");
 const MISSION_DIR = resolve(
   USM_ROOT,
   "../docs/usm-architecture/examples/golden-mission"
@@ -412,6 +413,7 @@ ${USM_WEB_DESIGN_SYSTEM_CSS}
 
   <script type="module">
     import { bootBrowserFrontendApp } from "/__usm/js/adapters/frontend/browser-client.js";
+    import { stringify as stringifyYaml } from "/__usm/vendor/yaml/index.js";
 
     const MESSAGES = ${JSON.stringify(UI_MESSAGES_DE)};
     const personaSelect = document.getElementById("persona-select");
@@ -437,10 +439,9 @@ ${USM_WEB_DESIGN_SYSTEM_CSS}
       if (inspectorPanel.hidden) return;
       const r = await fetch("/__usm/inspector.json");
       const data = await r.json();
-      inspectorPre.textContent = JSON.stringify(
+      inspectorPre.textContent = stringifyYaml(
         { uiState: app.store.getSnapshot().state, ...data },
-        null,
-        2
+        { indent: 2, lineWidth: 110 }
       );
     }
 
@@ -500,19 +501,40 @@ ${USM_WEB_DESIGN_SYSTEM_CSS}
 }
 .studio-status.ok { background: #064e3b; color: #a7f3d0; }
 .studio-status.err { background: #7f1d1d; color: #fecaca; }
+.studio-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.studio-tab {
+  background: #1e293b;
+  color: #cbd5e1;
+  border: 1px solid #334155;
+  border-radius: 6px;
+  padding: 5px 10px;
+  font-size: 0.78rem;
+  font-weight: 600;
+  cursor: pointer;
+}
+.studio-tab.active {
+  background: #0284c7;
+  color: #f8fafc;
+  border-color: #38bdf8;
+}
   </style>
 </head>
 <body>
   <div style="background:#0f172a;color:#f8fafc;padding:10px 20px;display:flex;justify-content:space-between;align-items:center">
-    <div><strong>Portloom USM Serverless Live-Studio</strong> · 100 % In-Browser Linker + Web-Crypto Vault + Loopback</div>
+    <div><strong>Portloom USM Serverless Live-Studio</strong> · 100 % YAML In-Browser Linker + Web-Crypto Vault + Loopback</div>
     <a href="/" style="color:#38bdf8;text-decoration:none;font-weight:600">← Zurück zum Live Docker Stack</a>
   </div>
   <div class="studio-grid">
     <div class="studio-editor-pane">
-      <div style="display:flex;justify-content:space-between;align-items:center">
-        <strong>Live Bundle JSON (Rules + OpenAPI + Backend + Frontend)</strong>
-        <button id="recompile-btn" class="usm-btn usm-btn-primary" type="button">Neu kompilieren &amp; Beweisen</button>
+      <div style="display:flex;justify-content:space-between;align-items:center;gap:8px">
+        <strong>Live USM YAML-Editor (Frontend · Backend · Rules · OpenAPI)</strong>
+        <button id="recompile-btn" class="usm-btn usm-btn-primary" type="button">YAML kompilieren &amp; Beweisen</button>
       </div>
+      <div id="studio-tabs" class="studio-tabs"></div>
       <div id="compile-status" class="studio-status ok">Initialisiere Browser-Compiler…</div>
       <textarea id="bundle-editor" spellcheck="false"></textarea>
       <details>
@@ -527,14 +549,83 @@ ${USM_WEB_DESIGN_SYSTEM_CSS}
   <script type="module">
     import { createServerlessStudioRuntime } from "/__usm/js/studio/in-browser-runtime.js";
     import { WebDomDesignSystemAdapter } from "/__usm/js/adapters/frontend/web-dom-design-system.js";
+    import { parse as parseYaml, stringify as stringifyYaml } from "/__usm/vendor/yaml/index.js";
 
     const editor = document.getElementById("bundle-editor");
+    const tabsEl = document.getElementById("studio-tabs");
     const statusEl = document.getElementById("compile-status");
     const mermaidOut = document.getElementById("mermaid-out");
     const mountEl = document.getElementById("studio-mount");
 
-    const initialBundle = await (await fetch("/__usm/studio-bundle.json")).json();
-    editor.value = JSON.stringify(initialBundle, null, 2);
+    const bundleState = await (await fetch("/__usm/studio-bundle.json")).json();
+
+    const sections = [
+      {
+        id: "frontend",
+        label: "Frontend (.yaml)",
+        read: () => bundleState.frontendModule,
+        write: (val) => { bundleState.frontendModule = val; }
+      },
+      ...bundleState.backendModules.map((bm, idx) => ({
+        id: "backend-" + idx,
+        label: "Backend: " + (bm.module ?? idx) + " (.yaml)",
+        read: () => bundleState.backendModules[idx],
+        write: (val) => { bundleState.backendModules[idx] = val; }
+      })),
+      ...Object.keys(bundleState.ruleLibraries ?? {}).map((alias) => ({
+        id: "rules-" + alias,
+        label: "Rules: " + alias + " (.yaml)",
+        read: () => bundleState.ruleLibraries[alias],
+        write: (val) => { bundleState.ruleLibraries[alias] = val; }
+      })),
+      ...Object.keys(bundleState.contracts ?? {}).map((alias) => ({
+        id: "openapi-" + alias,
+        label: "OpenAPI: " + alias + " (.yaml)",
+        read: () => bundleState.contracts[alias],
+        write: (val) => { bundleState.contracts[alias] = val; }
+      })),
+      {
+        id: "all",
+        label: "Gesamt-Bundle (.yaml)",
+        read: () => bundleState,
+        write: (val) => {
+          if (val && typeof val === "object") {
+            if (val.frontendModule) bundleState.frontendModule = val.frontendModule;
+            if (Array.isArray(val.backendModules)) bundleState.backendModules = val.backendModules;
+            if (val.ruleLibraries) bundleState.ruleLibraries = val.ruleLibraries;
+            if (val.contracts) bundleState.contracts = val.contracts;
+          }
+        }
+      }
+    ];
+
+    let activeSection = sections[0];
+
+    function renderTabs() {
+      tabsEl.innerHTML = "";
+      for (const sec of sections) {
+        const btn = document.createElement("button");
+        btn.type = "button";
+        btn.className = "studio-tab" + (sec.id === activeSection.id ? " active" : "");
+        btn.textContent = sec.label;
+        btn.addEventListener("click", () => {
+          try {
+            activeSection.write(parseYaml(editor.value));
+          } catch (err) {
+            statusEl.className = "studio-status err";
+            statusEl.textContent = "YAML-Syntaxfehler im aktuellen Tab: " + (err instanceof Error ? err.message : String(err));
+            return;
+          }
+          activeSection = sec;
+          editor.value = stringifyYaml(activeSection.read(), { indent: 2, lineWidth: 105 });
+          renderTabs();
+        });
+        tabsEl.appendChild(btn);
+      }
+    }
+
+    renderTabs();
+    editor.value = stringifyYaml(activeSection.read(), { indent: 2, lineWidth: 105 });
 
     let activeRuntime = null;
     let unmountDom = null;
@@ -542,9 +633,9 @@ ${USM_WEB_DESIGN_SYSTEM_CSS}
     async function bootFromEditor() {
       const t0 = performance.now();
       try {
-        const parsed = JSON.parse(editor.value);
+        activeSection.write(parseYaml(editor.value));
         const rt = createServerlessStudioRuntime({
-          ...parsed,
+          ...bundleState,
           initialPrincipal: {
             subject: "lead-bern",
             roles: ["TEAM_LEAD", "AUDITOR"],
@@ -901,6 +992,28 @@ async function main() {
             recentSql: store.executedSqlLog.slice(-6).map((e) => e.sql)
           })
         );
+        return;
+      }
+
+      if (method === "GET" && url.pathname.startsWith("/__usm/vendor/yaml/")) {
+        const rel = normalize(url.pathname.slice("/__usm/vendor/yaml/".length)).replace(
+          /^(\.\.(\/|\\|$))+/,
+          ""
+        );
+        const targetFile = resolve(YAML_BROWSER_ROOT, rel);
+        const allowedPrefix = (
+          YAML_BROWSER_ROOT.endsWith(sep) ? YAML_BROWSER_ROOT : YAML_BROWSER_ROOT + sep
+        ).toLowerCase();
+        if (
+          !targetFile.toLowerCase().startsWith(allowedPrefix) ||
+          extname(targetFile) !== ".js"
+        ) {
+          res.writeHead(403);
+          res.end("Forbidden");
+          return;
+        }
+        res.writeHead(200, { "Content-Type": "text/javascript; charset=utf-8" });
+        res.end(readFileSync(targetFile, "utf8"));
         return;
       }
 
