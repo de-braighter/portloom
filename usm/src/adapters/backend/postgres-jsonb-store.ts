@@ -404,6 +404,26 @@ export class GenericPostgresJsonbStoreAdapter implements StateStorePort {
     }));
   }
 
+  async delete(model: string, id: string, expectedVersion: number | null): Promise<boolean> {
+    const plan = this.requirePlan(model);
+    if (expectedVersion !== null) {
+      const existing = await this.load(model, id);
+      if (!existing) return false;
+      if (existing.version !== expectedVersion) {
+        throw new OptimisticLockConflictError(model, id, expectedVersion);
+      }
+      const sql = `DELETE FROM ${this.qSchema}.${quotePgIdent(plan.table)} WHERE ${quotePgIdent(plan.idColumn)} = $1 AND ${quotePgIdent(plan.optimisticLockColumn)} = $2`;
+      const res = await this.runQuery(sql, [id, expectedVersion]);
+      if ((res.rowCount ?? 0) === 0) {
+        throw new OptimisticLockConflictError(model, id, expectedVersion);
+      }
+      return true;
+    }
+    const sql = `DELETE FROM ${this.qSchema}.${quotePgIdent(plan.table)} WHERE ${quotePgIdent(plan.idColumn)} = $1`;
+    const res = await this.runQuery(sql, [id]);
+    return (res.rowCount ?? 0) > 0;
+  }
+
   private async appendPgAuditEntry(
     model: string,
     id: string,

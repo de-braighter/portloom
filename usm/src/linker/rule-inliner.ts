@@ -250,7 +250,7 @@ export function resolveVarFieldType(
   if (root === "principal") {
     const sub = parts[1];
     if (!sub) return "object";
-    if (sub === "subject") return "string";
+    if (sub === "subject" || sub === "tenantId") return "string";
     if (sub === "roles") return "array";
     if (sub === "claims") return undefined;
     throw new SkeletonCompileError("UNKNOWN_VAR_PATH", `Unknown principal property '${varPath}'`, location);
@@ -342,17 +342,19 @@ function areTypesCompatible(actual: FieldType, expected: FieldType): boolean {
 }
 
 export function sortDerivationsTopologically(
-  rootAlias: string,
+  rootAlias: string | readonly string[],
   derivations: Readonly<Record<string, JsonLogicAst>>,
   location: string
 ): string[] {
+  const aliases = new Set(typeof rootAlias === "string" ? [rootAlias] : rootAlias);
+  const primaryLabel = typeof rootAlias === "string" ? rootAlias : (rootAlias[0] ?? "entity");
   const fields = Object.keys(derivations);
   const fieldSet = new Set(fields);
   const deps = new Map<string, Set<string>>();
 
   for (const [field, ast] of Object.entries(derivations)) {
     const referenced = new Set<string>();
-    collectReferencedFieldsOnRoot(ast, rootAlias, referenced);
+    collectReferencedFieldsOnRoots(ast, aliases, referenced);
     const filtered = new Set([...referenced].filter((r) => fieldSet.has(r)));
     deps.set(field, filtered);
   }
@@ -366,7 +368,7 @@ export function sortDerivationsTopologically(
     if (st === "visiting") {
       throw new SkeletonCompileError(
         "DERIVATION_CYCLE",
-        `Cyclic field derivation detected involving '${rootAlias}.${f}'`,
+        `Cyclic field derivation detected involving '${primaryLabel}.${f}'`,
         location
       );
     }
@@ -385,10 +387,14 @@ export function sortDerivationsTopologically(
   return ordered;
 }
 
-function collectReferencedFieldsOnRoot(node: JsonLogicAst, rootAlias: string, out: Set<string>): void {
+function collectReferencedFieldsOnRoots(
+  node: JsonLogicAst,
+  rootAliases: ReadonlySet<string>,
+  out: Set<string>
+): void {
   if (node === null || typeof node !== "object") return;
   if (Array.isArray(node)) {
-    for (const item of node) collectReferencedFieldsOnRoot(item, rootAlias, out);
+    for (const item of node) collectReferencedFieldsOnRoots(item, rootAliases, out);
     return;
   }
   const obj = node as Readonly<Record<string, JsonLogicAst>>;
@@ -396,12 +402,12 @@ function collectReferencedFieldsOnRoot(node: JsonLogicAst, rootAlias: string, ou
     const rawVar = obj["var"];
     const path = Array.isArray(rawVar) ? String(rawVar[0] ?? "") : String(rawVar ?? "");
     const parts = path.split(".");
-    if (parts[0] === rootAlias && parts[1]) {
+    if (parts[0] && rootAliases.has(parts[0]) && parts[1]) {
       out.add(parts[1]);
     }
     return;
   }
   for (const child of Object.values(obj)) {
-    collectReferencedFieldsOnRoot(child, rootAlias, out);
+    collectReferencedFieldsOnRoots(child, rootAliases, out);
   }
 }

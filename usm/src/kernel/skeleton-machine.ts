@@ -68,7 +68,7 @@ export class SkeletonMachine implements DispatchPort, QueryPort {
     const principal = this.caps.context.principal();
     const now = this.caps.context.now();
 
-    if (machine.tenantField && !principal.tenantId) {
+    if (machine.tenantField && !principal.tenantId && !binding.systemBypassAccess) {
       return {
         ok: false,
         code: "FORBIDDEN",
@@ -125,7 +125,10 @@ export class SkeletonMachine implements DispatchPort, QueryPort {
 
         if (
           !loaded ||
-          (!isCreate && machine.tenantField && loaded.data[machine.tenantField] !== principal.tenantId)
+          (!isCreate &&
+            !binding.systemBypassAccess &&
+            machine.tenantField &&
+            loaded.data[machine.tenantField] !== principal.tenantId)
         ) {
           return { ok: false, code: "NOT_FOUND", message: `${binding.modelId}/${id} not found` };
         }
@@ -260,7 +263,7 @@ export class SkeletonMachine implements DispatchPort, QueryPort {
             }
           }
         }
-        if (isCreate && machine.tenantField) {
+        if (isCreate && machine.tenantField && principal.tenantId) {
           nextData[machine.tenantField] = principal.tenantId;
         }
 
@@ -979,6 +982,12 @@ export class SkeletonMachine implements DispatchPort, QueryPort {
         if (field.maxLength !== undefined && val.length > field.maxLength) {
           violations.push({ field: fieldName, errorKey: `schema.${fieldName}.maxLength` });
         }
+        if (field.pattern !== undefined && !new RegExp(field.pattern).test(val)) {
+          violations.push({ field: fieldName, errorKey: `schema.${fieldName}.pattern` });
+        }
+      }
+      if (field.type === "integer" && (typeof val !== "number" || !Number.isInteger(val))) {
+        violations.push({ field: fieldName, errorKey: `schema.${fieldName}.integer` });
       }
       if (typeof val === "number") {
         if (field.minimum !== undefined && val < field.minimum) {

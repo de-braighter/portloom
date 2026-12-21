@@ -14,6 +14,7 @@
   "scripts": {
     "build": "tsc -p tsconfig.json",
     "test": "tsc -p tsconfig.json && node --disable-warning=ExperimentalWarning --test dist/test/*.test.js",
+    "test:coverage": "tsc -p tsconfig.json && node --disable-warning=ExperimentalWarning --experimental-test-coverage --test dist/test/*.test.js",
     "start": "tsc -p tsconfig.json && node --disable-warning=ExperimentalWarning dist/src/serve.js",
     "usm": "tsc -p tsconfig.json && node --disable-warning=ExperimentalWarning dist/src/cli.js"
   },

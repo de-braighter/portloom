@@ -213,11 +213,15 @@ export class GenericSqliteJsonStoreAdapter implements StateStorePort {
           params.push(Number(filter.value));
           break;
         case "in":
-          if (Array.isArray(filter.value) && filter.value.length > 0) {
-            const placeholders = filter.value.map(() => "?").join(", ");
-            whereClauses.push(`${colSql} IN (${placeholders})`);
-            for (const item of filter.value) {
-              params.push(this.serializeSqlValue(colPlan, item, model));
+          if (Array.isArray(filter.value)) {
+            if (filter.value.length === 0) {
+              whereClauses.push("1 = 0");
+            } else {
+              const placeholders = filter.value.map(() => "?").join(", ");
+              whereClauses.push(`${colSql} IN (${placeholders})`);
+              for (const item of filter.value) {
+                params.push(this.serializeSqlValue(colPlan, item, model));
+              }
             }
           }
           break;
@@ -343,6 +347,28 @@ export class GenericSqliteJsonStoreAdapter implements StateStorePort {
       timestamp: String(r["timestamp"]),
       diff: JSON.parse(String(r["diff_json"])) as JsonObj
     }));
+  }
+
+  async delete(model: string, id: string, expectedVersion: number | null): Promise<boolean> {
+    const plan = this.requirePlan(model);
+    if (expectedVersion !== null) {
+      const existing = await this.load(model, id);
+      if (!existing) return false;
+      if (existing.version !== expectedVersion) {
+        throw new OptimisticLockConflictError(model, id, expectedVersion);
+      }
+      const sql = `DELETE FROM ${quoteIdent(plan.table)} WHERE ${quoteIdent(plan.idColumn)} = ? AND ${quoteIdent(plan.optimisticLockColumn)} = ?`;
+      this.executedSqlLog.push(sql);
+      const res = this.db.prepare(sql).run(id, expectedVersion);
+      if (Number(res.changes) === 0) {
+        throw new OptimisticLockConflictError(model, id, expectedVersion);
+      }
+      return true;
+    }
+    const sql = `DELETE FROM ${quoteIdent(plan.table)} WHERE ${quoteIdent(plan.idColumn)} = ?`;
+    this.executedSqlLog.push(sql);
+    const res = this.db.prepare(sql).run(id);
+    return Number(res.changes) > 0;
   }
 
   private appendAuditEntry(

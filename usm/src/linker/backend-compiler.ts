@@ -205,7 +205,7 @@ export function compileBackendModule(
       ).ast;
     }
     const derivationOrder = sortDerivationsTopologically(
-      "entity",
+      ["entity", aggName],
       aggDerivations,
       `domain.aggregates.${aggName}.derivations`
     );

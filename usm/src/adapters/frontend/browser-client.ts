@@ -12,6 +12,8 @@ import { WebDomDesignSystemAdapter } from "./web-dom-design-system.js";
 
 export interface BrowserBootOptions {
   readonly skeletonUrl?: string;
+  readonly baseUrl?: string;
+  readonly fetchImpl?: typeof globalThis.fetch;
   readonly mountElement: HTMLElement;
   readonly initialRoute?: string;
   readonly getHeaders?: () => Readonly<Record<string, string>>;
@@ -23,8 +25,10 @@ export async function bootBrowserFrontendApp(opts: BrowserBootOptions): Promise<
   readonly store: ReactiveSnapshotStore;
   readonly router: UrlRouterSyncAdapter;
   readonly reloadCurrentRoute: () => Promise<void>;
+  readonly dispose: () => void;
 }> {
-  const res = await fetch(opts.skeletonUrl ?? "/__usm/skeleton.json");
+  const fetchFn = opts.fetchImpl ?? globalThis.fetch;
+  const res = await fetchFn(opts.skeletonUrl ?? "/__usm/skeleton.json");
   if (!res.ok) {
     throw new Error(`Failed to fetch frontend ApplicationSkeleton: HTTP ${res.status}`);
   }
@@ -34,7 +38,7 @@ export async function bootBrowserFrontendApp(opts: BrowserBootOptions): Promise<
   const context = new DeterministicContextAdapter();
   const extensions = new MapExtensionAdapter();
 
-  const origin = globalThis.location?.origin ?? "http://127.0.0.1:8080";
+  const origin = opts.baseUrl ?? globalThis.location?.origin ?? "http://127.0.0.1:8080";
   const baseUrls: Record<string, string> = {};
   for (const call of Object.values(skeleton.adapterPlans.openapiCalls ?? {})) {
     baseUrls[call.contractAlias] = origin;
@@ -42,7 +46,8 @@ export async function bootBrowserFrontendApp(opts: BrowserBootOptions): Promise<
 
   const fetchAdapter = new GenericOpenApiFetchAdapter(skeleton, store, {
     baseUrls,
-    getHeaders: opts.getHeaders
+    getHeaders: opts.getHeaders,
+    fetchImpl: fetchFn
   });
 
   const machine = new SkeletonMachine(skeleton, {
@@ -63,11 +68,11 @@ export async function bootBrowserFrontendApp(opts: BrowserBootOptions): Promise<
     effects: fetchAdapter,
     messages: opts.messages
   });
-  domAdapter.mount(opts.mountElement);
+  const unmountDom = domAdapter.mount(opts.mountElement);
 
   // Sync browser History API with UrlRouterSyncAdapter
   let lastPushed = "";
-  store.subscribe(() => {
+  const unsubHistory = store.subscribe(() => {
     const nextUrl = router.getUrl();
     if (nextUrl && nextUrl !== lastPushed && globalThis.history) {
       lastPushed = nextUrl;
@@ -98,6 +103,11 @@ export async function bootBrowserFrontendApp(opts: BrowserBootOptions): Promise<
     router,
     reloadCurrentRoute: async () => {
       await router.navigate(router.getUrl());
+    },
+    dispose: () => {
+      unsubHistory();
+      unmountDom();
+      router.dispose();
     }
   };
 }

@@ -168,9 +168,22 @@ export function buildFieldFromSchemaNode(
   rawInput: JsonObj,
   required: boolean
 ): CompiledFieldDescriptor {
-  const schema = typeof rawInput["$ref"] === "string"
-    ? { ...derefJsonPointer(doc, rawInput["$ref"]), ...rawInput, $ref: undefined }
-    : rawInput;
+  let schema: JsonObj = rawInput;
+  const seenRefs = new Set<string>();
+  while (typeof schema["$ref"] === "string") {
+    const refTarget = schema["$ref"];
+    if (seenRefs.has(refTarget)) {
+      throw new SkeletonCompileError(
+        "UNKNOWN_CONTRACT_OR_OPERATION",
+        `Cyclic $ref '${refTarget}' detected in OpenAPI schema`
+      );
+    }
+    seenRefs.add(refTarget);
+    const derefed = derefJsonPointer(doc, refTarget);
+    const { $ref: _dropped, ...overrides } = schema;
+    void _dropped;
+    schema = { ...derefed, ...overrides };
+  }
 
   const enumVals = Array.isArray(schema["enum"])
     ? (schema["enum"] as readonly (string | number)[])
