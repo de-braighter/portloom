@@ -234,12 +234,35 @@
       "required": ["kind"],
       "properties": {
         "kind": {
-          "enum": ["money", "iban", "email", "phone", "multiline", "markdown", "lookup", "percentage", "duration"]
+          "enum": [
+            "money",
+            "iban",
+            "email",
+            "phone",
+            "multiline",
+            "markdown",
+            "lookup",
+            "autocomplete",
+            "percentage",
+            "duration",
+            "document",
+            "documentList"
+          ]
         },
         "currencyField": { "type": "string" },
         "searchPort": { "$ref": "#/$defs/Identifier" },
         "displayField": { "type": "string" },
-        "valueField": { "type": "string" }
+        "valueField": { "type": "string" },
+        "searchParam": { "type": "string" },
+        "minQueryLength": { "type": "integer", "minimum": 0 },
+        "dependsOn": {
+          "type": "object",
+          "additionalProperties": { "type": "string" }
+        },
+        "uploadPort": { "$ref": "#/$defs/Identifier" },
+        "downloadPort": { "$ref": "#/$defs/Identifier" },
+        "allowedMimeTypes": { "type": "array", "items": { "type": "string" } },
+        "maxBytes": { "type": "integer", "minimum": 1 }
       },
       "additionalProperties": false
     },
@@ -321,6 +344,10 @@
           "type": "object",
           "additionalProperties": { "$ref": "#/$defs/ContractImport" }
         },
+        "referenceModels": {
+          "type": "object",
+          "additionalProperties": { "$ref": "#/$defs/ReferenceModelDefinition" }
+        },
         "domain": {
           "type": "object",
           "required": ["aggregates"],
@@ -337,6 +364,84 @@
         "outbound": { "$ref": "#/$defs/BackendOutboundBindings" }
       },
       "additionalProperties": false
+    },
+    "ModelRelationDefinition": {
+      "type": "object",
+      "required": ["localField", "targetModel"],
+      "properties": {
+        "localField": { "type": "string" },
+        "targetModel": { "$ref": "#/$defs/Identifier" },
+        "effectiveAtField": { "type": "string" },
+        "hydrateFields": {
+          "type": "object",
+          "additionalProperties": { "type": "string" }
+        }
+      },
+      "additionalProperties": false
+    },
+    "ReferenceModelDefinition": {
+      "type": "object",
+      "required": ["$fromSchema", "kafkaReplica"],
+      "properties": {
+        "$fromSchema": { "$ref": "#/$defs/JsonPointerOrRef" },
+        "delta": { "$ref": "#/$defs/SchemaDelta" },
+        "hierarchy": {
+          "type": "object",
+          "required": ["parentField"],
+          "properties": {
+            "parentField": { "type": "string" }
+          },
+          "additionalProperties": false
+        },
+        "temporal": {
+          "type": "object",
+          "required": ["keyField", "validFromField"],
+          "properties": {
+            "keyField": { "type": "string" },
+            "validFromField": { "type": "string" },
+            "validToField": { "type": "string" }
+          },
+          "additionalProperties": false
+        },
+        "relations": {
+          "type": "object",
+          "additionalProperties": { "$ref": "#/$defs/ModelRelationDefinition" }
+        },
+        "kafkaReplica": {
+          "type": "object",
+          "required": ["topic"],
+          "properties": {
+            "topic": { "type": "string" },
+            "table": { "type": "string" },
+            "consumerGroup": { "type": "string" },
+            "tenantField": { "type": "string" },
+            "camelToSnake": { "type": "boolean" },
+            "optimisticLockColumn": { "type": "string" },
+            "versionField": { "type": "string" },
+            "readinessGate": { "type": "boolean" },
+            "deadLetterTopic": { "type": "string" },
+            "indexes": { "type": "array", "items": { "type": "string" } },
+            "delta": { "$ref": "#/$defs/PortDelta" }
+          },
+          "additionalProperties": false
+        }
+      },
+      "additionalProperties": false
+    },
+    "ContextLoadMap": {
+      "type": "object",
+      "additionalProperties": {
+        "type": "object",
+        "required": ["model", "idFrom"],
+        "properties": {
+          "model": { "$ref": "#/$defs/Identifier" },
+          "idFrom": { "type": "string" },
+          "keyField": { "type": "string" },
+          "asOfFrom": { "type": "string" },
+          "required": { "type": "boolean" }
+        },
+        "additionalProperties": false
+      }
     },
     "BackendAggregate": {
       "type": "object",
@@ -355,6 +460,10 @@
               "additionalProperties": false
             }
           ]
+        },
+        "relations": {
+          "type": "object",
+          "additionalProperties": { "$ref": "#/$defs/ModelRelationDefinition" }
         },
         "commands": {
           "type": "object",
@@ -384,12 +493,21 @@
           "properties": {
             "command": { "$ref": "#/$defs/Identifier" },
             "accessPolicy": { "$ref": "#/$defs/Identifier" },
+            "loadContext": { "$ref": "#/$defs/ContextLoadMap" },
             "invariants": { "type": "array", "items": { "$ref": "#/$defs/Identifier" } },
+            "captureSnapshot": {
+              "type": "object",
+              "additionalProperties": { "type": "string" }
+            },
             "computed": {
               "type": "object",
               "additionalProperties": { "$ref": "#/$defs/RuleExpression" }
             },
             "invokeOutbound": { "type": "array", "items": { "$ref": "#/$defs/Identifier" } },
+            "generateDocuments": {
+              "type": "object",
+              "additionalProperties": { "$ref": "#/$defs/Identifier" }
+            },
             "decide": { "$ref": "#/$defs/TransitionDecideBlock" },
             "emitEvent": { "$ref": "#/$defs/Identifier" }
           },
@@ -473,9 +591,17 @@
             "required": ["target"],
             "properties": {
               "target": { "$ref": "#/$defs/Identifier" },
+              "captureSnapshot": {
+                "type": "object",
+                "additionalProperties": { "type": "string" }
+              },
               "computed": {
                 "type": "object",
                 "additionalProperties": { "$ref": "#/$defs/RuleExpression" }
+              },
+              "generateDocuments": {
+                "type": "object",
+                "additionalProperties": { "$ref": "#/$defs/Identifier" }
               },
               "emitEvent": { "$ref": "#/$defs/Identifier" }
             },
@@ -492,12 +618,21 @@
         "target": { "$ref": "#/$defs/Identifier" },
         "decide": { "$ref": "#/$defs/TransitionDecideBlock" },
         "accessPolicy": { "$ref": "#/$defs/Identifier" },
+        "loadContext": { "$ref": "#/$defs/ContextLoadMap" },
         "guard": { "$ref": "#/$defs/Identifier" },
         "invariants": { "type": "array", "items": { "$ref": "#/$defs/Identifier" } },
         "patchDelta": { "$ref": "#/$defs/PortDelta" },
+        "captureSnapshot": {
+          "type": "object",
+          "additionalProperties": { "type": "string" }
+        },
         "computed": {
           "type": "object",
           "additionalProperties": { "$ref": "#/$defs/RuleExpression" }
+        },
+        "generateDocuments": {
+          "type": "object",
+          "additionalProperties": { "$ref": "#/$defs/Identifier" }
         },
         "emitEvent": { "$ref": "#/$defs/Identifier" },
         "invokeOutbound": { "type": "array", "items": { "$ref": "#/$defs/Identifier" } },
@@ -539,6 +674,40 @@
             },
             "additionalProperties": false
           }
+        },
+        "rowPolicies": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "object",
+            "required": ["anyOf"],
+            "properties": {
+              "bypassRoles": { "type": "array", "items": { "type": "string" } },
+              "onDeny": { "enum": ["FORBIDDEN", "NOT_FOUND"] },
+              "enforceOnCreate": { "type": "boolean" },
+              "anyOf": {
+                "type": "array",
+                "minItems": 1,
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "whenRole": {
+                      "oneOf": [
+                        { "type": "string" },
+                        { "type": "array", "items": { "type": "string" } }
+                      ]
+                    },
+                    "field": { "type": "string" },
+                    "op": { "type": "string" },
+                    "principalFrom": { "type": "string" },
+                    "value": {},
+                    "where": { "type": "array", "items": { "type": "object" } }
+                  },
+                  "additionalProperties": false
+                }
+              }
+            },
+            "additionalProperties": false
+          }
         }
       },
       "additionalProperties": false
@@ -550,14 +719,52 @@
           "type": "object",
           "additionalProperties": {
             "type": "object",
-            "required": ["aggregate", "kind"],
+            "required": ["kind"],
             "properties": {
               "aggregate": { "$ref": "#/$defs/Identifier" },
+              "referenceModel": { "$ref": "#/$defs/Identifier" },
               "kind": { "enum": ["create", "read", "search", "transition", "delete", "history"] },
               "transitionIntent": { "$ref": "#/$defs/Identifier" },
               "requestDelta": { "$ref": "#/$defs/PortDelta" },
               "responseDelta": { "$ref": "#/$defs/PortDelta" },
               "customService": { "$ref": "#/$defs/Identifier" }
+            },
+            "additionalProperties": false
+          }
+        },
+        "documentBindings": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "object",
+            "required": ["kind"],
+            "properties": {
+              "kind": { "enum": ["upload", "download"] },
+              "maxBytes": { "type": "integer", "minimum": 1 },
+              "allowedMimeTypes": { "type": "array", "items": { "type": "string" } },
+              "requireScan": { "type": "boolean" },
+              "aggregate": { "$ref": "#/$defs/Identifier" },
+              "targetIdParam": { "type": "string" },
+              "blobIdParam": { "type": "string" },
+              "allowPendingDownload": { "type": "boolean" }
+            },
+            "additionalProperties": false
+          }
+        },
+        "messageBindings": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "object",
+            "required": ["topic", "$fromSchema", "aggregate", "kind"],
+            "properties": {
+              "topic": { "type": "string" },
+              "consumerGroup": { "type": "string" },
+              "$fromSchema": { "$ref": "#/$defs/JsonPointerOrRef" },
+              "aggregate": { "$ref": "#/$defs/Identifier" },
+              "kind": { "enum": ["create", "transition"] },
+              "transitionIntent": { "$ref": "#/$defs/Identifier" },
+              "targetIdFrom": { "type": "string" },
+              "deadLetterTopic": { "type": "string" },
+              "requestDelta": { "$ref": "#/$defs/PortDelta" }
             },
             "additionalProperties": false
           }
@@ -617,6 +824,21 @@
             "additionalProperties": false
           }
         },
+        "documentTemplates": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "object",
+            "required": ["mimeType", "filenamePattern"],
+            "properties": {
+              "mimeType": { "type": "string" },
+              "filenamePattern": { "type": "string" },
+              "template": { "type": "string" },
+              "wormLock": { "type": "boolean" },
+              "delta": { "$ref": "#/$defs/PortDelta" }
+            },
+            "additionalProperties": false
+          }
+        },
         "outboxEvents": {
           "type": "object",
           "additionalProperties": {
@@ -624,6 +846,9 @@
             "required": ["topic"],
             "properties": {
               "topic": { "type": "string" },
+              "$fromSchema": { "$ref": "#/$defs/JsonPointerOrRef" },
+              "keyFrom": { "type": "string" },
+              "headers": { "type": "object", "additionalProperties": { "type": "string" } },
               "includeDiff": { "type": "boolean", "default": true },
               "delta": { "$ref": "#/$defs/PortDelta" }
             },
@@ -724,6 +949,40 @@
             "properties": {
               "visibleWhen": { "$ref": "#/$defs/RuleExpression" },
               "mask": {}
+            },
+            "additionalProperties": false
+          }
+        },
+        "rowPolicies": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "object",
+            "required": ["anyOf"],
+            "properties": {
+              "bypassRoles": { "type": "array", "items": { "type": "string" } },
+              "onDeny": { "enum": ["FORBIDDEN", "NOT_FOUND"] },
+              "enforceOnCreate": { "type": "boolean" },
+              "anyOf": {
+                "type": "array",
+                "minItems": 1,
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "whenRole": {
+                      "oneOf": [
+                        { "type": "string" },
+                        { "type": "array", "items": { "type": "string" } }
+                      ]
+                    },
+                    "field": { "type": "string" },
+                    "op": { "type": "string" },
+                    "principalFrom": { "type": "string" },
+                    "value": {},
+                    "where": { "type": "array", "items": { "type": "object" } }
+                  },
+                  "additionalProperties": false
+                }
+              }
             },
             "additionalProperties": false
           }

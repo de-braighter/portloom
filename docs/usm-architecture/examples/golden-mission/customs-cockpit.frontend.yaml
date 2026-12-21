@@ -1,0 +1,272 @@
+$schema: "../../usm-v1.schema.json"
+usmVersion: "1.0"
+kind: FrontendModule
+module: customs-mission-cockpit
+
+ruleLibraries:
+  gov:
+    source: ./customs-governance.rules.yaml
+    version: "1.0.0"
+
+contracts:
+  customsApi:
+    openapi: ./customs-api.openapi.yaml
+    affordanceField: _actions
+    versionField: _version
+
+models:
+  DossierView:
+    $fromSchema: customsApi#/components/schemas/CustomsDossier
+    delta:
+      extend:
+        declarationCount: { type: integer, readOnly: true }
+      semantics:
+        declarations:
+          kind: documentList
+          downloadPort: customsApi.downloadDossierDocument
+        clearanceCertificate:
+          kind: document
+          downloadPort: customsApi.downloadDossierDocument
+
+  CreateDossierDraft:
+    $fromOperation: customsApi.createDossier
+    ephemeral: true
+    delta:
+      semantics:
+        orgUnitId:
+          kind: lookup
+          searchPort: customsApi.lookupOrgUnits
+          displayField: name
+          valueField: id
+        teamId:
+          kind: lookup
+          searchPort: customsApi.lookupTeams
+          displayField: name
+          valueField: id
+          dependsOn:
+            "orgUnitId:subtreeOf": orgUnitId
+        officerId:
+          kind: autocomplete
+          searchPort: customsApi.lookupOfficers
+          displayField: displayName
+          valueField: id
+          searchParam: "displayName:like"
+          minQueryLength: 1
+          dependsOn:
+            teamId: teamId
+        tariffCode:
+          kind: lookup
+          searchPort: customsApi.lookupTariffs
+          displayField: description
+          valueField: tariffCode
+        declarations:
+          kind: documentList
+          uploadPort: customsApi.stageDocument
+          downloadPort: customsApi.downloadDossierDocument
+          allowedMimeTypes: ["application/pdf", "image/png"]
+          maxBytes: 5242880
+
+  ApproveClearanceCommand:
+    $fromOperation: customsApi.approveClearance
+
+  RejectDossierCommand:
+    $fromOperation: customsApi.rejectDossier
+
+  CockpitContext:
+    ephemeral: true
+    properties:
+      selectedDossierId: { type: string }
+      filter: { $fromOperationParams: customsApi.searchDossiers }
+
+rules:
+  guards:
+    canAdvanceToDocuments:
+      and:
+        - "!!": { var: "CreateDossierDraft.title" }
+        - "!!": { var: "CreateDossierDraft.teamId" }
+        - "!!": { var: "CreateDossierDraft.officerId" }
+        - "!!": { var: "CreateDossierDraft.tariffCode" }
+    canSubmitDossier:
+      ">": [{ count: [{ var: "CreateDossierDraft.declarations" }] }, 0]
+
+  fieldPolicies:
+    RejectDossierCommand.reason:
+      validWhen:
+        $useRule: gov.detailedRejectionReason
+        with:
+          declaredValueChf: { var: "DossierView.declaredValueChf" }
+          thresholdChf: 5000
+          reason: { var: "RejectDossierCommand.reason" }
+          minChars: 15
+
+  derivations:
+    DossierView.declarationCount:
+      count: [{ var: "DossierView.declarations" }]
+
+stateMachine:
+  initial: browsing
+  states:
+    browsing:
+      entry:
+        - { invoke: customsApi.searchDossiers, inputFrom: CockpitContext.filter }
+      on:
+        FILTER_CHANGED: { patch: CockpitContext.filter, invoke: customsApi.searchDossiers }
+        SELECT_DOSSIER: { patch: CockpitContext.selectedDossierId, target: viewing }
+        START_CREATE: { resetModel: CreateDossierDraft, target: creating.stepMasterData }
+
+    viewing:
+      entry:
+        - invoke: customsApi.getDossier
+          params: { id: CockpitContext.selectedDossierId }
+          outputTo: DossierView
+      on:
+        REFRESH_DOSSIER:
+          invoke: customsApi.getDossier
+          params: { id: CockpitContext.selectedDossierId }
+          outputTo: DossierView
+          onSuccess: { target: viewing }
+        EVALUATE_RISK:
+          affordance: { model: DossierView, operation: customsApi.evaluateRiskRouting }
+          invoke: customsApi.evaluateRiskRouting
+          params: { id: CockpitContext.selectedDossierId }
+          outputTo: DossierView
+          onSuccess: { target: viewing }
+        APPROVE_CLEARANCE:
+          affordance: { model: DossierView, operation: customsApi.approveClearance }
+          invoke: customsApi.approveClearance
+          params: { id: CockpitContext.selectedDossierId }
+          inputFrom: ApproveClearanceCommand
+          outputTo: DossierView
+          onSuccess:
+            notify: { level: success, key: "customs.dossier.cleared" }
+            target: viewing
+        OPEN_REJECT:
+          affordance: { model: DossierView, operation: customsApi.rejectDossier }
+          resetModel: RejectDossierCommand
+          target: viewing.confirmingReject
+        CLOSE_DETAIL: { target: browsing }
+      states:
+        idle: {}
+        confirmingReject:
+          on:
+            CONFIRM_REJECT:
+              invoke: customsApi.rejectDossier
+              params: { id: CockpitContext.selectedDossierId }
+              inputFrom: RejectDossierCommand
+              outputTo: DossierView
+              onSuccess:
+                notify: { level: warning, key: "customs.dossier.rejected" }
+                target: ^.^.browsing
+            CANCEL: { target: idle }
+
+    creating:
+      states:
+        stepMasterData:
+          on:
+            NEXT: { guard: canAdvanceToDocuments, target: stepDocuments }
+            CANCEL: { target: ^.browsing }
+        stepDocuments:
+          on:
+            BACK: { target: stepMasterData }
+            SUBMIT_DOSSIER:
+              guard: canSubmitDossier
+              invoke: customsApi.createDossier
+              inputFrom: CreateDossierDraft
+              outputTo: DossierView
+              onSuccess:
+                notify: { level: success, key: "customs.dossier.created" }
+                target: ^.browsing
+
+routes:
+  - { path: "/dossiers", state: browsing, queryBindings: { status: CockpitContext.filter.status } }
+  - { path: "/dossiers/new", state: creating.stepMasterData }
+  - { path: "/dossiers/:id", state: viewing, paramBindings: { id: CockpitContext.selectedDossierId } }
+
+surfaces:
+  root:
+    archetype: Workspace
+    regions:
+      header:
+        archetype: ActionBar
+        triggers: [{ intent: START_CREATE, role: primary }]
+      primary:
+        archetype: Collection
+        bindPort: customsApi.searchDossiers
+        filterModel: CockpitContext.filter
+        rowIntent: SELECT_DOSSIER
+        uiDelta:
+          columns: [dossierNumber, title, status, orgUnitName, teamName, officerName, declaredValueChf, liveDutyRatePct]
+      detail:
+        visibleInStates: [viewing]
+        archetype: ReadView
+        model: DossierView
+        uiDelta:
+          groups:
+            - id: overview
+              fields:
+                - dossierNumber
+                - status
+                - title
+                - orgUnitName
+                - teamName
+                - officerName
+                - declaredValueChf
+                - liveDutyRatePct
+                - routingDecision
+                - approvedOfficerBadge
+                - lockedDutyRatePct
+                - declarationCount
+                - declarations
+                - clearanceCertificate
+                - rejectionReason
+        triggers:
+          - { intent: REFRESH_DOSSIER, role: neutral }
+          - { intent: EVALUATE_RISK, role: primary }
+          - { intent: APPROVE_CLEARANCE, role: primary }
+          - { intent: OPEN_REJECT, role: destructive }
+          - { intent: CLOSE_DETAIL, role: neutral }
+
+  overlays:
+    - id: createDossierWizard
+      activeInStates: [creating]
+      archetype: Dialog
+      content:
+        archetype: Steps
+        steps:
+          - state: creating.stepMasterData
+            content:
+              archetype: Form
+              model: CreateDossierDraft
+              uiDelta:
+                fields:
+                  - title
+                  - orgUnitId
+                  - teamId
+                  - officerId
+                  - tariffCode
+                  - declaredDate
+                  - declaredValueChf
+                  - hazardClass
+                  - confidentialInspectorNote
+            triggers:
+              - { intent: CANCEL, role: neutral }
+              - { intent: NEXT, role: primary }
+          - state: creating.stepDocuments
+            content:
+              archetype: Form
+              model: CreateDossierDraft
+              uiDelta:
+                fields: [declarations]
+            triggers:
+              - { intent: BACK, role: neutral }
+              - { intent: SUBMIT_DOSSIER, role: primary }
+
+    - id: rejectDossierModal
+      activeInStates: [viewing.confirmingReject]
+      archetype: Dialog
+      content:
+        archetype: Form
+        model: RejectDossierCommand
+      triggers:
+        - { intent: CANCEL, role: neutral }
+        - { intent: CONFIRM_REJECT, role: destructive }

@@ -381,7 +381,14 @@ export class GenericOpenApiHttpAdapter {
     this.server = undefined;
   }
 
-  private async handleRequest(req: IncomingMessage, res: ServerResponse): Promise<void> {
+  canHandleRoute(method: string, pathname: string): boolean {
+    const upper = method.toUpperCase();
+    return Boolean(
+      this.matchDocumentRoute(upper, pathname) || this.matchRoute(upper, pathname)
+    );
+  }
+
+  async handleRequest(req: IncomingMessage, res: ServerResponse): Promise<void> {
     const method = (req.method ?? "GET").toUpperCase();
     const parsedUrl = new URL(req.url ?? "/", "http://localhost");
 

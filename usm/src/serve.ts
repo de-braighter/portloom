@@ -4,6 +4,17 @@ import { dirname, extname, normalize, resolve, sep } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { fileURLToPath } from "node:url";
 import { parse as parseYaml } from "yaml";
+import {
+  BackendDocumentEffectAdapter,
+  InMemoryBlobClaimCheckAdapter,
+  type BlobClaimCheckPort
+} from "./adapters/backend/blob-claim-check.js";
+import { SqliteBackendLifecycleEffectAdapter } from "./adapters/backend/event-and-timer-worker.js";
+import { GenericOpenApiHttpAdapter } from "./adapters/backend/openapi-http-server.js";
+import {
+  GenericOpenApiKafkaConsumerAdapter,
+  InMemoryKafkaBroker
+} from "./adapters/backend/openapi-kafka-adapter.js";
 import { NodeBackendContextAdapter } from "./adapters/backend/runtime-context.js";
 import { UsmSseLivePushHub } from "./adapters/backend/sse-live-push.js";
 import {
@@ -14,19 +25,9 @@ import {
 } from "./adapters/backend/sqlite-store-and-outbox.js";
 import { MapExtensionAdapter } from "./adapters/common/in-memory-adapters.js";
 import { USM_WEB_DESIGN_SYSTEM_CSS } from "./adapters/frontend/web-dom-design-system.js";
-import type {
-  ErrorCode,
-  PrincipalContext,
-  SearchCriteria,
-  SearchFilterPredicate,
-  Violation
-} from "./kernel/ports.js";
+import type { Violation } from "./kernel/ports.js";
 import { SkeletonMachine } from "./kernel/skeleton-machine.js";
-import type {
-  ApplicationSkeleton,
-  CompiledHttpRoutePlan,
-  JsonObj
-} from "./kernel/skeleton-types.js";
+import type { ApplicationSkeleton, JsonObj } from "./kernel/skeleton-types.js";
 import { generateMermaidDiagrams } from "./linker/diagram-generator.js";
 import { compileFromFile } from "./linker/index.js";
 
@@ -37,13 +38,8 @@ export interface WorkbenchServerOptions {
   readonly host?: string;
   readonly dbPath?: string;
   readonly seedDemoData?: boolean;
-}
-
-interface MountedRoute {
-  readonly machine: SkeletonMachine;
-  readonly plan: CompiledHttpRoutePlan;
-  readonly regex: RegExp;
-  readonly paramNames: readonly string[];
+  readonly blobStore?: BlobClaimCheckPort;
+  readonly kafkaBroker?: InMemoryKafkaBroker;
 }
 
 const DEFAULT_DE_MESSAGES: Record<string, string> = {
@@ -52,6 +48,22 @@ const DEFAULT_DE_MESSAGES: Record<string, string> = {
   "common.emptyCollection": "Noch keine Einträge vorhanden.",
   "common.addItem": "Position hinzufügen",
   "common.error": "Fehler",
+  "customs-mission-cockpit.transitions.START_CREATE": "+ Neues Zolldossier",
+  "customs-mission-cockpit.transitions.NEXT": "Weiter zu Dokumenten →",
+  "customs-mission-cockpit.transitions.BACK": "← Zurück",
+  "customs-mission-cockpit.transitions.CANCEL": "Abbrechen",
+  "customs-mission-cockpit.transitions.SUBMIT_DOSSIER": "Zolldossier einreichen",
+  "customs-mission-cockpit.transitions.REFRESH_DOSSIER": "Aktualisieren",
+  "customs-mission-cockpit.transitions.EVALUATE_RISK": "DMN-Risikorouting ausführen",
+  "customs-mission-cockpit.transitions.APPROVE_CLEARANCE": "Zollfreigabe & WORM-PDF erteilen",
+  "customs-mission-cockpit.transitions.OPEN_REJECT": "Dossier ablehnen",
+  "customs-mission-cockpit.transitions.CONFIRM_REJECT": "Ablehnung bestätigen",
+  "customs-mission-cockpit.transitions.CLOSE_DETAIL": "Schliessen",
+  "customs.dossier.created": "Zolldossier angelegt und Dokumente im Claim-Check-Tresor registriert.",
+  "customs.dossier.cleared": "Zollfreigabe erteilt — PDF-1.4 generiert und WORM-gesperrt!",
+  "customs.dossier.rejected": "Zolldossier abgelehnt.",
+  createDossierWizard: "Neues Zolldossier erfassen (Stammdaten-Kaskade & Claim-Check-Upload)",
+  rejectDossierModal: "Zolldossier ablehnen",
   "order-cockpit.transitions.START_CREATE": "+ Neuer Auftrag",
   "order-cockpit.transitions.NEXT": "Weiter zur Prüfung →",
   "order-cockpit.transitions.BACK": "← Zurück",
@@ -86,6 +98,8 @@ const DEFAULT_DE_MESSAGES: Record<string, string> = {
 export async function startUsmWorkbenchServer(opts: WorkbenchServerOptions): Promise<{
   readonly port: number;
   readonly baseUrl: string;
+  readonly kafkaBroker: InMemoryKafkaBroker;
+  readonly blobStore: BlobClaimCheckPort;
   readonly close: () => Promise<void>;
 }> {
   const frontendSkeleton = compileFromFile(opts.frontendFile);
@@ -98,17 +112,33 @@ export async function startUsmWorkbenchServer(opts: WorkbenchServerOptions): Pro
     }
   }
 
-  const contextAdapter = new NodeBackendContextAdapter({
-    subject: "clara-creator",
-    roles: ["ORDER_CREATOR", "ORDER_APPROVER"],
-    claims: {}
-  });
+  const isGoldenMission = backendSkeletons.some((s) => s.moduleId === "customs-mission-service");
+  const contextAdapter = new NodeBackendContextAdapter(
+    isGoldenMission
+      ? {
+          subject: "lead-bern",
+          roles: ["TEAM_LEAD", "AUDITOR"],
+          claims: { teamId: "TEAM-BERN" }
+        }
+      : {
+          subject: "clara-creator",
+          roles: ["ORDER_CREATOR", "ORDER_APPROVER"],
+          claims: {}
+        }
+  );
   const uow = new SqliteUnitOfWorkAdapter(db);
   const outbox = new TransactionalOutboxEffectAdapter(db);
   const sseHub = new UsmSseLivePushHub();
+  const blobStore =
+    opts.blobStore ??
+    new InMemoryBlobClaimCheckAdapter({
+      signingSecret: "usm-workbench-live-signing-secret-2026"
+    });
+  const kafkaBroker = opts.kafkaBroker ?? new InMemoryKafkaBroker(2);
   const sqlLogs: string[] = [];
 
-  const mountedRoutes: MountedRoute[] = [];
+  const httpAdapters: GenericOpenApiHttpAdapter[] = [];
+  const kafkaConsumers: GenericOpenApiKafkaConsumerAdapter[] = [];
   const machinesByModule = new Map<string, SkeletonMachine>();
 
   for (const skel of backendSkeletons) {
@@ -121,43 +151,66 @@ export async function startUsmWorkbenchServer(opts: WorkbenchServerOptions): Pro
       return ver;
     };
 
+    const docEffects = new BackendDocumentEffectAdapter(skel, blobStore);
+    const lifecycleEffects = new SqliteBackendLifecycleEffectAdapter(
+      db,
+      outbox,
+      undefined,
+      docEffects
+    );
+
     const machine = new SkeletonMachine(skel, {
       store,
       uow,
-      effects: outbox,
+      effects: lifecycleEffects,
       context: contextAdapter,
       extensions: new MapExtensionAdapter()
     });
     machinesByModule.set(skel.moduleId, machine);
 
-    for (const routePlan of skel.adapterPlans.httpRoutes ?? []) {
-      const paramNames: string[] = [];
-      const pattern = routePlan.pathTemplate.replace(/\{([^}]+)\}/g, (_, pName: string) => {
-        paramNames.push(pName);
-        return "([^/]+)";
+    if ((skel.adapterPlans.kafkaConsumers?.length ?? 0) > 0) {
+      const consumer = new GenericOpenApiKafkaConsumerAdapter(machine, db, contextAdapter, {
+        dltProducer: kafkaBroker,
+        sseHub
       });
-      mountedRoutes.push({
-        machine,
-        plan: routePlan,
-        regex: new RegExp(`^${pattern}$`),
-        paramNames
-      });
+      await consumer.start(kafkaBroker);
+      kafkaConsumers.push(consumer);
     }
+
+    const httpAdapter = new GenericOpenApiHttpAdapter(machine, contextAdapter, {
+      sseHub,
+      blobStore,
+      // Auto-mark newly uploaded non-EICAR documents CLEAN in workbench mode so interactive browser uploads are immediately usable
+      onDocumentStaged: async (ref, rawBytes) => {
+        if (ref.scanStatus !== "PENDING_SCAN" || !blobStore.updateScanStatus) return;
+        const textSample = Buffer.from(rawBytes.slice(0, 512)).toString("utf8");
+        const isEicar = textSample.includes("EICAR");
+        await blobStore.updateScanStatus(ref.blobId, {
+          scanStatus: isEicar ? "QUARANTINED" : "CLEAN",
+          ...(isEicar ? {} : { extractedMeta: { scanner: "usm-workbench-av", verified: true } })
+        });
+      }
+    });
+    httpAdapters.push(httpAdapter);
   }
 
   if (opts.seedDemoData !== false) {
-    await seedInitialDemoRecords(machinesByModule, contextAdapter);
+    await seedInitialDemoRecords(machinesByModule, contextAdapter, kafkaBroker, blobStore);
   }
 
   const distSrcRoot = resolve(fileURLToPath(new URL(".", import.meta.url)));
   const studioInitialBundle = buildStudioInitialBundle(opts.backendFiles, opts.frontendFile);
+  const initialRoutePath =
+    frontendSkeleton.adapterPlans.urlRoutes?.[0]?.pathTemplate ?? "/orders";
 
   const server = createServer((req, res) => {
     void handleHttp(req, res, {
       frontendSkeleton,
+       backendSkeletons,
       studioInitialBundle,
-      mountedRoutes,
-      contextAdapter,
+      initialRoutePath,
+      isGoldenMission,
+      httpAdapters,
       outbox,
       sseHub,
       sqlLogs,
@@ -177,7 +230,12 @@ export async function startUsmWorkbenchServer(opts: WorkbenchServerOptions): Pro
   return {
     port,
     baseUrl: `http://${host}:${port}`,
+    kafkaBroker,
+    blobStore,
     close: async () => {
+      for (const c of kafkaConsumers) {
+        await c.stop();
+      }
       sseHub.closeAll();
       server.closeAllConnections();
       await new Promise<void>((resP, rejP) =>
@@ -190,8 +248,144 @@ export async function startUsmWorkbenchServer(opts: WorkbenchServerOptions): Pro
 
 async function seedInitialDemoRecords(
   machines: ReadonlyMap<string, SkeletonMachine>,
-  contextAdapter: NodeBackendContextAdapter
+  contextAdapter: NodeBackendContextAdapter,
+  kafkaBroker: InMemoryKafkaBroker,
+  blobStore: BlobClaimCheckPort
 ): Promise<void> {
+  const customsMachine = machines.get("customs-mission-service");
+  if (customsMachine) {
+    await kafkaBroker.sendBatch([
+      {
+        topic: "mdm.orgunits.v1",
+        key: "ORG-CH",
+        value: JSON.stringify({
+          id: "ORG-CH",
+          name: "BAZG Zoll Schweiz",
+          regionCode: "CH",
+          sourceVersion: 1
+        }),
+        headers: {}
+      },
+      {
+        topic: "mdm.orgunits.v1",
+        key: "ORG-MITTE",
+        value: JSON.stringify({
+          id: "ORG-MITTE",
+          name: "Zollkreis Mitte",
+          parentOrgId: "ORG-CH",
+          regionCode: "CH-MITTE",
+          sourceVersion: 1
+        }),
+        headers: {}
+      },
+      {
+        topic: "mdm.teams.v1",
+        key: "TEAM-BERN",
+        value: JSON.stringify({
+          id: "TEAM-BERN",
+          name: "Zollteam Bern-Fracht",
+          orgUnitId: "ORG-MITTE",
+          sourceVersion: 1
+        }),
+        headers: {}
+      },
+      {
+        topic: "mdm.teams.v1",
+        key: "TEAM-BASEL",
+        value: JSON.stringify({
+          id: "TEAM-BASEL",
+          name: "Zollteam Basel-Rheinhafen",
+          orgUnitId: "ORG-MITTE",
+          sourceVersion: 1
+        }),
+        headers: {}
+      },
+      {
+        topic: "mdm.officers.v1",
+        key: "OFF-BERN-1",
+        value: JSON.stringify({
+          id: "OFF-BERN-1",
+          teamId: "TEAM-BERN",
+          displayName: "Nora Keller (Bern)",
+          badgeCode: "BAZG-BE-401",
+          active: true,
+          sourceVersion: 1
+        }),
+        headers: {}
+      },
+      {
+        topic: "mdm.officers.v1",
+        key: "OFF-BASEL-1",
+        value: JSON.stringify({
+          id: "OFF-BASEL-1",
+          teamId: "TEAM-BASEL",
+          displayName: "Lukas Steiner (Basel)",
+          badgeCode: "BAZG-BS-209",
+          active: true,
+          sourceVersion: 1
+        }),
+        headers: {}
+      },
+      {
+        topic: "mdm.tariffs.v1",
+        key: "TAR-8471-2025",
+        value: JSON.stringify({
+          id: "TAR-8471-2025",
+          tariffCode: "8471.30",
+          description: "8471.30 — Industrielle Server & Recheneinheiten",
+          dutyRatePct: 2.5,
+          validFrom: "2025-01-01",
+          validTo: "2026-01-01",
+          sourceVersion: 1
+        }),
+        headers: {}
+      },
+      {
+        topic: "mdm.tariffs.v1",
+        key: "TAR-8471-2026",
+        value: JSON.stringify({
+          id: "TAR-8471-2026",
+          tariffCode: "8471.30",
+          description: "8471.30 — Industrielle Server & Recheneinheiten (2026+)",
+          dutyRatePct: 3.8,
+          validFrom: "2026-01-01",
+          sourceVersion: 2
+        }),
+        headers: {}
+      }
+    ]);
+
+    const stagedDoc = await blobStore.stageUpload({
+      filename: "handelsrechnung-bern-001.pdf",
+      mimeType: "application/pdf",
+      bytes: new TextEncoder().encode("%PDF-1.4\nTARIFF:8471.30\nVALUE:12400 CHF\n%%EOF"),
+      uploadedBy: "lead-bern",
+      initialScanStatus: "CLEAN"
+    });
+
+    await contextAdapter.runWithPrincipal(
+      { subject: "lead-bern", roles: ["TEAM_LEAD"], claims: { teamId: "TEAM-BERN" } },
+      async () => {
+        await customsMachine.dispatch({
+          bindingId: "customsApi.createDossier",
+          payload: {
+            title: "Praezisionsoptik Genf -> Bern",
+            orgUnitId: "ORG-MITTE",
+            teamId: "TEAM-BERN",
+            officerId: "OFF-BERN-1",
+            tariffCode: "8471.30",
+            declaredDate: "2026-06-15",
+            declaredValueChf: 12400,
+            hazardClass: "NONE",
+            confidentialInspectorNote: "Interne Revisionsnotiz: Stichprobe unauffaellig",
+            declarations: [stagedDoc]
+          }
+        });
+      }
+    );
+    return;
+  }
+
   const customerMachine = machines.get("customer-directory");
   const orderMachine = machines.get("order-service");
   let firstCustomerId = "11111111-1111-7111-8111-111111111111";
@@ -234,9 +428,11 @@ async function handleHttp(
   res: ServerResponse,
   ctx: {
     readonly frontendSkeleton: ApplicationSkeleton;
+    readonly backendSkeletons: readonly ApplicationSkeleton[];
     readonly studioInitialBundle: JsonObj;
-    readonly mountedRoutes: readonly MountedRoute[];
-    readonly contextAdapter: NodeBackendContextAdapter;
+    readonly initialRoutePath: string;
+    readonly isGoldenMission: boolean;
+    readonly httpAdapters: readonly GenericOpenApiHttpAdapter[];
     readonly outbox: TransactionalOutboxEffectAdapter;
     readonly sseHub: UsmSseLivePushHub;
     readonly sqlLogs: readonly string[];
@@ -254,13 +450,13 @@ async function handleHttp(
 
     if (method === "GET" && (url.pathname === "/" || url.pathname === "/index.html")) {
       res.writeHead(200, { "Content-Type": "text/html; charset=utf-8" });
-      res.end(buildHostHtml(ctx.frontendSkeleton.moduleId));
+      res.end(buildHostHtml(ctx.frontendSkeleton.moduleId, ctx.isGoldenMission));
       return;
     }
 
     if (method === "GET" && url.pathname === "/studio") {
       res.writeHead(200, { "Content-Type": "text/html; charset=utf-8" });
-      res.end(buildStudioHtml());
+      res.end(buildStudioHtml(ctx.initialRoutePath));
       return;
     }
 
@@ -281,9 +477,7 @@ async function handleHttp(
       res.end(
         JSON.stringify({
           frontend: generateMermaidDiagrams(ctx.frontendSkeleton),
-          backends: [...new Set(ctx.mountedRoutes.map((r) => r.machine.skeleton))].map((s) =>
-            generateMermaidDiagrams(s)
-          )
+          backends: ctx.backendSkeletons.map((s) => generateMermaidDiagrams(s))
         })
       );
       return;
@@ -315,84 +509,12 @@ async function handleHttp(
       return;
     }
 
-    // Match mounted OpenAPI Backend routes
-    for (const m of ctx.mountedRoutes) {
-      if (m.plan.method !== method) continue;
-      const exec = m.regex.exec(url.pathname);
-      if (!exec) continue;
-
-      const pathParams: Record<string, string> = {};
-      for (let i = 0; i < m.paramNames.length; i++) {
-        pathParams[m.paramNames[i]!] = decodeURIComponent(exec[i + 1] ?? "");
+    // Delegate OpenAPI REST & Document Claim-Check routes to GenericOpenApiHttpAdapter
+    for (const adapter of ctx.httpAdapters) {
+      if (adapter.canHandleRoute(method, url.pathname)) {
+        await adapter.handleRequest(req, res);
+        return;
       }
-
-      const principal = extractPrincipal(req);
-      await ctx.contextAdapter.runWithPrincipal(principal, async () => {
-        const binding = m.machine.skeleton.bindings[m.plan.bindingId]!;
-        if (binding.kind === "history") {
-          const targetId = m.plan.targetIdParam ? pathParams[m.plan.targetIdParam] : "";
-          const out = await m.machine.history({ bindingId: m.plan.bindingId, targetId: targetId ?? "" });
-          if (!out.ok) {
-            sendProblem(res, mapStatus(out.code), out.code, out.message);
-            return;
-          }
-          sendJson(res, m.plan.successStatus, { id: out.id, entries: out.entries });
-          return;
-        }
-        if (binding.kind === "read") {
-          const targetId = m.plan.targetIdParam ? pathParams[m.plan.targetIdParam] : "";
-          const out = await m.machine.read({ bindingId: m.plan.bindingId, targetId: targetId ?? "" });
-          if (!out.ok) {
-            sendProblem(res, mapStatus(out.code), out.code, out.message);
-            return;
-          }
-          sendJson(res, m.plan.successStatus, out.data, out.version);
-          return;
-        }
-        if (binding.kind === "search") {
-          const out = await m.machine.search({
-            bindingId: m.plan.bindingId,
-            criteria: parseQueryCriteria(url.searchParams)
-          });
-          if (!out.ok) {
-            sendProblem(res, mapStatus(out.code), out.code, out.message);
-            return;
-          }
-          sendJson(res, m.plan.successStatus, out.page);
-          return;
-        }
-
-        const body = await readBody(req);
-        const expectedVersion = parseIfMatch(req.headers["if-match"]);
-        const targetId = m.plan.targetIdParam ? pathParams[m.plan.targetIdParam] : undefined;
-        const out = await m.machine.dispatch({
-          bindingId: m.plan.bindingId,
-          targetId,
-          expectedVersion,
-          payload: body
-        });
-        if (!out.ok) {
-          sendProblem(res, mapStatus(out.code), out.code, out.message, out.violations);
-          return;
-        }
-        const machinePlan = m.machine.skeleton.machines[binding.machineId];
-        const stateField = machinePlan?.stateField;
-        const nextState =
-          stateField && typeof out.data[stateField] === "string"
-            ? String(out.data[stateField])
-            : undefined;
-        ctx.sseHub.broadcastMutation({
-          moduleId: m.machine.skeleton.moduleId,
-          bindingId: m.plan.bindingId,
-          modelId: binding.modelId,
-          aggregateId: out.id,
-          version: out.version,
-          state: nextState,
-          source: "http"
-        });
-        sendJson(res, m.plan.successStatus, out.data, out.version);
-      });
-      return;
     }
 
     sendProblem(res, 404, "NOT_FOUND", `No route matched ${method} ${url.pathname}`);
@@ -401,7 +523,19 @@ async function handleHttp(
   }
 }
 
-function buildHostHtml(moduleId: string): string {
+function buildHostHtml(moduleId: string, isGoldenMission = false): string {
+  const personaOptions = isGoldenMission
+    ? [
+        `<option value='lead-bern|TEAM_LEAD|{"teamId":"TEAM-BERN"}'>Nora Keller — TEAM_LEAD (Zollteam Bern, RLS: TEAM-BERN)</option>`,
+        `<option value='auditor-ch|AUDITOR|{}'>Dr. Beat Wyss — AUDITOR (Revision CH, RLS-Bypass &amp; Eskalationsfreigabe)</option>`,
+        `<option value='lead-basel|TEAM_LEAD|{"teamId":"TEAM-BASEL"}'>Lukas Steiner — TEAM_LEAD (Zollteam Basel, RLS: TEAM-BASEL)</option>`
+      ].join("\n        ")
+    : [
+        `<option value="clara-creator|ORDER_CREATOR,ORDER_APPROVER|{}">Clara &amp; Martin (Creator + Approver)</option>`,
+        `<option value="clara-creator|ORDER_CREATOR|{}">Nur ORDER_CREATOR (Storno gesperrt)</option>`,
+        `<option value="martin-approver|ORDER_APPROVER|{}">Nur ORDER_APPROVER (Storno aktiv)</option>`
+      ].join("\n        ");
+
   return `<!DOCTYPE html>
 <html lang="de">
 <head>
@@ -451,11 +585,9 @@ ${USM_WEB_DESIGN_SYSTEM_CSS}
       <span style="color:#94a3b8;margin-left:8px">(100 % deklarativ aus YAML + OpenAPI + JSONLogic)</span>
     </div>
     <div style="display:flex;gap:10px;align-items:center">
-      <label for="persona-select">Rolle (HATEOAS-light <code>_actions</code>):</label>
+      <label for="persona-select">Rolle &amp; RLS (HATEOAS-light <code>_actions</code>):</label>
       <select id="persona-select">
-        <option value="clara-creator|ORDER_CREATOR,ORDER_APPROVER">Clara &amp; Martin (Creator + Approver)</option>
-        <option value="clara-creator|ORDER_CREATOR">Nur ORDER_CREATOR (Storno gesperrt)</option>
-        <option value="martin-approver|ORDER_APPROVER">Nur ORDER_APPROVER (Storno aktiv)</option>
+        ${personaOptions}
       </select>
       <button id="toggle-inspector" type="button">SQL &amp; Outbox Inspector</button>
       <a href="/studio" style="color:#38bdf8;text-decoration:none;font-weight:600"> Serverless Live-Studio →</a>
@@ -477,8 +609,12 @@ ${USM_WEB_DESIGN_SYSTEM_CSS}
     const inspectorPre = document.getElementById("inspector-json");
 
     function getPersonaHeaders() {
-      const [subject, roles] = personaSelect.value.split("|");
-      return { "x-usm-subject": subject, "x-usm-roles": roles };
+      const [subject, roles, claimsJson] = personaSelect.value.split("|");
+      return {
+        "x-usm-subject": subject,
+        "x-usm-roles": roles,
+        ...(claimsJson ? { "x-usm-claims": claimsJson } : {})
+      };
     }
 
     const app = await bootBrowserFrontendApp({
@@ -512,94 +648,6 @@ ${USM_WEB_DESIGN_SYSTEM_CSS}
 </html>`;
 }
 
-function extractPrincipal(req: IncomingMessage): PrincipalContext {
-  const subject =
-    typeof req.headers["x-usm-subject"] === "string"
-      ? req.headers["x-usm-subject"]
-      : "demo-user";
-  const rolesStr =
-    typeof req.headers["x-usm-roles"] === "string"
-      ? req.headers["x-usm-roles"]
-      : "ORDER_CREATOR,ORDER_APPROVER";
-  return {
-    subject,
-    roles: rolesStr
-      .split(",")
-      .map((s) => s.trim())
-      .filter(Boolean),
-    claims: {}
-  };
-}
-
-function parseIfMatch(hdr: string | string[] | undefined): number | undefined {
-  if (typeof hdr !== "string") return undefined;
-  const n = Number(hdr.replace(/^W\//, "").replace(/^"|"$/g, ""));
-  return Number.isInteger(n) ? n : undefined;
-}
-
-const SERVE_QUERY_OP_SUFFIXES = new Set([
-  "eq",
-  "neq",
-  "in",
-  "like",
-  "gt",
-  "gte",
-  "lt",
-  "lte",
-  "subtreeOf"
-]);
-
-function parseQueryCriteria(params: URLSearchParams): SearchCriteria {
-  const reserved = new Set(["pageNumber", "pageSize", "sortBy", "sortDirection", "asOf"]);
-  const filters: SearchFilterPredicate[] = [];
-  for (const [rawKey, v] of params.entries()) {
-    if (reserved.has(rawKey) || v === "") continue;
-    let field = rawKey;
-    let op: SearchFilterPredicate["op"] = "eq";
-    const colonIdx = rawKey.lastIndexOf(":");
-    const dunderIdx = rawKey.lastIndexOf("__");
-    if (colonIdx > 0 && SERVE_QUERY_OP_SUFFIXES.has(rawKey.slice(colonIdx + 1))) {
-      field = rawKey.slice(0, colonIdx);
-      op = rawKey.slice(colonIdx + 1) as SearchFilterPredicate["op"];
-    } else if (dunderIdx > 0 && SERVE_QUERY_OP_SUFFIXES.has(rawKey.slice(dunderIdx + 2))) {
-      field = rawKey.slice(0, dunderIdx);
-      op = rawKey.slice(dunderIdx + 2) as SearchFilterPredicate["op"];
-    }
-    const parsedVal: unknown =
-      op === "in" ? v.split(",").map((s) => s.trim()).filter(Boolean) : v;
-    filters.push({ field, op, value: parsedVal });
-  }
-  return {
-    pageNumber: params.has("pageNumber") ? Number(params.get("pageNumber")) : 0,
-    pageSize: params.has("pageSize") ? Number(params.get("pageSize")) : 20,
-    sortBy: params.get("sortBy") ?? undefined,
-    sortDirection: params.get("sortDirection") === "DESC" ? "DESC" : "ASC",
-    ...(params.get("asOf") ? { asOf: params.get("asOf")! } : {}),
-    filters
-  };
-}
-
-function mapStatus(code: ErrorCode): number {
-  switch (code) {
-    case "NOT_FOUND":
-      return 404;
-    case "FORBIDDEN":
-      return 403;
-    case "STATE_CONFLICT":
-    case "VERSION_CONFLICT":
-      return 409;
-    case "INVARIANT_VIOLATION":
-      return 422;
-  }
-}
-
-function sendJson(res: ServerResponse, status: number, body: unknown, ver?: number): void {
-  const headers: Record<string, string> = { "Content-Type": "application/json; charset=utf-8" };
-  if (ver !== undefined) headers["ETag"] = `"${ver}"`;
-  res.writeHead(status, headers);
-  res.end(JSON.stringify(body));
-}
-
 function sendProblem(
   res: ServerResponse,
   status: number,
@@ -618,13 +666,6 @@ function sendProblem(
       ...(violations ? { errors: violations } : {})
     })
   );
-}
-
-async function readBody(req: IncomingMessage): Promise<JsonObj> {
-  const chunks: Buffer[] = [];
-  for await (const c of req) chunks.push(Buffer.isBuffer(c) ? c : Buffer.from(c));
-  const txt = Buffer.concat(chunks).toString("utf8").trim();
-  return txt ? (JSON.parse(txt) as JsonObj) : {};
 }
 
 function buildStudioInitialBundle(
@@ -659,7 +700,7 @@ function buildStudioInitialBundle(
   return { contracts, ruleLibraries, backendModules, frontendModule };
 }
 
-function buildStudioHtml(): string {
+function buildStudioHtml(initialRoutePath = "/orders"): string {
   return `<!DOCTYPE html>
 <html lang="de">
 <head>
@@ -756,7 +797,7 @@ ${USM_WEB_DESIGN_SYSTEM_CSS}
           effects: rt.frontendEffects
         });
         unmountDom = domAdapter.mount(mountEl);
-        await rt.router.navigate("/orders");
+        await rt.router.navigate(${JSON.stringify(initialRoutePath)});
 
         const ms = (performance.now() - t0).toFixed(1);
         statusEl.className = "studio-status ok";
@@ -785,15 +826,21 @@ if (isDirectMain) {
     fileURLToPath(new URL(".", import.meta.url)),
     "../../../docs/usm-architecture/examples"
   );
+  const useMission = process.argv.includes("--mission");
   const portArgIdx = process.argv.indexOf("--port");
   const port = portArgIdx >= 0 ? Number(process.argv[portArgIdx + 1]) : 4321;
+  const missionDir = resolve(examplesDir, "golden-mission");
 
   startUsmWorkbenchServer({
-    backendFiles: [
-      resolve(examplesDir, "customer.backend.yaml"),
-      resolve(examplesDir, "order.backend.yaml")
-    ],
-    frontendFile: resolve(examplesDir, "order-cockpit.frontend.yaml"),
+    backendFiles: useMission
+      ? [resolve(missionDir, "customs-mission.backend.yaml")]
+      : [
+          resolve(examplesDir, "customer.backend.yaml"),
+          resolve(examplesDir, "order.backend.yaml")
+        ],
+    frontendFile: useMission
+      ? resolve(missionDir, "customs-cockpit.frontend.yaml")
+      : resolve(examplesDir, "order-cockpit.frontend.yaml"),
     port
   })
     .then((srv) => {

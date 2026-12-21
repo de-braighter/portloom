@@ -1,0 +1,312 @@
+openapi: 3.1.0
+info:
+  title: Golden Reference Mission — Customs Clearance REST, HATEOAS-light & Claim-Check Document API
+  version: 1.0.0
+paths:
+  /api/mdm/org-units:
+    get:
+      operationId: lookupOrgUnits
+      responses:
+        "200":
+          description: Replicated OrgUnit master data
+          content:
+            application/json:
+              schema: { type: object }
+
+  /api/mdm/teams:
+    get:
+      operationId: lookupTeams
+      parameters:
+        - { name: orgUnitId, in: query, required: false, schema: { type: string } }
+        - { name: "orgUnitId:subtreeOf", in: query, required: false, schema: { type: string } }
+      responses:
+        "200":
+          description: Replicated Team master data
+          content:
+            application/json:
+              schema: { type: object }
+
+  /api/mdm/officers:
+    get:
+      operationId: lookupOfficers
+      parameters:
+        - { name: teamId, in: query, required: false, schema: { type: string } }
+        - { name: "displayName:like", in: query, required: false, schema: { type: string } }
+      responses:
+        "200":
+          description: Replicated Customs Officer master data
+          content:
+            application/json:
+              schema: { type: object }
+
+  /api/mdm/tariffs:
+    get:
+      operationId: lookupTariffs
+      responses:
+        "200":
+          description: Effective-dated Customs Tariff master data
+          content:
+            application/json:
+              schema: { type: object }
+
+  /api/documents:
+    post:
+      operationId: stageDocument
+      requestBody:
+        required: true
+        content:
+          application/octet-stream:
+            schema: { type: string, format: binary }
+      responses:
+        "201":
+          description: Staged Claim-Check DocumentRef
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/DocumentRef"
+
+  /api/dossiers:
+    get:
+      operationId: searchDossiers
+      parameters:
+        - { name: status, in: query, required: false, schema: { type: string } }
+        - { name: teamId, in: query, required: false, schema: { type: string } }
+        - { name: "officer.team.orgUnit.id:subtreeOf", in: query, required: false, schema: { type: string } }
+      responses:
+        "200":
+          description: Paginated Customs Dossiers with multi-hop & temporal master-data hydration
+          content:
+            application/json:
+              schema: { type: object }
+
+    post:
+      operationId: createDossier
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CreateDossierRequest"
+      responses:
+        "201":
+          description: Created Customs Dossier
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CustomsDossier"
+
+  /api/dossiers/{id}:
+    get:
+      operationId: getDossier
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      responses:
+        "200":
+          description: Single Customs Dossier with HATEOAS-light _actions
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CustomsDossier"
+
+  /api/dossiers/{id}/history:
+    get:
+      operationId: getDossierHistory
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      responses:
+        "200":
+          description: Regulatory Audit Trail & DMN Decision Trace
+          content:
+            application/json:
+              schema: { type: object }
+
+  /api/dossiers/{id}/documents/{blobId}:
+    get:
+      operationId: downloadDossierDocument
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+        - { name: blobId, in: path, required: true, schema: { type: string } }
+        - { name: disposition, in: query, required: false, schema: { type: string, enum: [attachment, inline] } }
+      responses:
+        "200":
+          description: RLS-, Tenant- and IDOR-verified binary document stream
+          content:
+            application/octet-stream:
+              schema: { type: string, format: binary }
+
+  /api/dossiers/{id}/evaluate-risk:
+    post:
+      operationId: evaluateRiskRouting
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      responses:
+        "200":
+          description: Evaluated via DMN customsClearanceRouting table
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CustomsDossier"
+
+  /api/dossiers/{id}/approve-clearance:
+    post:
+      operationId: approveClearance
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ApproveClearanceRequest"
+      responses:
+        "200":
+          description: Cleared with generated WORM PDF certificate
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CustomsDossier"
+
+  /api/dossiers/{id}/reject:
+    post:
+      operationId: rejectDossier
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/RejectDossierRequest"
+      responses:
+        "200":
+          description: Rejected Customs Dossier
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CustomsDossier"
+
+components:
+  schemas:
+    DocumentRef:
+      type: object
+      required: [blobId, filename, mimeType, sizeBytes, sha256, scanStatus]
+      properties:
+        blobId: { type: string }
+        filename: { type: string }
+        mimeType: { type: string }
+        sizeBytes: { type: integer }
+        sha256: { type: string }
+        scanStatus:
+          type: string
+          enum: [PENDING_SCAN, CLEAN, QUARANTINED]
+        uploadedBy: { type: string }
+        uploadedAt: { type: string }
+        wormLocked: { type: boolean }
+        templateId: { type: string }
+        extractedMeta: { type: object }
+
+    CreateDossierRequest:
+      type: object
+      required:
+        - title
+        - orgUnitId
+        - teamId
+        - officerId
+        - tariffCode
+        - declaredDate
+        - declaredValueChf
+        - hazardClass
+        - declarations
+      properties:
+        title: { type: string, minLength: 3 }
+        orgUnitId: { type: string }
+        teamId: { type: string }
+        officerId: { type: string }
+        tariffCode: { type: string }
+        declaredDate: { type: string }
+        declaredValueChf: { type: number, minimum: 1 }
+        hazardClass:
+          type: string
+          enum: [NONE, HAZARD_ADR, HAZARD_BIO]
+          default: NONE
+        confidentialInspectorNote: { type: string }
+        declarations:
+          type: array
+          items:
+            $ref: "#/components/schemas/DocumentRef"
+
+    ApproveClearanceRequest:
+      type: object
+      properties:
+        clearanceComment: { type: string }
+
+    RejectDossierRequest:
+      type: object
+      required: [reason]
+      properties:
+        reason: { type: string, minLength: 3 }
+
+    CustomsDossier:
+      type: object
+      required:
+        - id
+        - dossierNumber
+        - status
+        - title
+        - orgUnitId
+        - teamId
+        - officerId
+        - tariffCode
+        - declaredDate
+        - declaredValueChf
+        - hazardClass
+      properties:
+        id: { type: string }
+        dossierNumber: { type: string }
+        status:
+          type: string
+          enum:
+            - AWAITING_SCAN
+            - READY_FOR_RISK_ROUTING
+            - FAST_TRACK_CLEARANCE
+            - ESCALATED_AUDIT
+            - CLEARED
+            - REJECTED
+        title: { type: string }
+        orgUnitId: { type: string }
+        teamId: { type: string }
+        officerId: { type: string }
+        tariffCode: { type: string }
+        declaredDate: { type: string }
+        declaredValueChf: { type: number }
+        hazardClass:
+          type: string
+          enum: [NONE, HAZARD_ADR, HAZARD_BIO]
+        confidentialInspectorNote: { type: string }
+        routingDecision: { type: string }
+        matchedRoutingRules:
+          type: array
+          items: { type: string }
+        # Virtual live-hydrated master-data fields (3-hop + temporal LEFT JOIN)
+        officerName: { type: string, readOnly: true }
+        teamName: { type: string, readOnly: true }
+        orgUnitName: { type: string, readOnly: true }
+        liveDutyRatePct: { type: number, readOnly: true }
+        # Regulatory snapshot fields captured & frozen upon CLEARED
+        approvedOfficerBadge: { type: string }
+        lockedDutyRatePct: { type: number }
+        clearanceComment: { type: string }
+        rejectionReason: { type: string }
+        declarations:
+          type: array
+          items:
+            $ref: "#/components/schemas/DocumentRef"
+        clearanceCertificate:
+          $ref: "#/components/schemas/DocumentRef"
+        _actions:
+          type: array
+          items: { type: string }
+          readOnly: true
+        _version:
+          type: integer
+          readOnly: true

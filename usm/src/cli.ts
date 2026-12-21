@@ -57,7 +57,7 @@ export async function runUsmCli(argv: readonly string[], io: CliIo = DEFAULT_IO)
         "  usm diff <v1.module.yaml> <v2.module.yaml>              Classify additive vs. breaking changes & emit SQL ALTER DDL",
         "  usm migrate-v1 <v1.openapi.yaml> [--ui <v1.ui.yaml>] [--out-dir <dir>]",
         "  usm verify <suite.e2e.usm.yaml> --backend <be.yaml> [--frontend <fe.yaml>]",
-        "  usm serve [--port 4321]                                 Start live Multi-Module Workbench & Serverless Studio"
+        "  usm serve [--mission] [--port 4321]                     Start live Multi-Module Workbench & Serverless Studio"
       ].join("\n")
     );
     return 0;
@@ -208,9 +208,11 @@ export async function runUsmCli(argv: readonly string[], io: CliIo = DEFAULT_IO)
 
         // Start ephemeral backend workbench (or single backend HTTP server) without demo seed pollution
         const resolvedFe = frontendFile ?? backendFiles[0]!;
-        let srv:
-          | Awaited<ReturnType<typeof startUsmWorkbenchServer>>
-          | undefined;
+        let srv: {
+          readonly port: number;
+          readonly baseUrl: string;
+          readonly close: () => Promise<void>;
+        };
 
         if (frontendFile) {
           srv = await startUsmWorkbenchServer({
@@ -324,14 +326,20 @@ export async function runUsmCli(argv: readonly string[], io: CliIo = DEFAULT_IO)
           fileURLToPath(new URL(".", import.meta.url)),
           "../../../docs/usm-architecture/examples"
         );
+        const useMission = rest.includes("--mission");
+        const missionDir = resolve(examplesDir, "golden-mission");
         const portIdx = rest.indexOf("--port");
         const port = portIdx >= 0 ? Number(rest[portIdx + 1]) : 4321;
         const srv = await startUsmWorkbenchServer({
-          backendFiles: [
-            resolve(examplesDir, "customer.backend.yaml"),
-            resolve(examplesDir, "order.backend.yaml")
-          ],
-          frontendFile: resolve(examplesDir, "order-cockpit.frontend.yaml"),
+          backendFiles: useMission
+            ? [resolve(missionDir, "customs-mission.backend.yaml")]
+            : [
+                resolve(examplesDir, "customer.backend.yaml"),
+                resolve(examplesDir, "order.backend.yaml")
+              ],
+          frontendFile: useMission
+            ? resolve(missionDir, "customs-cockpit.frontend.yaml")
+            : resolve(examplesDir, "order-cockpit.frontend.yaml"),
           port
         });
         io.stdout(`USM Live Workbench running at ${srv.baseUrl}`);
