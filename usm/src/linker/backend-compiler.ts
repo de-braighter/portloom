@@ -5,10 +5,13 @@ import type {
   CompiledContextLoadPlan,
   CompiledDecisionBranchPlan,
   CompiledDecisionTablePlan,
+  CompiledDocumentGenerationPlan,
+  CompiledDocumentTemplatePlan,
   CompiledEffectPlan,
   CompiledEventTriggerPlan,
   CompiledExternalCallPlan,
   CompiledFieldDescriptor,
+  CompiledHttpDocumentBindingPlan,
   CompiledHttpRoutePlan,
   CompiledInvariant,
   CompiledKafkaInboundPlan,
@@ -101,6 +104,8 @@ export function compileBackendModule(
   const readPolicies: Record<string, CompiledReadPolicyPlan> = {};
   const rowPolicies: Record<string, CompiledRowPolicyPlan> = {};
   const httpRoutes: CompiledHttpRoutePlan[] = [];
+  const httpDocumentRoutes: CompiledHttpDocumentBindingPlan[] = [];
+  const documentTemplates: Record<string, CompiledDocumentTemplatePlan> = {};
   const eventTriggers: CompiledEventTriggerPlan[] = [];
   const kafkaProducers: Record<string, CompiledKafkaOutboundPlan> = {};
   const kafkaConsumers: CompiledKafkaInboundPlan[] = [];
@@ -121,12 +126,32 @@ export function compileBackendModule(
   const compiledDecisionTables: Record<string, CompiledDecisionTablePlan> = {};
   const rawInboundSection = (raw["inbound"] as JsonObj | undefined) ?? {};
   const rawInbound = (rawInboundSection["openapiBindings"] as JsonObj | undefined) ?? {};
+  const rawDocumentBindings = (rawInboundSection["documentBindings"] as JsonObj | undefined) ?? {};
   const rawEventBindings = (rawInboundSection["eventBindings"] as JsonObj | undefined) ?? {};
   const rawMessageBindings = (rawInboundSection["messageBindings"] as JsonObj | undefined) ?? {};
   const rawOutbound = (raw["outbound"] as JsonObj | undefined) ?? {};
   const rawPersistence = (rawOutbound["persistence"] as JsonObj | undefined) ?? {};
   const rawOutbox = (rawOutbound["outboxEvents"] as JsonObj | undefined) ?? {};
   const rawExtPorts = (rawOutbound["externalPorts"] as JsonObj | undefined) ?? {};
+  const rawDocTemplates = (rawOutbound["documentTemplates"] as JsonObj | undefined) ?? {};
+
+  const rawDocTemplateDeltaByTpl = new Map<string, JsonObj | undefined>();
+  for (const [tplId, tplVal] of Object.entries(rawDocTemplates)) {
+    const tplObj = tplVal as JsonObj;
+    const mimeType = String(tplObj["mimeType"] ?? "application/pdf").trim();
+    const filenamePattern = String(tplObj["filenamePattern"] ?? `${tplId}-{{id}}.pdf`).trim();
+    const wormLock = tplObj["wormLock"] !== false;
+    const portId = `docgen.${tplId}`;
+    documentTemplates[tplId] = {
+      templateId: tplId,
+      portId,
+      mimeType,
+      filenamePattern,
+      wormLock,
+      ...(typeof tplObj["template"] === "string" ? { templateBody: tplObj["template"] } : {})
+    };
+    rawDocTemplateDeltaByTpl.set(tplId, tplObj["delta"] as JsonObj | undefined);
+  }
 
   // Pre-resolve outbound OpenAPI Message contracts on outboxEvents (Kafka Out)
   const outboxMessageModels = new Map<string, CompiledModelPlan>();
@@ -902,6 +927,65 @@ export function compileBackendModule(
       });
     };
 
+    const compileDocumentGenerations = (
+      rawGen: JsonObj | undefined,
+      loc: string
+    ): CompiledDocumentGenerationPlan[] => {
+      if (!rawGen) return [];
+      const virtualSet = virtualHydratedFieldsByAgg.get(aggName);
+      const out: CompiledDocumentGenerationPlan[] = [];
+
+      for (const [targetField, tplNameVal] of Object.entries(rawGen)) {
+        const fieldDesc = aggFields[targetField];
+        if (!fieldDesc) {
+          throw new SkeletonCompileError(
+            "UNKNOWN_VAR_PATH",
+            `${loc}.generateDocuments target '${targetField}' does not exist on aggregate '${aggName}'`,
+            `${loc}.generateDocuments.${targetField}`
+          );
+        }
+        if (virtualSet?.has(targetField)) {
+          throw new SkeletonCompileError(
+            "PORT_CONTRACT_MISMATCH",
+            `${loc}.generateDocuments target '${targetField}' cannot be a virtual relation field`,
+            `${loc}.generateDocuments.${targetField}`
+          );
+        }
+        if (fieldDesc.type !== "object" && fieldDesc.type !== "array") {
+          throw new SkeletonCompileError(
+            "PORT_CONTRACT_MISMATCH",
+            `${loc}.generateDocuments target '${targetField}' must be an object (DocumentRef) or array (DocumentRef[]), got '${fieldDesc.type}'`,
+            `${loc}.generateDocuments.${targetField}`
+          );
+        }
+        const tplId = String(tplNameVal ?? "").trim();
+        const tplPlan = documentTemplates[tplId];
+        if (!tplPlan) {
+          throw new SkeletonCompileError(
+            "PORT_CONTRACT_MISMATCH",
+            `${loc}.generateDocuments.${targetField} references unknown documentTemplate '${tplId}' (declare under outbound.documentTemplates)`,
+            `${loc}.generateDocuments.${targetField}`
+          );
+        }
+        requiredEffectPorts.add(tplPlan.portId);
+        out.push({
+          targetField,
+          isArrayTarget: fieldDesc.type === "array",
+          templateId: tplPlan.templateId,
+          portId: tplPlan.portId,
+          mimeType: tplPlan.mimeType,
+          filenamePattern: tplPlan.filenamePattern,
+          wormLock: tplPlan.wormLock,
+          delta: compilePortDeltaPlan(
+            Object.keys(aggFields),
+            rawDocTemplateDeltaByTpl.get(tplId),
+            requiredExtensions
+          )
+        });
+      }
+      return out;
+    };
+
     const compileContextLoads = (
       rawLoadCtx: JsonObj | undefined,
       cmdFieldsMap: Readonly<Record<string, CompiledFieldDescriptor>> | undefined,
@@ -1382,6 +1466,11 @@ export function compileBackendModule(
             ).ast;
           }
 
+          const brDocGens = compileDocumentGenerations(
+            brRaw["generateDocuments"] as JsonObj | undefined,
+            `${loc}.branches.${outcomeKey}`
+          );
+
           branches[outcomeKey] = {
             outcomeKey,
             targetState: bTarget,
@@ -1392,6 +1481,7 @@ export function compileBackendModule(
               `${loc}.branches.${outcomeKey}.computed`,
               true
             ),
+            ...(brDocGens.length > 0 ? { documentGenerations: brDocGens } : {}),
             effects: compileEffect(
               typeof brRaw["emitEvent"] === "string" ? brRaw["emitEvent"] : undefined,
               `${loc}.branches.${outcomeKey}`
@@ -1492,6 +1582,11 @@ export function compileBackendModule(
             ? compileDecideBlock(cc["decide"] as JsonObj, stepScope, `${aggName}.createCommand.decide`)
             : undefined;
 
+        const createDocGens = compileDocumentGenerations(
+          cc["generateDocuments"] as JsonObj | undefined,
+          `domain.aggregates.${aggName}.stateMachine.createCommand`
+        );
+
         createTransition = {
           intent: "CREATE",
           sourceState: null,
@@ -1508,6 +1603,7 @@ export function compileBackendModule(
             cc["invokeOutbound"] as readonly string[] | undefined,
             `${aggName}.createCommand.invokeOutbound`
           ),
+          ...(createDocGens.length > 0 ? { documentGenerations: createDocGens } : {}),
           computed,
           computedOrder,
           effects: compileEffect(
@@ -1636,6 +1732,11 @@ export function compileBackendModule(
             requiredExtensions.add(tRaw["customHandler"]);
           }
 
+          const transDocGens = compileDocumentGenerations(
+            tRaw["generateDocuments"] as JsonObj | undefined,
+            `domain.aggregates.${aggName}.stateMachine.states.${stateName}.on.${intent}`
+          );
+
           transitions[intent] = {
             intent,
             sourceState: stateName,
@@ -1658,6 +1759,7 @@ export function compileBackendModule(
               tRaw["invokeOutbound"] as readonly string[] | undefined,
               `${aggName}.${stateName}.${intent}.invokeOutbound`
             ),
+            ...(transDocGens.length > 0 ? { documentGenerations: transDocGens } : {}),
             computed,
             computedOrder,
             effects: compileEffect(
@@ -2515,6 +2617,145 @@ export function compileBackendModule(
     }
   }
 
+  // Pass 5b.2: Compile Inbound Binary Claim-Check Document Bindings (Upload & RLS-Protected Download)
+  for (const [portRef, docRawVal] of Object.entries(rawDocumentBindings)) {
+    const dbSpec = docRawVal as JsonObj;
+    const dLoc = `inbound.documentBindings.${portRef}`;
+    const { operation } = resolveContractOperation(contracts, portRef, dLoc);
+    const kindRaw = String(dbSpec["kind"] ?? "");
+    if (kindRaw !== "upload" && kindRaw !== "download") {
+      throw new SkeletonCompileError(
+        "PORT_CONTRACT_MISMATCH",
+        `${dLoc}.kind must be 'upload' or 'download', got '${kindRaw}'`,
+        `${dLoc}.kind`
+      );
+    }
+    const pathParamKeys = Object.keys(operation.pathParams);
+
+    if (kindRaw === "upload") {
+      if (operation.method !== "POST" && operation.method !== "PUT") {
+        throw new SkeletonCompileError(
+          "PORT_CONTRACT_MISMATCH",
+          `${dLoc} ('upload') must bind to a POST or PUT OpenAPI operation, got '${operation.method}'`,
+          dLoc
+        );
+      }
+      httpDocumentRoutes.push({
+        operationId: operation.operationId,
+        portRef,
+        kind: "upload",
+        method: operation.method,
+        pathTemplate: operation.pathTemplate,
+        pathParamNames: pathParamKeys,
+        ...(typeof dbSpec["maxBytes"] === "number" ? { maxBytes: dbSpec["maxBytes"] } : {}),
+        ...(Array.isArray(dbSpec["allowedMimeTypes"])
+          ? { allowedMimeTypes: (dbSpec["allowedMimeTypes"] as readonly unknown[]).map(String) }
+          : {}),
+        requireScan: dbSpec["requireScan"] === true,
+        successStatus: operation.successStatus
+      });
+    } else {
+      if (operation.method !== "GET") {
+        throw new SkeletonCompileError(
+          "PORT_CONTRACT_MISMATCH",
+          `${dLoc} ('download') must bind to a GET OpenAPI operation, got '${operation.method}'`,
+          dLoc
+        );
+      }
+      const aggName = typeof dbSpec["aggregate"] === "string" ? dbSpec["aggregate"] : undefined;
+      let readBindingId: string | undefined;
+      let documentFields: string[] | undefined;
+
+      if (aggName) {
+        const aggModel = models[aggName];
+        if (!aggModel) {
+          throw new SkeletonCompileError(
+            "PORT_CONTRACT_MISMATCH",
+            `${dLoc}.aggregate references unknown aggregate '${aggName}'`,
+            `${dLoc}.aggregate`
+          );
+        }
+        if (typeof dbSpec["documentField"] === "string") {
+          const df = dbSpec["documentField"];
+          if (!aggModel.fields[df]) {
+            throw new SkeletonCompileError(
+              "UNKNOWN_VAR_PATH",
+              `${dLoc}.documentField '${df}' does not exist on '${aggName}'`,
+              `${dLoc}.documentField`
+            );
+          }
+          documentFields = [df];
+        } else {
+          documentFields = Object.values(aggModel.fields)
+            .filter((f) => f.type === "object" || f.type === "array")
+            .map((f) => f.name);
+        }
+
+        // Synthesize an internal full-field read binding so RLS + tenantField are enforced consistently
+        readBindingId = `__doc_read__::${aggName}`;
+        if (!bindings[readBindingId]) {
+          const allFieldDelta = compilePortDeltaPlan(
+            Object.keys(aggModel.fields),
+            undefined,
+            requiredExtensions
+          );
+          bindings[readBindingId] = {
+            bindingId: readBindingId,
+            machineId: aggName,
+            modelId: aggName,
+            kind: "read",
+            requestDelta: allFieldDelta,
+            responseDelta: allFieldDelta
+          };
+        }
+      }
+
+      const targetIdParam =
+        typeof dbSpec["targetIdParam"] === "string"
+          ? dbSpec["targetIdParam"]
+          : aggName && pathParamKeys.length >= 2
+            ? pathParamKeys[0]
+            : undefined;
+      const blobIdParam =
+        typeof dbSpec["blobIdParam"] === "string"
+          ? dbSpec["blobIdParam"]
+          : pathParamKeys.length >= 2
+            ? pathParamKeys[1]
+            : pathParamKeys[0];
+
+      if (targetIdParam && !pathParamKeys.includes(targetIdParam)) {
+        throw new SkeletonCompileError(
+          "UNKNOWN_VAR_PATH",
+          `${dLoc}.targetIdParam '${targetIdParam}' is not a path parameter on '${portRef}'`,
+          `${dLoc}.targetIdParam`
+        );
+      }
+      if (!blobIdParam || !pathParamKeys.includes(blobIdParam)) {
+        throw new SkeletonCompileError(
+          "UNKNOWN_VAR_PATH",
+          `${dLoc}.blobIdParam '${String(blobIdParam)}' is not a path parameter on '${portRef}'`,
+          `${dLoc}.blobIdParam`
+        );
+      }
+
+      httpDocumentRoutes.push({
+        operationId: operation.operationId,
+        portRef,
+        kind: "download",
+        method: "GET",
+        pathTemplate: operation.pathTemplate,
+        pathParamNames: pathParamKeys,
+        allowPendingDownload: dbSpec["allowPendingDownload"] === true,
+        ...(aggName ? { aggregate: aggName } : {}),
+        ...(readBindingId ? { readBindingId } : {}),
+        ...(targetIdParam ? { targetIdParam } : {}),
+        blobIdParam,
+        ...(documentFields ? { documentFields } : {}),
+        successStatus: operation.successStatus
+      });
+    }
+  }
+
   // External outbound ports were pre-compiled above
   return {
     skeletonVersion: "1.0",
@@ -2535,6 +2776,8 @@ export function compileBackendModule(
     decisionTables: compiledDecisionTables,
     adapterPlans: {
       httpRoutes,
+      ...(httpDocumentRoutes.length > 0 ? { httpDocumentRoutes } : {}),
+      ...(Object.keys(documentTemplates).length > 0 ? { documentTemplates } : {}),
       eventTriggers,
       ...(Object.keys(kafkaProducers).length > 0 ? { kafkaProducers } : {}),
       ...(kafkaConsumers.length > 0 ? { kafkaConsumers } : {}),

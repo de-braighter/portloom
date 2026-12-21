@@ -20,6 +20,10 @@ export interface CompiledFieldSemantics {
   readonly minChars?: number;
   readonly limit?: number;
   readonly dependsOn?: Readonly<Record<string, string>>;
+  readonly uploadPort?: string;
+  readonly downloadPort?: string;
+  readonly allowedMimeTypes?: readonly string[];
+  readonly maxBytes?: number;
 }
 
 export interface CompiledFieldDescriptor {
@@ -98,6 +102,45 @@ export interface CompiledEffectPlan {
   };
 }
 
+export interface CompiledDocumentGenerationPlan {
+  readonly targetField: string;
+  readonly isArrayTarget: boolean;
+  readonly templateId: string;
+  readonly portId: string;
+  readonly mimeType: string;
+  readonly filenamePattern: string;
+  readonly wormLock: boolean;
+  readonly delta: CompiledDeltaPlan;
+}
+
+export interface CompiledDocumentTemplatePlan {
+  readonly templateId: string;
+  readonly portId: string;
+  readonly mimeType: string;
+  readonly filenamePattern: string;
+  readonly wormLock: boolean;
+  readonly templateBody?: string;
+}
+
+export interface CompiledHttpDocumentBindingPlan {
+  readonly operationId: string;
+  readonly portRef: string;
+  readonly kind: "upload" | "download";
+  readonly method: "GET" | "POST" | "PUT";
+  readonly pathTemplate: string;
+  readonly pathParamNames: readonly string[];
+  readonly maxBytes?: number;
+  readonly allowedMimeTypes?: readonly string[];
+  readonly requireScan?: boolean;
+  readonly allowPendingDownload?: boolean;
+  readonly aggregate?: string;
+  readonly readBindingId?: string;
+  readonly targetIdParam?: string;
+  readonly blobIdParam?: string;
+  readonly documentFields?: readonly string[];
+  readonly successStatus: number;
+}
+
 export interface CompiledExternalCallPlan {
   readonly portName: string;
   readonly operationRef: string;
@@ -128,6 +171,7 @@ export interface CompiledDecisionBranchPlan {
   readonly targetState: string;
   readonly computed: Readonly<Record<string, JsonLogicAst>>;
   readonly computedOrder: readonly string[];
+  readonly documentGenerations?: readonly CompiledDocumentGenerationPlan[];
   readonly effects: readonly CompiledEffectPlan[];
 }
 
@@ -160,6 +204,7 @@ export interface CompiledTransitionPlan {
   readonly commandDelta: CompiledDeltaPlan;
   readonly patchDelta: CompiledDeltaPlan;
   readonly outboundCalls?: readonly CompiledExternalCallPlan[];
+  readonly documentGenerations?: readonly CompiledDocumentGenerationPlan[];
   readonly computed: Readonly<Record<string, JsonLogicAst>>;
   readonly computedOrder: readonly string[];
   readonly effects: readonly CompiledEffectPlan[];
@@ -467,6 +512,8 @@ export interface ApplicationSkeleton {
   readonly decisionTables?: Readonly<Record<string, CompiledDecisionTablePlan>>;
   readonly adapterPlans: {
     readonly httpRoutes?: readonly CompiledHttpRoutePlan[];
+    readonly httpDocumentRoutes?: readonly CompiledHttpDocumentBindingPlan[];
+    readonly documentTemplates?: Readonly<Record<string, CompiledDocumentTemplatePlan>>;
     readonly eventTriggers?: readonly CompiledEventTriggerPlan[];
     readonly kafkaProducers?: Readonly<Record<string, CompiledKafkaOutboundPlan>>;
     readonly kafkaConsumers?: readonly CompiledKafkaInboundPlan[];

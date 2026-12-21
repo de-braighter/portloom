@@ -301,7 +301,40 @@ body {
   font-size: 0.88rem;
   font-weight: 600;
 }
+.usm-doc-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.usm-doc-card {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 8px 12px;
+  border: 1px solid var(--usm-border);
+  border-radius: 6px;
+  background: #f8fafc;
+  font-size: 0.85rem;
+}
+.usm-doc-scan-CLEAN { background: var(--usm-success-bg); color: var(--usm-success-fg); }
+.usm-doc-scan-PENDING_SCAN { background: var(--usm-warn-bg); color: var(--usm-warn-fg); }
+.usm-doc-scan-QUARANTINED { background: var(--usm-err-bg); color: var(--usm-err-fg); }
 `;
+
+export interface DomUploadFileLike {
+  readonly name: string;
+  readonly type: string;
+  readonly size: number;
+  readonly arrayBuffer?: () => Promise<ArrayBuffer>;
+  readonly bytes?: Uint8Array;
+}
+
+function formatByteSize(sizeBytes: number): string {
+  if (sizeBytes < 1024) return `${sizeBytes} B`;
+  if (sizeBytes < 1024 * 1024) return `${(sizeBytes / 1024).toFixed(1)} KB`;
+  return `${(sizeBytes / (1024 * 1024)).toFixed(2)} MB`;
+}
 
 export function humanizeKey(i18nKey: string, messages?: Readonly<Record<string, string>>): string {
   if (messages && Object.hasOwn(messages, i18nKey)) {
@@ -625,6 +658,166 @@ export class WebDomDesignSystemAdapter {
           wrap.appendChild(cb);
           wrap.appendChild(label);
           control = cb;
+        } else if (field.kind === "document" || field.kind === "documentList") {
+          const isList = field.kind === "documentList";
+          const sem = field.semantics;
+          wrap.appendChild(label);
+
+          const docsContainer = d.createElement("div");
+          docsContainer.className = "usm-doc-list";
+          docsContainer.setAttribute("data-usm-doc-slot", `${modelId}.${field.name}`);
+
+          const currentDocs: readonly JsonObj[] = isList
+            ? Array.isArray(field.value)
+              ? (field.value as readonly JsonObj[])
+              : []
+            : field.value && typeof field.value === "object" && !Array.isArray(field.value)
+              ? [field.value as JsonObj]
+              : [];
+
+          for (const docRef of currentDocs) {
+            const blobId = String(docRef["blobId"] ?? "");
+            const fname = String(docRef["filename"] ?? blobId);
+            const sizeBytes = Number(docRef["sizeBytes"] ?? 0);
+            const sha = String(docRef["sha256"] ?? "");
+            const scanSt = String(docRef["scanStatus"] ?? "CLEAN");
+            const worm = Boolean(docRef["wormLocked"]);
+
+            const card = d.createElement("div");
+            card.className = "usm-doc-card";
+            card.setAttribute("data-usm-doc-blob", blobId);
+
+            const infoSpan = d.createElement("span");
+            infoSpan.textContent = `${fname} (${formatByteSize(sizeBytes)} · sha256:${sha.slice(0, 8)}${worm ? " · WORM" : ""})`;
+            card.appendChild(infoSpan);
+
+            const badge = d.createElement("span");
+            badge.className = `usm-badge usm-doc-scan-${scanSt}`;
+            badge.textContent = scanSt;
+            card.appendChild(badge);
+
+            if (sem?.downloadPort && this.opts.effects) {
+              const dlBtn = d.createElement("button");
+              dlBtn.type = "button";
+              dlBtn.className = "usm-btn";
+              dlBtn.disabled = scanSt !== "CLEAN";
+              dlBtn.setAttribute("data-usm-doc-download", blobId);
+              dlBtn.textContent = t("common.download");
+              dlBtn.addEventListener("click", () => {
+                const snapBundle = this.opts.store.getSnapshot().bundle;
+                const ownerObj = (snapBundle[modelId] as JsonObj | undefined) ?? {};
+                const aggId = String(ownerObj["id"] ?? "");
+                void this.opts.effects!.emit(
+                  sem.downloadPort!,
+                  {},
+                  {
+                    moduleId: "ui-doc",
+                    modelId,
+                    aggregateId: aggId || blobId,
+                    version: 0,
+                    principalSubject: "ui",
+                    timestamp: new Date().toISOString(),
+                    params: { ...(aggId ? { id: aggId } : {}), blobId }
+                  }
+                );
+              });
+              card.appendChild(dlBtn);
+            }
+
+            if (field.editable && !worm) {
+              const rmBtn = d.createElement("button");
+              rmBtn.type = "button";
+              rmBtn.className = "usm-btn";
+              rmBtn.setAttribute("data-usm-doc-remove", blobId);
+              rmBtn.textContent = "✕";
+              rmBtn.addEventListener("click", () => {
+                if (isList) {
+                  dispatchPatch(currentDocs.filter((it) => it["blobId"] !== blobId));
+                } else {
+                  dispatchPatch(null);
+                }
+              });
+              card.appendChild(rmBtn);
+            }
+
+            docsContainer.appendChild(card);
+          }
+          wrap.appendChild(docsContainer);
+
+          const fileInp = d.createElement("input");
+          fileInp.type = "file";
+          fileInp.className = "usm-input";
+          fileInp.id = inputId;
+          fileInp.disabled = !field.editable || !sem?.uploadPort;
+          if (isList) {
+            fileInp.setAttribute("multiple", "multiple");
+          }
+          if (sem?.allowedMimeTypes && sem.allowedMimeTypes.length > 0) {
+            fileInp.setAttribute("accept", sem.allowedMimeTypes.join(","));
+          }
+          fileInp.setAttribute("data-usm-doc-input", `${modelId}.${field.name}`);
+          fileInp.setAttribute("data-usm-focus-key", focusKey);
+
+          fileInp.addEventListener("change", () => {
+            const rawFiles = (fileInp as unknown as { readonly files?: ArrayLike<DomUploadFileLike> })
+              .files;
+            if (!rawFiles || rawFiles.length === 0 || !sem?.uploadPort || !this.opts.effects) {
+              return;
+            }
+            const fileList = Array.from(rawFiles);
+            void (async () => {
+              const newlyStaged: JsonObj[] = [];
+              for (const f of fileList) {
+                if (sem.maxBytes !== undefined && f.size > sem.maxBytes) {
+                  this.opts.store.recordServerProblem(modelId, "BLOB_TOO_LARGE", [
+                    { field: field.name, errorKey: `${modelId}.${field.name}.tooLarge` }
+                  ]);
+                  return;
+                }
+                if (
+                  sem.allowedMimeTypes &&
+                  sem.allowedMimeTypes.length > 0 &&
+                  !sem.allowedMimeTypes
+                    .map((m) => m.toLowerCase())
+                    .includes(f.type.toLowerCase())
+                ) {
+                  this.opts.store.recordServerProblem(modelId, "BLOB_MIME_FORBIDDEN", [
+                    { field: field.name, errorKey: `${modelId}.${field.name}.mimeForbidden` }
+                  ]);
+                  return;
+                }
+                const bytes = f.bytes
+                  ? f.bytes
+                  : typeof f.arrayBuffer === "function"
+                    ? new Uint8Array(await f.arrayBuffer())
+                    : new Uint8Array(0);
+                const staged = (await this.opts.effects!.emit(
+                  sem.uploadPort!,
+                  {
+                    __binaryUpload: true,
+                    filename: f.name,
+                    mimeType: f.type || "application/octet-stream",
+                    bytes
+                  },
+                  {
+                    moduleId: "ui-doc",
+                    modelId,
+                    aggregateId: "upload",
+                    version: 0,
+                    principalSubject: "ui",
+                    timestamp: new Date().toISOString()
+                  }
+                )) as JsonObj;
+                newlyStaged.push(staged);
+              }
+              if (newlyStaged.length > 0) {
+                dispatchPatch(isList ? [...currentDocs, ...newlyStaged] : newlyStaged[0]);
+              }
+            })();
+          });
+
+          wrap.appendChild(fileInp);
+          control = fileInp;
         } else if (
           (field.semantics?.kind === "autocomplete" ||
             (field.semantics?.kind === "lookup" && Boolean(field.semantics.searchParam))) &&
@@ -1075,6 +1268,15 @@ export class WebDomDesignSystemAdapter {
     const d = this.doc;
     if (val === undefined || val === null || val === "") {
       return d.createTextNode("—");
+    }
+    if (sem?.kind === "document" && val && typeof val === "object" && !Array.isArray(val)) {
+      const docObj = val as JsonObj;
+      return d.createTextNode(
+        `${String(docObj["filename"] ?? docObj["blobId"] ?? "Dokument")} [${String(docObj["scanStatus"] ?? "CLEAN")}]`
+      );
+    }
+    if (sem?.kind === "documentList" && Array.isArray(val)) {
+      return d.createTextNode(`${val.length} Dok.`);
     }
     if ((sem?.kind === "lookup" || sem?.kind === "autocomplete") && sem.searchPort) {
       const remembered = this.resolvedLabels.get(`${sem.searchPort}::${String(val)}`);

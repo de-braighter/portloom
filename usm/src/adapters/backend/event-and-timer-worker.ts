@@ -54,7 +54,11 @@ export class SqliteBackendLifecycleEffectAdapter implements EffectOutPort {
   constructor(
     private readonly db: DatabaseSync,
     private readonly outboxAdapter: TransactionalOutboxEffectAdapter,
-    private readonly externalAdapter?: BackendExternalOpenApiAdapter
+    private readonly externalAdapter?: BackendExternalOpenApiAdapter,
+    private readonly documentAdapter?: {
+      canHandle(portId: string): boolean;
+      emit: EffectOutPort["emit"];
+    }
   ) {}
 
   async emit(portId: string, payload: JsonObj, metadata: EffectMetadata): Promise<unknown> {
@@ -101,6 +105,14 @@ export class SqliteBackendLifecycleEffectAdapter implements EffectOutPort {
         )
         .run(metadata.timestamp, metadata.moduleId, targetId, state);
       return { cancelledCount: Number(res.changes) };
+    }
+
+    if (this.documentAdapter && this.documentAdapter.canHandle(portId)) {
+      return this.documentAdapter.emit(portId, payload, metadata);
+    }
+
+    if (portId === "blob.wormLock") {
+      return { lockedCount: 0 };
     }
 
     if (this.externalAdapter && this.externalAdapter.canHandle(portId)) {

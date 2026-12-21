@@ -177,7 +177,8 @@ describe("All 4 USM Expansion Pillars (MCP Agent + RS256 OIDC & ExternalPorts + 
         "usm_navigate",
         "usm_patch_fields",
         "usm_trigger_intent",
-        "usm_list_lookup_options"
+        "usm_list_lookup_options",
+        "usm_upload_document"
       ]);
 
       // Run the entire declarative VerificationSuite YAML (API + MCP Agent UI journeys!)

@@ -54,13 +54,21 @@ export class GenericOpenApiFetchAdapter implements EffectOutPort {
       ...(this.options.getHeaders ? this.options.getHeaders() : {})
     };
 
-    let bodyStr: string | undefined;
-    if (plan.hasRequestBody && plan.method !== "GET") {
+    let requestBody: BodyInit | undefined;
+    const isBinaryUpload =
+      payload["__binaryUpload"] === true && payload["bytes"] instanceof Uint8Array;
+    if (isBinaryUpload && plan.method !== "GET") {
+      headers["Content-Type"] = String(payload["mimeType"] || "application/octet-stream");
+      headers["X-Document-Filename"] = encodeURIComponent(
+        String(payload["filename"] || "document.bin")
+      );
+      requestBody = new Uint8Array(payload["bytes"] as Uint8Array);
+    } else if (plan.hasRequestBody && plan.method !== "GET") {
       headers["Content-Type"] = "application/json";
       if (typeof payload[plan.versionField] === "number") {
         headers["If-Match"] = `"${String(payload[plan.versionField])}"`;
       }
-      bodyStr = JSON.stringify(payload);
+      requestBody = JSON.stringify(payload);
     }
 
     this.store.setPortPending(portId, true);
@@ -68,13 +76,13 @@ export class GenericOpenApiFetchAdapter implements EffectOutPort {
       const response = await fetchFn(url, {
         method: plan.method,
         headers,
-        body: bodyStr
+        body: requestBody
       });
 
-      const text = await response.text();
-      const parsed = text ? (JSON.parse(text) as JsonObj) : {};
-
+      const contentType = (response.headers.get("content-type") ?? "").toLowerCase();
       if (!response.ok) {
+        const text = await response.text();
+        const parsed = text && contentType.includes("json") ? (JSON.parse(text) as JsonObj) : {};
         const code = typeof parsed["code"] === "string" ? parsed["code"] : `HTTP_${response.status}`;
         const detail = typeof parsed["detail"] === "string" ? parsed["detail"] : response.statusText;
         const errors = Array.isArray(parsed["errors"])
@@ -84,7 +92,17 @@ export class GenericOpenApiFetchAdapter implements EffectOutPort {
         throw new OpenApiProblemError(response.status, code, detail, errors);
       }
 
-      return parsed;
+      if (contentType && !contentType.includes("json")) {
+        const ab = await response.arrayBuffer();
+        return {
+          bytes: new Uint8Array(ab),
+          mimeType: contentType.split(";")[0]?.trim() || "application/octet-stream",
+          etag: response.headers.get("etag") ?? undefined
+        };
+      }
+
+      const text = await response.text();
+      return text ? (JSON.parse(text) as JsonObj) : {};
     } finally {
       this.store.setPortPending(portId, false);
     }
@@ -113,7 +131,7 @@ function buildRequestUrl(
       }
     }
     for (const [k, val] of Object.entries(payload)) {
-      if (pathParamSet.has(k) || fullUrl.searchParams.has(k)) continue;
+      if (k === "__binaryUpload" || pathParamSet.has(k) || fullUrl.searchParams.has(k)) continue;
       if (val !== undefined && val !== null && val !== "" && typeof val !== "object") {
         fullUrl.searchParams.set(k, String(val));
       } else if (Array.isArray(val) && val.length > 0) {

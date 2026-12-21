@@ -1,3 +1,7 @@
+import type {
+  BlobClaimCheckPort,
+  BlobClaimReference
+} from "./adapters/backend/blob-claim-check.js";
 import type { UsmEventAndTimerOrchestrator } from "./adapters/backend/event-and-timer-worker.js";
 import type { ReadinessProbe, UsmObservabilityHub } from "./adapters/backend/observability.js";
 import type { OidcJwksVerifier } from "./adapters/backend/oidc-jwks-security.js";
@@ -31,6 +35,12 @@ export interface UsmProductionHostOptions {
   readonly oidcVerifier?: OidcJwksVerifier;
   readonly observability?: UsmObservabilityHub;
   readonly readinessProbes?: readonly ReadinessProbe[];
+  readonly blobStore?: BlobClaimCheckPort;
+  readonly onDocumentStaged?: (
+    ref: BlobClaimReference,
+    bytes: Uint8Array,
+    principal: import("./kernel/ports.js").PrincipalContext
+  ) => Promise<void> | void;
   readonly idempotencyStore?: IdempotencyStorePort;
   readonly sseHub?: UsmSseLivePushHub;
   readonly cors?: CorsPolicyOptions;
@@ -90,6 +100,8 @@ export class UsmProductionHost {
         oidcVerifier: mode === "oidc" ? options.oidcVerifier : undefined,
         observability: options.observability,
         readinessProbes: combinedReadinessProbes,
+        blobStore: options.blobStore,
+        onDocumentStaged: options.onDocumentStaged,
         idempotencyStore: options.idempotencyStore,
         sseHub: options.sseHub,
         cors: options.cors,

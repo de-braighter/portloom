@@ -113,15 +113,20 @@ export function compileFrontendModule(
       fieldMap: Readonly<Record<string, CompiledFieldDescriptor>>
     ): void => {
       for (const desc of Object.values(fieldMap)) {
-        if (desc.semantics?.searchPort) {
-          const sp = desc.semantics.searchPort;
-          const { contract, operation } = resolveContractOperation(
-            contracts,
-            sp,
-            `models.${modelName}.semantics`
-          );
-          openapiCalls[sp] = toHttpCallPlan(contract, operation);
-          requiredEffectPorts.add(sp);
+        for (const portRef of [
+          desc.semantics?.searchPort,
+          desc.semantics?.uploadPort,
+          desc.semantics?.downloadPort
+        ]) {
+          if (portRef) {
+            const { contract, operation } = resolveContractOperation(
+              contracts,
+              portRef,
+              `models.${modelName}.semantics`
+            );
+            openapiCalls[portRef] = toHttpCallPlan(contract, operation);
+            requiredEffectPorts.add(portRef);
+          }
         }
         if (desc.properties) registerSemanticSearchPorts(desc.properties);
         if (desc.items?.properties) registerSemanticSearchPorts(desc.items.properties);

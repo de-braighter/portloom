@@ -168,6 +168,7 @@ const BACKEND_CREATE_CMD_KEYS = new Set([
   "invariants",
   "patchDelta",
   "captureSnapshot",
+  "generateDocuments",
   "computed",
   "invokeOutbound",
   "decide",
@@ -200,6 +201,7 @@ const BACKEND_TRANSITION_KEYS = new Set([
   "invariants",
   "patchDelta",
   "captureSnapshot",
+  "generateDocuments",
   "computed",
   "emitEvent",
   "invokeOutbound",
@@ -214,7 +216,13 @@ const DECIDE_BLOCK_KEYS = new Set([
   "outcomeField",
   "branches"
 ]);
-const DECIDE_BRANCH_KEYS = new Set(["target", "captureSnapshot", "computed", "emitEvent"]);
+const DECIDE_BRANCH_KEYS = new Set([
+  "target",
+  "captureSnapshot",
+  "generateDocuments",
+  "computed",
+  "emitEvent"
+]);
 const BACKEND_RULES_KEYS = new Set([
   "decisionTables",
   "accessPolicies",
@@ -244,7 +252,23 @@ const ROW_POLICY_CLAUSE_KEYS = new Set([
   "allOf"
 ]);
 const ROW_POLICY_PREDICATE_KEYS = new Set(["field", "op", "principalFrom", "value"]);
-const BACKEND_INBOUND_KEYS = new Set(["openapiBindings", "eventBindings", "messageBindings"]);
+const BACKEND_INBOUND_KEYS = new Set([
+  "openapiBindings",
+  "documentBindings",
+  "eventBindings",
+  "messageBindings"
+]);
+const DOCUMENT_BINDING_KEYS = new Set([
+  "kind",
+  "maxBytes",
+  "allowedMimeTypes",
+  "requireScan",
+  "allowPendingDownload",
+  "aggregate",
+  "documentField",
+  "targetIdParam",
+  "blobIdParam"
+]);
 const OPENAPI_BINDING_KEYS = new Set([
   "aggregate",
   "referenceModel",
@@ -268,7 +292,19 @@ const EVENT_BINDING_KEYS = new Set([
   "targetIdFrom",
   "requestDelta"
 ]);
-const BACKEND_OUTBOUND_KEYS = new Set(["persistence", "outboxEvents", "externalPorts"]);
+const BACKEND_OUTBOUND_KEYS = new Set([
+  "persistence",
+  "outboxEvents",
+  "externalPorts",
+  "documentTemplates"
+]);
+const DOCUMENT_TEMPLATE_KEYS = new Set([
+  "mimeType",
+  "filenamePattern",
+  "wormLock",
+  "template",
+  "delta"
+]);
 const PERSISTENCE_PLAN_KEYS = new Set([
   "table",
   "tenantField",
@@ -558,6 +594,9 @@ export function validateBackendModuleStructure(raw: JsonObj): void {
       if (bObj["requestDelta"]) assertAllowedKeys(bObj["requestDelta"], PORT_DELTA_KEYS, `inbound.openapiBindings.${pRef}.requestDelta`);
       if (bObj["responseDelta"]) assertAllowedKeys(bObj["responseDelta"], PORT_DELTA_KEYS, `inbound.openapiBindings.${pRef}.responseDelta`);
     }
+    for (const [dRef, dVal] of Object.entries((inbound["documentBindings"] as JsonObj | undefined) ?? {})) {
+      assertAllowedKeys(dVal, DOCUMENT_BINDING_KEYS, `inbound.documentBindings.${dRef}`);
+    }
     for (const [eName, eVal] of Object.entries((inbound["eventBindings"] as JsonObj | undefined) ?? {})) {
       const eObj = eVal as JsonObj;
       assertAllowedKeys(eObj, EVENT_BINDING_KEYS, `inbound.eventBindings.${eName}`);
@@ -594,6 +633,11 @@ export function validateBackendModuleStructure(raw: JsonObj): void {
       assertAllowedKeys(extObj, EXTERNAL_PORT_KEYS, `outbound.externalPorts.${extId}`);
       if (extObj["requestDelta"]) assertAllowedKeys(extObj["requestDelta"], PORT_DELTA_KEYS, `outbound.externalPorts.${extId}.requestDelta`);
       if (extObj["responseDelta"]) assertAllowedKeys(extObj["responseDelta"], PORT_DELTA_KEYS, `outbound.externalPorts.${extId}.responseDelta`);
+    }
+    for (const [tplId, tplVal] of Object.entries((outbound["documentTemplates"] as JsonObj | undefined) ?? {})) {
+      const tplObj = tplVal as JsonObj;
+      assertAllowedKeys(tplObj, DOCUMENT_TEMPLATE_KEYS, `outbound.documentTemplates.${tplId}`);
+      if (tplObj["delta"]) assertAllowedKeys(tplObj["delta"], PORT_DELTA_KEYS, `outbound.documentTemplates.${tplId}.delta`);
     }
   }
 }

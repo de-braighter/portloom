@@ -140,12 +140,22 @@ export class BackendExternalOpenApiAdapter implements EffectOutPort {
 export class CompositeBackendEffectAdapter implements EffectOutPort {
   constructor(
     private readonly outboxAdapter: EffectOutPort,
-    private readonly externalAdapter?: BackendExternalOpenApiAdapter
+    private readonly externalAdapter?: BackendExternalOpenApiAdapter,
+    private readonly documentAdapter?: {
+      canHandle(portId: string): boolean;
+      emit: EffectOutPort["emit"];
+    }
   ) {}
 
   async emit(portId: string, payload: JsonObj, metadata: EffectMetadata): Promise<unknown> {
     if (portId.startsWith("outbox.")) {
       return this.outboxAdapter.emit(portId, payload, metadata);
+    }
+    if (this.documentAdapter && this.documentAdapter.canHandle(portId)) {
+      return this.documentAdapter.emit(portId, payload, metadata);
+    }
+    if (portId === "blob.wormLock") {
+      return { lockedCount: 0 };
     }
     if (this.externalAdapter && this.externalAdapter.canHandle(portId)) {
       return this.externalAdapter.emit(portId, payload, metadata);

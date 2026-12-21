@@ -328,10 +328,22 @@ export function foldModelFields(
         ...(typeof semObj["searchParam"] === "string" ? { searchParam: semObj["searchParam"] } : {}),
         ...(typeof semObj["minChars"] === "number" ? { minChars: semObj["minChars"] } : {}),
         ...(typeof semObj["limit"] === "number" ? { limit: semObj["limit"] } : {}),
-        ...(dependsOn && Object.keys(dependsOn).length > 0 ? { dependsOn } : {})
+        ...(dependsOn && Object.keys(dependsOn).length > 0 ? { dependsOn } : {}),
+        ...(typeof semObj["uploadPort"] === "string" ? { uploadPort: semObj["uploadPort"] } : {}),
+        ...(typeof semObj["downloadPort"] === "string" ? { downloadPort: semObj["downloadPort"] } : {}),
+        ...(Array.isArray(semObj["allowedMimeTypes"])
+          ? { allowedMimeTypes: (semObj["allowedMimeTypes"] as readonly unknown[]).map(String) }
+          : {}),
+        ...(typeof semObj["maxBytes"] === "number" ? { maxBytes: semObj["maxBytes"] } : {})
       };
       if (sem.searchPort) {
         resolveContractOperation(contracts, sem.searchPort, `${modelLocation}.semantics.${fieldPath}`);
+      }
+      if (sem.uploadPort) {
+        resolveContractOperation(contracts, sem.uploadPort, `${modelLocation}.semantics.${fieldPath}.uploadPort`);
+      }
+      if (sem.downloadPort) {
+        resolveContractOperation(contracts, sem.downloadPort, `${modelLocation}.semantics.${fieldPath}.downloadPort`);
       }
 
       const attachNestedSemantics = (

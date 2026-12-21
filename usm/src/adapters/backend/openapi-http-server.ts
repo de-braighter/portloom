@@ -9,7 +9,17 @@ import type {
   Violation
 } from "../../kernel/ports.js";
 import type { SkeletonMachine } from "../../kernel/skeleton-machine.js";
-import type { CompiledHttpRoutePlan, JsonObj } from "../../kernel/skeleton-types.js";
+import type {
+  CompiledHttpDocumentBindingPlan,
+  CompiledHttpRoutePlan,
+  JsonObj
+} from "../../kernel/skeleton-types.js";
+import {
+  BlobStorageError,
+  sanitizeDocumentFilename,
+  type BlobClaimCheckPort,
+  type BlobClaimReference
+} from "./blob-claim-check.js";
 import {
   InstrumentedMachineDecorator,
   formatTraceparent,
@@ -230,6 +240,12 @@ interface CompiledRouteMatcher {
   readonly paramNames: readonly string[];
 }
 
+interface CompiledDocumentRouteMatcher {
+  readonly plan: CompiledHttpDocumentBindingPlan;
+  readonly regex: RegExp;
+  readonly paramNames: readonly string[];
+}
+
 type InFlightIdempotencySettlement =
   | { readonly kind: "completed"; readonly record: IdempotencyRecord }
   | { readonly kind: "mismatch" }
@@ -240,9 +256,16 @@ const DEFAULT_MAX_BODY_BYTES = 1_048_576; // 1 MiB
 export class GenericOpenApiHttpAdapter {
   public readonly sseHub: UsmSseLivePushHub;
   private readonly matchers: readonly CompiledRouteMatcher[];
+  private readonly docMatchers: readonly CompiledDocumentRouteMatcher[];
   private readonly oidcVerifier?: OidcJwksVerifier;
   private readonly observability?: UsmObservabilityHub;
   private readonly readinessProbes: readonly ReadinessProbe[];
+  private readonly blobStore?: BlobClaimCheckPort;
+  private readonly onDocumentStaged?: (
+    ref: BlobClaimReference,
+    bytes: Uint8Array,
+    principal: PrincipalContext
+  ) => Promise<void> | void;
   private readonly maxBodyBytes: number;
   private readonly idempotencyStore: IdempotencyStorePort;
   private readonly cors?: CorsPolicyOptions;
@@ -267,6 +290,12 @@ export class GenericOpenApiHttpAdapter {
       readonly oidcVerifier?: OidcJwksVerifier;
       readonly observability?: UsmObservabilityHub;
       readonly readinessProbes?: readonly ReadinessProbe[];
+      readonly blobStore?: BlobClaimCheckPort;
+      readonly onDocumentStaged?: (
+        ref: BlobClaimReference,
+        bytes: Uint8Array,
+        principal: PrincipalContext
+      ) => Promise<void> | void;
       readonly maxBodyBytes?: number;
       readonly idempotencyStore?: IdempotencyStorePort;
       readonly sseHub?: UsmSseLivePushHub;
@@ -275,9 +304,13 @@ export class GenericOpenApiHttpAdapter {
   ) {
     const routes = machine.skeleton.adapterPlans.httpRoutes ?? [];
     this.matchers = routes.map((plan) => compilePathMatcher(plan));
+    const docRoutes = machine.skeleton.adapterPlans.httpDocumentRoutes ?? [];
+    this.docMatchers = docRoutes.map((plan) => compileDocumentPathMatcher(plan));
     this.oidcVerifier = options?.oidcVerifier;
     this.observability = options?.observability;
     this.readinessProbes = options?.readinessProbes ?? [];
+    this.blobStore = options?.blobStore;
+    this.onDocumentStaged = options?.onDocumentStaged;
     this.maxBodyBytes = options?.maxBodyBytes ?? DEFAULT_MAX_BODY_BYTES;
     this.idempotencyStore = options?.idempotencyStore ?? new InMemoryIdempotencyStore();
     this.sseHub = options?.sseHub ?? new UsmSseLivePushHub();
@@ -379,7 +412,7 @@ export class GenericOpenApiHttpAdapter {
         res.setHeader("Access-Control-Allow-Methods", "GET, POST, PUT, PATCH, DELETE, OPTIONS");
         res.setHeader(
           "Access-Control-Allow-Headers",
-          "Authorization, Content-Type, If-Match, Idempotency-Key, traceparent"
+          "Authorization, Content-Type, If-Match, Idempotency-Key, traceparent, X-Document-Filename"
         );
         res.setHeader(
           "Access-Control-Max-Age",
@@ -461,9 +494,10 @@ export class GenericOpenApiHttpAdapter {
       const traceCtx = parseOrCreateTraceContext(req.headers["traceparent"]);
       res.setHeader("traceparent", formatTraceparent(traceCtx));
 
-      const matched = this.matchRoute(method, parsedUrl.pathname);
+      const matchedDoc = this.matchDocumentRoute(method, parsedUrl.pathname);
+      const matched = matchedDoc ? undefined : this.matchRoute(method, parsedUrl.pathname);
 
-      if (!matched) {
+      if (!matchedDoc && !matched) {
         this.sendProblem(res, 404, "NOT_FOUND", `No OpenAPI route matched ${method} ${parsedUrl.pathname}`);
         return;
       }
@@ -485,8 +519,19 @@ export class GenericOpenApiHttpAdapter {
         principal = extractPrincipalFromHeaders(req);
       }
 
+      if (matchedDoc) {
+        await this.contextAdapter.runWithPrincipal(principal, () =>
+          this.observability
+            ? this.observability.runWithTrace(traceCtx, () =>
+                this.handleDocumentRoute(req, res, parsedUrl, matchedDoc.plan, matchedDoc.pathParams, principal)
+              )
+            : this.handleDocumentRoute(req, res, parsedUrl, matchedDoc.plan, matchedDoc.pathParams, principal)
+        );
+        return;
+      }
+
       const runWork = async (): Promise<void> => {
-        const { plan, pathParams } = matched;
+        const { plan, pathParams } = matched!;
         const binding = this.machine.skeleton.bindings[plan.bindingId];
         if (!binding) {
           this.sendProblem(res, 404, "NOT_FOUND", `Binding '${plan.bindingId}' not found`);
@@ -704,6 +749,10 @@ export class GenericOpenApiHttpAdapter {
         this.observability ? this.observability.runWithTrace(traceCtx, runWork) : runWork()
       );
     } catch (err) {
+      if (err instanceof BlobStorageError) {
+        this.sendProblem(res, err.httpStatus, err.code, err.message);
+        return;
+      }
       if (err instanceof HttpPayloadTooLargeError) {
         this.sendProblem(res, 413, "PAYLOAD_TOO_LARGE", err.message);
         return;
@@ -788,6 +837,183 @@ export class GenericOpenApiHttpAdapter {
     return savedRecord;
   }
 
+  private matchDocumentRoute(
+    method: string,
+    pathname: string
+  ): {
+    readonly plan: CompiledHttpDocumentBindingPlan;
+    readonly pathParams: Record<string, string>;
+  } | null {
+    for (const m of this.docMatchers) {
+      if (m.plan.method !== method) continue;
+      const exec = m.regex.exec(pathname);
+      if (!exec) continue;
+      const pathParams: Record<string, string> = {};
+      for (let i = 0; i < m.paramNames.length; i++) {
+        pathParams[m.paramNames[i]!] = decodeURIComponent(exec[i + 1] ?? "");
+      }
+      return { plan: m.plan, pathParams };
+    }
+    return null;
+  }
+
+  private async handleDocumentRoute(
+    req: IncomingMessage,
+    res: ServerResponse,
+    parsedUrl: URL,
+    plan: CompiledHttpDocumentBindingPlan,
+    pathParams: Readonly<Record<string, string>>,
+    principal: PrincipalContext
+  ): Promise<void> {
+    if (!this.blobStore) {
+      this.sendProblem(
+        res,
+        501,
+        "BLOB_STORE_NOT_CONFIGURED",
+        `Document route '${plan.portRef}' requires a configured BlobClaimCheckPort`
+      );
+      return;
+    }
+
+    if (plan.kind === "upload") {
+      const capBytes = plan.maxBytes ?? this.maxBodyBytes;
+      const rawBytes = await readBinaryBodyWithLimit(req, capBytes);
+      const rawContentType =
+        typeof req.headers["content-type"] === "string"
+          ? req.headers["content-type"].split(";")[0]!.trim().toLowerCase()
+          : "application/octet-stream";
+
+      let filename =
+        (typeof req.headers["x-document-filename"] === "string"
+          ? decodeURIComponent(req.headers["x-document-filename"])
+          : undefined) ??
+        parsedUrl.searchParams.get("filename") ??
+        "document.bin";
+      let mimeType = rawContentType || "application/octet-stream";
+      let uploadBytes = rawBytes;
+
+      // Support optional JSON envelope { filename, mimeType, base64 } for non-binary HTTP clients
+      if (rawContentType === "application/json") {
+        let parsedEnv: JsonObj;
+        try {
+          parsedEnv = JSON.parse(Buffer.from(rawBytes).toString("utf8")) as JsonObj;
+        } catch (err) {
+          throw new HttpInvalidJsonError(
+            `Invalid JSON upload envelope: ${err instanceof Error ? err.message : String(err)}`
+          );
+        }
+        if (typeof parsedEnv["filename"] === "string") filename = parsedEnv["filename"];
+        if (typeof parsedEnv["mimeType"] === "string") mimeType = parsedEnv["mimeType"];
+        if (typeof parsedEnv["base64"] === "string") {
+          uploadBytes = new Uint8Array(Buffer.from(parsedEnv["base64"], "base64"));
+        }
+      }
+
+      const staged = await this.blobStore.stageUpload({
+        filename,
+        mimeType,
+        bytes: uploadBytes,
+        uploadedBy: principal.subject,
+        initialScanStatus: plan.requireScan ? "PENDING_SCAN" : "CLEAN",
+        maxBytesOverride: plan.maxBytes,
+        allowedMimeTypesOverride: plan.allowedMimeTypes
+      });
+
+      if (this.onDocumentStaged) {
+        void Promise.resolve(this.onDocumentStaged(staged, uploadBytes, principal)).catch(() => {
+          // background scanner errors are handled inside scanner / DLQ
+        });
+      }
+
+      this.sendJson(res, plan.successStatus, staged);
+      return;
+    }
+
+    // kind === "download" (enforces parent aggregate Tenant + Row-Level Security + Blob Attachment Ownership!)
+    const blobId = plan.blobIdParam ? (pathParams[plan.blobIdParam] ?? "") : "";
+    if (!blobId) {
+      this.sendProblem(res, 404, "NOT_FOUND", "Missing blobId parameter");
+      return;
+    }
+
+    let expectedSha256: string | undefined;
+    if (plan.readBindingId && plan.targetIdParam) {
+      const targetId = pathParams[plan.targetIdParam] ?? "";
+      const readRes = await this.portTarget.read({
+        bindingId: plan.readBindingId,
+        targetId
+      });
+      if (!readRes.ok) {
+        this.sendProblem(res, mapErrorStatus(readRes.code), readRes.code, readRes.message);
+        return;
+      }
+
+      // Verify requested blobId is genuinely attached to this aggregate (prevents IDOR / BOLA!)
+      const attachedRef = findAttachedBlobRef(
+        readRes.data,
+        blobId,
+        plan.documentFields
+      );
+      if (!attachedRef) {
+        this.sendProblem(
+          res,
+          404,
+          "NOT_FOUND",
+          `Document '${blobId}' is not attached to '${plan.aggregate}/${targetId}'`
+        );
+        return;
+      }
+      if (typeof attachedRef["sha256"] === "string") {
+        expectedSha256 = attachedRef["sha256"];
+      }
+      if (attachedRef["scanStatus"] === "QUARANTINED") {
+        this.sendProblem(
+          res,
+          423,
+          "BLOB_QUARANTINED",
+          `Document '${blobId}' failed malware scan and is quarantined`
+        );
+        return;
+      }
+      if (attachedRef["scanStatus"] === "PENDING_SCAN" && !plan.allowPendingDownload) {
+        this.sendProblem(
+          res,
+          409,
+          "BLOB_SCAN_PENDING",
+          `Document '${blobId}' malware scan is still pending`
+        );
+        return;
+      }
+    }
+
+    const verified = this.blobStore.readVerifiedBytes
+      ? await this.blobStore.readVerifiedBytes(blobId, {
+          expectedSha256,
+          allowPendingScan: plan.allowPendingDownload
+        })
+      : await this.blobStore.downloadWithToken(
+          this.blobStore.createPreSignedDownloadToken(blobId, Math.floor(Date.now() / 1000) + 60)
+        );
+
+    const safeName = sanitizeDocumentFilename(verified.metadata.filename);
+    const SAFE_INLINE_MIMES = new Set(["application/pdf", "image/png", "image/jpeg", "image/webp"]);
+    const disposition =
+      parsedUrl.searchParams.get("disposition") === "inline" &&
+      SAFE_INLINE_MIMES.has(verified.metadata.mimeType)
+        ? "inline"
+        : "attachment";
+
+    res.writeHead(plan.successStatus, {
+      "Content-Type": verified.metadata.mimeType,
+      "Content-Length": String(verified.bytes.byteLength),
+      "Content-Disposition": `${disposition}; filename="${safeName}"`,
+      ETag: `"${verified.metadata.sha256}"`,
+      "X-Content-Type-Options": "nosniff",
+      "Cache-Control": "private, no-store"
+    });
+    res.end(Buffer.from(verified.bytes));
+  }
+
   private matchRoute(
     method: string,
     pathname: string
@@ -840,6 +1066,75 @@ export class GenericOpenApiHttpAdapter {
     });
     res.end(JSON.stringify(problem));
   }
+}
+
+function compileDocumentPathMatcher(
+  plan: CompiledHttpDocumentBindingPlan
+): CompiledDocumentRouteMatcher {
+  const paramNames: string[] = [];
+  const pattern = plan.pathTemplate.replace(/\{([^}]+)\}/g, (_, pName: string) => {
+    paramNames.push(pName);
+    return "([^/]+)";
+  });
+  return {
+    plan,
+    regex: new RegExp(`^${pattern}$`),
+    paramNames
+  };
+}
+
+function findAttachedBlobRef(
+  entityData: JsonObj,
+  targetBlobId: string,
+  candidateFields?: readonly string[]
+): JsonObj | undefined {
+  const keys = candidateFields ?? Object.keys(entityData);
+  for (const key of keys) {
+    const val = entityData[key];
+    if (!val) continue;
+    if (typeof val === "object" && !Array.isArray(val)) {
+      if ((val as JsonObj)["blobId"] === targetBlobId) return val as JsonObj;
+    } else if (Array.isArray(val)) {
+      for (const item of val) {
+        if (item && typeof item === "object" && !Array.isArray(item)) {
+          if ((item as JsonObj)["blobId"] === targetBlobId) return item as JsonObj;
+        }
+      }
+    }
+  }
+  return undefined;
+}
+
+async function readBinaryBodyWithLimit(
+  req: IncomingMessage,
+  maxBytes: number
+): Promise<Uint8Array> {
+  const chunks: Buffer[] = [];
+  let totalBytes = 0;
+  let exceeded = false;
+  const hardDrainCap = Math.max(maxBytes * 4, 65_536);
+
+  for await (const rawChunk of req) {
+    const buf = Buffer.isBuffer(rawChunk) ? rawChunk : Buffer.from(rawChunk);
+    totalBytes += buf.byteLength;
+    if (totalBytes > maxBytes) {
+      exceeded = true;
+      if (totalBytes > hardDrainCap) {
+        req.destroy();
+        break;
+      }
+      continue;
+    }
+    chunks.push(buf);
+  }
+  if (exceeded) {
+    throw new BlobStorageError(
+      "BLOB_TOO_LARGE",
+      413,
+      `Binary upload size (${totalBytes} bytes) exceeds maximum allowed ${maxBytes} bytes`
+    );
+  }
+  return new Uint8Array(Buffer.concat(chunks));
 }
 
 function compilePathMatcher(plan: CompiledHttpRoutePlan): CompiledRouteMatcher {

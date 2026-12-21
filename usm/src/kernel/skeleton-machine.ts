@@ -30,6 +30,7 @@ import {
 } from "./ports.js";
 import type {
   ApplicationSkeleton,
+  CompiledDocumentGenerationPlan,
   CompiledEffectPlan,
   CompiledMachinePlan,
   CompiledModelPlan,
@@ -668,6 +669,8 @@ export class SkeletonMachine implements DispatchPort, QueryPort {
         // Stroke 6b: Rule-Driven Dynamic Decision Branching (post-outbound & post-derivation!)
         let effectiveTargetState = transition.targetState;
         let effectiveEffects: readonly CompiledEffectPlan[] = transition.effects;
+        let effectiveDocGenerations: readonly CompiledDocumentGenerationPlan[] =
+          transition.documentGenerations ?? [];
         let decisionTrace: DecisionExecutionTrace | undefined;
 
         if (transition.decide) {
@@ -739,6 +742,9 @@ export class SkeletonMachine implements DispatchPort, QueryPort {
             this.caps.extensions
           );
           effectiveEffects = [...transition.effects, ...branch.effects];
+          if (branch.documentGenerations && branch.documentGenerations.length > 0) {
+            effectiveDocGenerations = [...effectiveDocGenerations, ...branch.documentGenerations];
+          }
         }
 
         // Stroke 6c: Enforce Source-State Frozen Fields (immutability law on current state)
@@ -759,6 +765,48 @@ export class SkeletonMachine implements DispatchPort, QueryPort {
               currentState
             };
           }
+        }
+
+        // Stroke 6c.2: Execute Declarative Outbound Document Generations (Claim-Check DocumentRef only!)
+        const docGenEmittedEffects: EmittedEffectRecord[] = [];
+        if (effectiveDocGenerations.length > 0) {
+          for (const docGen of effectiveDocGenerations) {
+            const templateData = projectDelta(
+              { ...nextData, context: contextData, command: cleanCommand },
+              docGen.delta,
+              this.caps.extensions
+            );
+            const docResult = await this.caps.effects.emit(docGen.portId, templateData, {
+              moduleId: this.skeleton.moduleId,
+              modelId: binding.modelId,
+              aggregateId: id,
+              version: (expectedVersion ?? 0) + 1,
+              principalSubject: principal.subject,
+              timestamp: now
+            });
+            if (docResult && typeof docResult === "object" && !Array.isArray(docResult)) {
+              const docRef = docResult as JsonObj;
+              if (docGen.isArrayTarget) {
+                const prevArr = Array.isArray(nextData[docGen.targetField])
+                  ? (nextData[docGen.targetField] as readonly unknown[])
+                  : [];
+                nextData[docGen.targetField] = [...prevArr, docRef];
+              } else {
+                nextData[docGen.targetField] = docRef;
+              }
+              docGenEmittedEffects.push({
+                effectId: docGen.templateId,
+                portId: docGen.portId,
+                payload: templateData
+              });
+            }
+          }
+          nextData = applyModelDerivations(
+            this.skeleton.models[binding.modelId],
+            nextData,
+            { principal, now, state: effectiveTargetState, context: contextData },
+            this.caps.extensions
+          );
         }
 
         // Stroke 6d: Settle Rule-Driven 'always' Completion Transitions (bounded by MAX_ALWAYS_HOPS)
@@ -815,6 +863,55 @@ export class SkeletonMachine implements DispatchPort, QueryPort {
             this.caps.extensions
           );
           effectiveEffects = [...effectiveEffects, ...matchedAlw.effects];
+        }
+
+        // Stroke 6d.2: Automatic WORM Legal-Hold Freeze on Target-State Frozen DocumentRefs
+        const targetFrozenFields = machine.states[effectiveTargetState]?.frozenFields ?? [];
+        const wormBlobIdsToLock: string[] = [];
+        const isDocRefLike = (v: unknown): v is JsonObj =>
+          Boolean(
+            v &&
+              typeof v === "object" &&
+              !Array.isArray(v) &&
+              typeof (v as JsonObj)["blobId"] === "string" &&
+              typeof (v as JsonObj)["sha256"] === "string"
+          );
+
+        for (const fName of targetFrozenFields) {
+          const val = nextData[fName];
+          if (isDocRefLike(val)) {
+            if (!val["wormLocked"]) {
+              nextData[fName] = { ...val, wormLocked: true };
+              wormBlobIdsToLock.push(String(val["blobId"]));
+            }
+          } else if (Array.isArray(val)) {
+            let changed = false;
+            const lockedArr = val.map((entry) => {
+              if (isDocRefLike(entry) && !entry["wormLocked"]) {
+                changed = true;
+                wormBlobIdsToLock.push(String(entry["blobId"]));
+                return { ...entry, wormLocked: true };
+              }
+              return entry;
+            });
+            if (changed) {
+              nextData[fName] = lockedArr;
+            }
+          }
+        }
+        if (wormBlobIdsToLock.length > 0) {
+          await this.caps.effects.emit(
+            "blob.wormLock",
+            { blobIds: wormBlobIdsToLock },
+            {
+              moduleId: this.skeleton.moduleId,
+              modelId: binding.modelId,
+              aggregateId: id,
+              version: (expectedVersion ?? 0) + 1,
+              principalSubject: principal.subject,
+              timestamp: now
+            }
+          );
         }
 
         // Stroke 6e: Enforce Target-State Post-Condition Invariants (regardless of how target state was reached!)
@@ -879,16 +976,19 @@ export class SkeletonMachine implements DispatchPort, QueryPort {
           }
         }
 
-        const emittedEffects = await this.emitEffects(
-          effectiveEffects,
-          binding.modelId,
-          id,
-          savedVersion,
-          nextData,
-          diff,
-          principal.subject,
-          now
-        );
+        const emittedEffects = [
+          ...docGenEmittedEffects,
+          ...(await this.emitEffects(
+            effectiveEffects,
+            binding.modelId,
+            id,
+            savedVersion,
+            nextData,
+            diff,
+            principal.subject,
+            now
+          ))
+        ];
 
         // Cancel previous state's SLA timers on state exit
         if (!isCreate && currentState && currentState !== effectiveTargetState) {

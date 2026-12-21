@@ -263,6 +263,56 @@ function typecheckAstNode(
     return;
   }
 
+  if (op === "all" || op === "every" || op === "some" || op === "none") {
+    const list = Array.isArray(args) ? args : [args];
+    const colAst = list[0] ?? null;
+    const predAst = list[1] ?? true;
+    typecheckAstNode(colAst, scopeModels, requiredExtensionsOut, `${location}.${op}[0]`);
+    const itemProps = resolveArrayItemProperties(colAst, scopeModels);
+    const innerScope: ScopeModelsMap = itemProps
+      ? {
+          ...scopeModels,
+          item: itemProps,
+          index: {}
+        }
+      : scopeModels;
+    typecheckAstNode(predAst, innerScope, requiredExtensionsOut, `${location}.${op}[1]`);
+    return;
+  }
+
+  if (op === "updateByKey") {
+    const list = Array.isArray(args) ? args : [args];
+    const colAst = list[0] ?? null;
+    const keyAst = list[1] ?? "";
+    const matchAst = list[2] ?? null;
+    const patchMap = list[3];
+    typecheckAstNode(colAst, scopeModels, requiredExtensionsOut, `${location}.updateByKey[0]`);
+    typecheckAstNode(keyAst, scopeModels, requiredExtensionsOut, `${location}.updateByKey[1]`);
+    typecheckAstNode(matchAst, scopeModels, requiredExtensionsOut, `${location}.updateByKey[2]`);
+    const itemProps = resolveArrayItemProperties(colAst, scopeModels);
+    if (typeof keyAst === "string" && itemProps && !Object.hasOwn(itemProps, keyAst)) {
+      throw new SkeletonCompileError(
+        "UNKNOWN_VAR_PATH",
+        `updateByKey key field '${keyAst}' does not exist on target array items`,
+        `${location}.updateByKey`
+      );
+    }
+    const innerScope: ScopeModelsMap = itemProps ? { ...scopeModels, item: itemProps } : scopeModels;
+    if (patchMap && typeof patchMap === "object" && !Array.isArray(patchMap)) {
+      for (const [pKey, pAst] of Object.entries(patchMap as Readonly<Record<string, JsonLogicAst>>)) {
+        if (itemProps && !Object.hasOwn(itemProps, pKey)) {
+          throw new SkeletonCompileError(
+            "UNKNOWN_VAR_PATH",
+            `updateByKey patch field '${pKey}' does not exist on target array items`,
+            `${location}.updateByKey.${pKey}`
+          );
+        }
+        typecheckAstNode(pAst, innerScope, requiredExtensionsOut, `${location}.updateByKey.${pKey}`);
+      }
+    }
+    return;
+  }
+
   if (op === "customFn") {
     const list = Array.isArray(args) ? args : [args];
     if (typeof list[0] === "string") {
@@ -309,6 +359,9 @@ export function resolveVarFieldType(
       throw new SkeletonCompileError("UNKNOWN_VAR_PATH", `Scalar '${root}' has no nested field '${varPath}'`, location);
     }
     return "string";
+  }
+  if (root === "index" && scopeModels["index"] !== undefined) {
+    return "integer";
   }
   if (root === "principal") {
     const sub = parts[1];
@@ -381,6 +434,8 @@ function inferExpressionType(
     return firstRow ? inferExpressionType(firstRow.resultAst, scopeModels, location) : undefined;
   }
   if (op === "len" || op === "count") return "integer";
+  if (op === "updateByKey") return "array";
+  if (op === "all" || op === "every" || op === "some" || op === "none") return "boolean";
   if (op === "cat" || op === "substr") return "string";
   if (op === "sum" || op === "sumMap" || op === "+" || op === "-" || op === "*" || op === "/") return "number";
   if (
@@ -401,6 +456,29 @@ function inferExpressionType(
     return "boolean";
   }
   return undefined;
+}
+
+function resolveArrayItemProperties(
+  colAst: JsonLogicAst,
+  scopeModels: ScopeModelsMap
+): Readonly<Record<string, CompiledFieldDescriptor>> | undefined {
+  if (!colAst || typeof colAst !== "object" || Array.isArray(colAst)) return undefined;
+  const rawVar = (colAst as Readonly<Record<string, unknown>>)["var"];
+  const varPath = Array.isArray(rawVar)
+    ? String(rawVar[0] ?? "")
+    : typeof rawVar === "string"
+      ? rawVar
+      : "";
+  if (!varPath) return undefined;
+  const parts = varPath.split(".");
+  let fields: Readonly<Record<string, CompiledFieldDescriptor>> | undefined = scopeModels[parts[0]!];
+  let curDesc: CompiledFieldDescriptor | undefined;
+  for (let i = 1; i < parts.length; i++) {
+    curDesc = fields?.[parts[i]!];
+    if (!curDesc) return undefined;
+    fields = curDesc.properties;
+  }
+  return curDesc?.type === "array" ? curDesc.items?.properties : undefined;
 }
 
 function areTypesCompatible(actual: FieldType, expected: FieldType): boolean {

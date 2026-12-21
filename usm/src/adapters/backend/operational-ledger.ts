@@ -957,7 +957,11 @@ export class PostgresBackendLifecycleEffectAdapter implements EffectOutPort {
     private readonly uow: PostgresUnitOfWorkAdapter,
     private readonly outboxAdapter: PostgresTransactionalOutboxAdapter,
     private readonly externalAdapter?: BackendExternalOpenApiAdapter,
-    schemaName = "public"
+    schemaName = "public",
+    private readonly documentAdapter?: {
+      canHandle(portId: string): boolean;
+      emit: EffectOutPort["emit"];
+    }
   ) {
     this.qSchema = quotePg(schemaName);
   }
@@ -1004,6 +1008,14 @@ export class PostgresBackendLifecycleEffectAdapter implements EffectOutPort {
         [metadata.timestamp, metadata.moduleId, targetId, state]
       );
       return { cancelledCount: res.rowCount ?? 0 };
+    }
+
+    if (this.documentAdapter && this.documentAdapter.canHandle(portId)) {
+      return this.documentAdapter.emit(portId, payload, metadata);
+    }
+
+    if (portId === "blob.wormLock") {
+      return { lockedCount: 0 };
     }
 
     if (this.externalAdapter && this.externalAdapter.canHandle(portId)) {

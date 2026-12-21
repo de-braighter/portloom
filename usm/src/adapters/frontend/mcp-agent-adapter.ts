@@ -148,6 +148,23 @@ export class UsmMcpAgentAdapter {
           },
           additionalProperties: false
         }
+      },
+      {
+        name: "usm_upload_document",
+        description:
+          "Stages a document via its Claim-Check uploadPort and attaches the resulting DocumentClaimRef to a 'document' or 'documentList' form field.",
+        inputSchema: {
+          type: "object",
+          required: ["model", "field", "filename", "mimeType"],
+          properties: {
+            model: { type: "string" },
+            field: { type: "string" },
+            filename: { type: "string" },
+            mimeType: { type: "string" },
+            contentText: { type: "string" }
+          },
+          additionalProperties: false
+        }
       }
     ];
   }
@@ -527,6 +544,82 @@ export class UsmMcpAgentAdapter {
               value: String(r[valKey] ?? ""),
               label: String(r[dispKey] ?? r[valKey] ?? "")
             }))
+          }
+        };
+      }
+
+      case "usm_upload_document": {
+        const modelId = String(args["model"] ?? "");
+        const fieldName = String(args["field"] ?? "");
+        const filename = String(args["filename"] ?? "document.bin");
+        const mimeType = String(args["mimeType"] ?? "application/octet-stream");
+        const contentText = String(args["contentText"] ?? "");
+        const fieldDesc = this.opts.skeleton.models[modelId]?.fields[fieldName];
+        const sem = fieldDesc?.semantics;
+        if (
+          !sem ||
+          (sem.kind !== "document" && sem.kind !== "documentList") ||
+          !sem.uploadPort
+        ) {
+          return {
+            ok: false,
+            body: {
+              errorCode: "NOT_A_DOCUMENT_FIELD",
+              message: `Field '${modelId}.${fieldName}' has no document uploadPort`
+            }
+          };
+        }
+        const bytes = new TextEncoder().encode(contentText);
+        if (sem.maxBytes !== undefined && bytes.byteLength > sem.maxBytes) {
+          return {
+            ok: false,
+            body: {
+              errorCode: "BLOB_TOO_LARGE",
+              message: `Upload exceeds maxBytes (${sem.maxBytes})`
+            }
+          };
+        }
+        if (
+          sem.allowedMimeTypes &&
+          sem.allowedMimeTypes.length > 0 &&
+          !sem.allowedMimeTypes.map((m) => m.toLowerCase()).includes(mimeType.toLowerCase())
+        ) {
+          return {
+            ok: false,
+            body: {
+              errorCode: "BLOB_MIME_FORBIDDEN",
+              message: `MIME '${mimeType}' is not permitted`
+            }
+          };
+        }
+        const staged = (await this.opts.effects.emit(
+          sem.uploadPort,
+          { __binaryUpload: true, filename, mimeType, bytes },
+          {
+            moduleId: this.opts.skeleton.moduleId,
+            modelId,
+            aggregateId: "mcp-upload",
+            version: 0,
+            principalSubject: "mcp-agent",
+            timestamp: new Date().toISOString()
+          }
+        )) as JsonObj;
+
+        const curModel = (this.opts.store.getSnapshot().bundle[modelId] as JsonObj | undefined) ?? {};
+        const nextVal =
+          sem.kind === "documentList"
+            ? [...(Array.isArray(curModel[fieldName]) ? (curModel[fieldName] as unknown[]) : []), staged]
+            : staged;
+
+        await this.opts.machine.dispatch({
+          bindingId: "__PATCH_MODEL__",
+          payload: { model: modelId, patch: { [fieldName]: nextVal } }
+        });
+        return {
+          ok: true,
+          body: {
+            documentRef: staged,
+            surface: this.inspectAgentSnapshot()
           }
         };
       }

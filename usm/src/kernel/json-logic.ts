@@ -96,6 +96,55 @@ export function evalJsonLogic(
       : null;
   }
 
+  if (op === "all" || op === "every" || op === "some" || op === "none") {
+    const list = Array.isArray(rawArgs) ? rawArgs : [rawArgs];
+    const col = evalJsonLogic(list[0] ?? null, scope, extensions);
+    const predAst = list[1] ?? true;
+    if (!Array.isArray(col)) {
+      return op === "some" ? false : true;
+    }
+    if (op === "all" || op === "every") {
+      return col.every((item, index) =>
+        isTruthy(evalJsonLogic(predAst, { ...scope, item, index }, extensions))
+      );
+    }
+    if (op === "some") {
+      return col.some((item, index) =>
+        isTruthy(evalJsonLogic(predAst, { ...scope, item, index }, extensions))
+      );
+    }
+    return !col.some((item, index) =>
+      isTruthy(evalJsonLogic(predAst, { ...scope, item, index }, extensions))
+    );
+  }
+
+  if (op === "updateByKey") {
+    const list = Array.isArray(rawArgs) ? rawArgs : [rawArgs];
+    const col = evalJsonLogic(list[0] ?? null, scope, extensions);
+    if (!Array.isArray(col)) return [];
+    const keyField = String(evalJsonLogic(list[1] ?? "", scope, extensions) ?? "");
+    const matchVal = evalJsonLogic(list[2] ?? null, scope, extensions);
+    const rawPatch = list[3];
+    if (!rawPatch || typeof rawPatch !== "object" || Array.isArray(rawPatch)) {
+      return col;
+    }
+    return col.map((curItem, index) => {
+      if (!curItem || typeof curItem !== "object" || Array.isArray(curItem)) {
+        return curItem;
+      }
+      const itemObj = curItem as JsonObj;
+      if (itemObj[keyField] !== matchVal) {
+        return itemObj;
+      }
+      const evaluatedPatch: JsonObj = {};
+      const itemScope: JsonObj = { ...scope, item: itemObj, index };
+      for (const [pKey, pAst] of Object.entries(rawPatch as Readonly<Record<string, JsonLogicAst>>)) {
+        evaluatedPatch[pKey] = evalJsonLogic(pAst, itemScope, extensions);
+      }
+      return { ...itemObj, ...evaluatedPatch };
+    });
+  }
+
   // Inline compiled DMN Decision Table evaluation (preserves lazy row condition & result evaluation!)
   if (op === "evalDecision") {
     const plan = rawArgs as unknown as CompiledDecisionTablePlan;
