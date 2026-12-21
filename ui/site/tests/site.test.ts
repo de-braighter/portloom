@@ -31,6 +31,7 @@ const SCHEMA_FILES = [
   'ui-portloom.schema.json',
   'e2e-portloom.schema.json',
   'ui-e2e-portloom.schema.json',
+  'resource-profile.schema.json',
 ] as const;
 
 const MIME_BY_EXT: Record<string, string> = {

@@ -4,22 +4,24 @@ pub mod schema_validator;
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use axum::body::{to_bytes, Body};
+use axum::Router;
+use axum::body::{Body, to_bytes};
 use axum::extract::{Path, Query, Request, State};
-use axum::http::{header, HeaderMap, HeaderValue, Method, StatusCode};
+use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, header};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
-use axum::routing::{delete, get, patch, post, put, MethodRouter};
-use axum::Router;
+use axum::routing::{MethodRouter, delete, get, patch, post, put};
 use serde_json::{Map, Value};
 
-use crate::core::{ExecutionContext, FilterComparison, FilterOp, SearchRequest, SearchResponse, SortCriteria};
+use crate::core::{
+    ExecutionContext, FilterComparison, FilterOp, SearchRequest, SearchResponse, SortCriteria,
+};
 use crate::errors::ProblemError;
 use crate::httpserver::auth::{Authenticator, SecurityConfig};
 use crate::httpserver::schema_validator::{validate_path_params, validate_request_body};
 use crate::runtime::mapper::map_domain_to_wire;
 use crate::runtime::{Engine, FlowResult};
-use crate::spec::{sanitized_json, Document, PathOperation};
+use crate::spec::{Document, PathOperation, sanitized_json};
 
 #[derive(Debug, Clone)]
 pub struct ServerConfig {
@@ -64,8 +66,7 @@ pub fn build_router(engine: Arc<Engine>, cfg: ServerConfig) -> Result<Router, St
     } else {
         cfg.cors_origin
     };
-    let sanitized =
-        sanitized_json(&engine.doc).map_err(|e| format!("sanitize openapi: {e}"))?;
+    let sanitized = sanitized_json(&engine.doc).map_err(|e| format!("sanitize openapi: {e}"))?;
     let security_enabled = cfg.security.enabled;
     let state = AppState {
         engine: Arc::clone(&engine),
@@ -229,8 +230,12 @@ async fn handle_operation(
             if msg.to_ascii_lowercase().contains("length limit") {
                 return ProblemError::payload_too_large(max_body_bytes).into_problem_response();
             }
-            return ProblemError::field_validation(&op.operation_id, "payload", "invalid request payload")
-                .into_problem_response();
+            return ProblemError::field_validation(
+                &op.operation_id,
+                "payload",
+                "invalid request payload",
+            )
+            .into_problem_response();
         }
     };
     if is_search || !op.request_schema_ref.is_empty() {
@@ -263,11 +268,19 @@ async fn handle_operation(
         input_map = Some(m);
     }
 
+    let if_match = match parse_if_match(
+        headers
+            .get("if-match")
+            .map(|value| value.to_str().unwrap_or("")),
+    ) {
+        Ok(value) => value,
+        Err(error) => return error.into_problem_response(),
+    };
     let exec_ctx = ExecutionContext {
         actor,
         correlation_id: header_str(&headers, "x-correlation-id"),
         traceparent: header_str(&headers, "traceparent"),
-        if_match: parse_if_match(&header_str(&headers, "if-match")),
+        if_match,
         is_system: false,
         timer_id: String::new(),
         security_enabled: st.security_enabled,
@@ -299,20 +312,25 @@ fn write_search_response(engine: &Engine, op: &PathOperation, page: SearchRespon
     let Some(sl) = engine.doc.extension.slices.get(&op.binding.flow.slice) else {
         return ProblemError::not_found("slice", &op.binding.flow.slice).into_problem_response();
     };
-    let item_schema_ref = if !op.response_schema_ref.is_empty()
-        && !op.response_schema_ref.ends_with("PageDto")
-    {
-        &op.response_schema_ref
-    } else {
-        &sl.model.from_schema
-    };
+    let item_schema_ref =
+        if !op.response_schema_ref.is_empty() && !op.response_schema_ref.ends_with("PageDto") {
+            &op.response_schema_ref
+        } else {
+            &sl.model.from_schema
+        };
     let mut items = Vec::with_capacity(page.items.len());
     for entry in &page.items {
         if sl.http.is_some() {
             items.push(Value::Object(entry.value.clone()));
             continue;
         }
-        match map_domain_to_wire(&engine.doc, sl, &engine.hooks, &entry.value, item_schema_ref) {
+        match map_domain_to_wire(
+            &engine.doc,
+            sl,
+            &engine.hooks,
+            &entry.value,
+            item_schema_ref,
+        ) {
             Ok(wire) => items.push(Value::Object(wire)),
             Err(err) => return err.into_problem_response(),
         }
@@ -323,7 +341,10 @@ fn write_search_response(engine: &Engine, op: &PathOperation, page: SearchRespon
     payload.insert("items".to_string(), Value::Array(items));
     payload.insert("page".to_string(), Value::from(page.page));
     payload.insert("size".to_string(), Value::from(page.size));
-    payload.insert("totalElements".to_string(), Value::from(page.total_elements));
+    payload.insert(
+        "totalElements".to_string(),
+        Value::from(page.total_elements),
+    );
     payload.insert("totalPages".to_string(), Value::from(total_pages));
     payload.insert("hasNext".to_string(), Value::Bool(has_next));
     json_response(StatusCode::OK, Value::Object(payload), None)
@@ -373,14 +394,8 @@ fn parse_search_request(
     query: &HashMap<String, String>,
     body: Option<&Value>,
 ) -> Result<SearchRequest, ProblemError> {
-    let mut page: i64 = query
-        .get("page")
-        .and_then(|s| s.parse::<i64>().ok())
-        .unwrap_or(0);
-    let mut size: i64 = query
-        .get("size")
-        .and_then(|s| s.parse::<i64>().ok())
-        .unwrap_or(20);
+    let mut page = parse_pagination(query.get("page"), "page", 0, 0)?;
+    let mut size = parse_pagination(query.get("size"), "size", 20, 1)?;
     let mut sort_field = query.get("sortField").cloned().unwrap_or_default();
     let mut sort_dir = query.get("sortDirection").cloned().unwrap_or_default();
 
@@ -456,7 +471,21 @@ fn parse_search_request(
         });
     }
 
-    let page = page.max(0) as usize;
+    if page < 0 {
+        return Err(ProblemError::field_validation(
+            "request",
+            "page",
+            "must be an integer >= 0",
+        ));
+    }
+    if size < 1 {
+        return Err(ProblemError::field_validation(
+            "request",
+            "size",
+            "must be an integer >= 1",
+        ));
+    }
+    let page = page as usize;
     let max_page = if op.binding.max_page_size > 0 {
         op.binding.max_page_size
     } else {
@@ -500,13 +529,51 @@ fn header_str(headers: &HeaderMap, name: &str) -> String {
         .to_string()
 }
 
-fn parse_if_match(header: &str) -> Option<i64> {
-    let trimmed = header.trim();
-    if trimmed.is_empty() {
-        return None;
+fn parse_if_match(header: Option<&str>) -> Result<Option<i64>, ProblemError> {
+    let Some(raw) = header else {
+        return Ok(None);
+    };
+    let trimmed = raw.trim();
+    let pattern =
+        regex::Regex::new(r#"^(?:(?:W/)?"([0-9]+)"|([0-9]+))$"#).expect("constant ETag pattern");
+    if let Some(captures) = pattern.captures(trimmed) {
+        if let Some(value) = captures.get(1).or_else(|| captures.get(2)) {
+            if let Ok(n) = value.as_str().parse::<i64>() {
+                if n <= 9_007_199_254_740_991 {
+                    return Ok(Some(n));
+                }
+            }
+        }
     }
-    let cleaned = trimmed.replace("W/", "").replace('"', "");
-    cleaned.trim().parse::<i64>().ok()
+    Err(ProblemError::field_validation(
+        "request",
+        "If-Match",
+        "must be a valid numeric version ETag",
+    ))
+}
+
+fn parse_pagination(
+    raw: Option<&String>,
+    field: &str,
+    fallback: i64,
+    min: i64,
+) -> Result<i64, ProblemError> {
+    let Some(raw) = raw else {
+        return Ok(fallback);
+    };
+    let value = raw.trim();
+    if !value.starts_with('+') {
+        if let Ok(n) = value.parse::<i64>() {
+            if n >= min && n <= 9_007_199_254_740_991 {
+                return Ok(n);
+            }
+        }
+    }
+    Err(ProblemError::field_validation(
+        "request",
+        field,
+        format!("must be an integer >= {min}"),
+    ))
 }
 
 pub fn json_response(status: StatusCode, payload: Value, etag: Option<String>) -> Response {

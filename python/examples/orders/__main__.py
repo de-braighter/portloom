@@ -11,7 +11,8 @@ from pathlib import Path
 from typing import Any
 
 from portloom_py import spec, validator
-from portloom_py.httpserver import PortloomHttpServer, SecurityConfig, ServerConfig
+from portloom_py.application import assemble_sql_runtime
+from portloom_py.httpserver import SecurityConfig, ServerConfig
 from portloom_py.runtime import (
     Engine,
     HookRegistry,
@@ -21,16 +22,6 @@ from portloom_py.runtime import (
     TimerDispatcher,
     UpstreamClientConfig,
     UrllibHttpBindingInvoker,
-)
-from portloom_py.sqlstore import (
-    SqlInboxStore,
-    SqlOutboxStore,
-    SqlPersistenceAdapter,
-    SqlTimerStore,
-    SqlUnitOfWork,
-    ensure_schema,
-    open_db,
-    reset_tables,
 )
 from portloom_py.testcontrol import TestControlServer
 
@@ -242,22 +233,11 @@ def main(argv: list[str] | None = None) -> None:
             order_approval_decider=OrderApprovalDecider(),
         ),
     )
-    hook_registry.validate_against(doc)
-
-    db = open_db(cfg.db_driver, cfg.db_dsn)
-    ensure_schema(db, doc)
-
     mutable_clock: MutableControlClock | None = None
     clock: Any = RealClock()
     if cfg.test_control:
         mutable_clock = MutableControlClock()
         clock = mutable_clock
-
-    persistence = {
-        sl_name: SqlPersistenceAdapter(db, doc, doc.extension.slices[sl_name])
-        for sl_name in doc.extension.slice_order
-        if doc.extension.slices[sl_name].relational is not None
-    }
 
     if cfg.customer_url or cfg.scoring_url:
         invoker: Any = UrllibHttpBindingInvoker(
@@ -270,24 +250,12 @@ def main(argv: list[str] | None = None) -> None:
     else:
         invoker = DemoHttpBindingInvoker()
 
-    engine = Engine(
-        doc=doc,
-        hooks=hook_registry,
-        clock=clock,
-        uow=SqlUnitOfWork(db),
-        outbox=SqlOutboxStore(db),
-        inbox=SqlInboxStore(db, clock.now),
-        timers=SqlTimerStore(db),
+    runtime = assemble_sql_runtime(
+        doc, hook_registry, clock,
+        database_driver=cfg.db_driver,
+        database_path=cfg.db_dsn,
         http_invoker=invoker,
-        persistence=persistence,
-    )
-
-    if not cfg.test_control:
-        seed_demo_orders(engine)
-
-    http_srv = PortloomHttpServer(
-        engine,
-        ServerConfig(
+        server_config=ServerConfig(
             openapi_path="/openapi.json",
             cors_origin=cfg.cors_origin,
             security=SecurityConfig(
@@ -297,6 +265,10 @@ def main(argv: list[str] | None = None) -> None:
             ),
         ),
     )
+    engine = runtime.engine
+    http_srv = runtime.server
+    if not cfg.test_control:
+        seed_demo_orders(engine)
     register_demo_routes(http_srv, demo_auth=cfg.demo_auth)
 
     if not cfg.security:
@@ -321,7 +293,7 @@ def main(argv: list[str] | None = None) -> None:
             ctrl_srv = TestControlServer(
                 engine,
                 mutable_clock,
-                reset_fn=lambda: reset_tables(db, doc),
+                reset_fn=runtime.reset,
             )
             ctrl_url = ctrl_srv.start(cfg.test_control_host, cfg.test_control_port)
             print(f"PORTLOOM_CONTROL_URL={ctrl_url}", flush=True)
@@ -347,7 +319,7 @@ def main(argv: list[str] | None = None) -> None:
         http_srv.close()
         if ctrl_srv is not None:
             ctrl_srv.close()
-        db.close()
+        runtime.close()
 
 
 if __name__ == "__main__":

@@ -203,9 +203,23 @@ def test_cli_handshake_rs256_tenant_isolation_timers_and_demo_routes() -> None:
         assert "DRAFT" == draft["status"]
         oid = draft["id"]
 
+        st, _, invalid_id = _req(f"{http_url}/api/orders/{oid.replace('-', '')}", "GET", headers={"Authorization": f"Bearer {tok_a}"})
+        assert st == 400 and invalid_id["errorCode"] == "DOMAIN_VALIDATION_FAILED"
+
         # Tenant isolation -> 404 for buyerB
         st, _, _ = _req(f"{http_url}/api/orders/{oid}", "GET", headers={"Authorization": f"Bearer {tok_b}"})
         assert st == 404
+
+        # Invalid versions and pagination must fail before the runtime executes.
+        st, _, err = _req(f"{http_url}/api/orders/{oid}/submit", "POST", headers={"Authorization": f"Bearer {tok_a}", "If-Match": "garbage"})
+        assert st == 400 and err["errorCode"] == "DOMAIN_VALIDATION_FAILED"
+        st, hdrs, unchanged = _req(f"{http_url}/api/orders/{oid}", headers={"Authorization": f"Bearer {tok_a}"})
+        assert st == 200 and hdrs["etag"] == '"0"' and unchanged["status"] == "DRAFT"
+        for query in ("page=-1", "size=0", "size=abc"):
+            st, _, err = _req(f"{http_url}/api/orders/search?{query}", "POST", {}, {"Authorization": f"Bearer {tok_a}"})
+            assert st == 400 and err["errorCode"] == "DOMAIN_VALIDATION_FAILED", query
+        st, _, clamped = _req(f"{http_url}/api/orders/search?size=101", "POST", {}, {"Authorization": f"Bearer {tok_a}"})
+        assert st == 200 and clamped["size"] == 100
 
         # Wrong If-Match -> 409
         st, _, err = _req(f"{http_url}/api/orders/{oid}/submit", "POST", headers={"Authorization": f"Bearer {tok_a}", "If-Match": '"99"'})

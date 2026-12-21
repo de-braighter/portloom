@@ -45,12 +45,20 @@ const ARTIFACT_CARDS: ArtifactCard[] = [
     description: 'Draft 2020-12 schema for ui-e2e.portloom.yaml browser manifests (18 $defs).',
   },
   {
+    name: 'resource-profile.schema.json',
+    href: '/schemas/v1/resource-profile.schema.json',
+    badge: 'authoring',
+    seed: 2567,
+    hatched: false,
+    description: 'Authoring macro compiled to the existing OpenAPI and UI contracts.',
+  },
+  {
     name: 'llms.txt',
     href: '/llms.txt',
     badge: 'ai index',
     seed: 2579,
     hatched: false,
-    description: 'Concise AI-agent entry point linking docs and all four canonical schemas.',
+    description: 'Concise AI-agent entry point linking docs and canonical schemas.',
   },
   {
     name: 'llms-full.txt',

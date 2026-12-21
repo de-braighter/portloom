@@ -109,6 +109,10 @@ class TestControlServer:
             self._httpd.server_close()
             self._httpd = None
 
+    def advance_clock(self, duration: str) -> tuple[int, dict[str, Any]]:
+        """Advance the same controlled clock without requiring an HTTP round trip."""
+        return self._handle_clock_advance({"duration": duration})
+
     def _handle_clock_advance(self, body: dict[str, Any]) -> tuple[int, dict[str, Any]]:
         with self._lock:
             try:

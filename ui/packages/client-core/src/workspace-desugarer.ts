@@ -43,15 +43,16 @@ export function desugarWorkspaceMacro(
 
   const listBlocks: Block[] = [];
   if (macro.createOperationId) {
+    const variant = macro.createVariant ?? 'modal';
     listBlocks.push({
       slot: 'main',
       kind: 'act',
-      variant: 'modal',
+      variant,
       operationId: macro.createOperationId,
-      titleKey: `${workspaceName}.create.title`,
-      submitLabelKey: `${workspaceName}.create.submit`,
+      titleKey: macro.createLabelKey ?? `${workspaceName}.create.title`,
+      submitLabelKey: macro.createLabelKey ?? `${workspaceName}.create.submit`,
       onSuccess: {
-        effect: 'close-dialog',
+        ...(variant === 'modal' ? { effect: 'close-dialog' as const } : {}),
         toastKey: `${workspaceName}.create.success`,
         toastTone: 'success',
         navigate: {
@@ -76,7 +77,7 @@ export function desugarWorkspaceMacro(
   const listPage: PageDefinition = {
     route: basePath,
     titleKey: `${workspaceName}.list.pageTitle`,
-    access: 'authenticated',
+    access: macro.access ?? 'authenticated',
     ...(requiredScopes ? { requiredScopes } : {}),
     shell: 'app-workspace',
     blocks: listBlocks,
@@ -116,7 +117,7 @@ export function desugarWorkspaceMacro(
   const detailPage: PageDefinition = {
     route: detailRoute,
     titleKey: `${workspaceName}.detail.pageTitle`,
-    access: 'authenticated',
+    access: macro.access ?? 'authenticated',
     ...(requiredScopes ? { requiredScopes } : {}),
     shell: 'app-workspace',
     load: {

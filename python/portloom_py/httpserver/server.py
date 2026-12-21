@@ -54,14 +54,17 @@ def _json_bytes(payload: Any) -> bytes:
     return json.dumps(payload, ensure_ascii=False).encode("utf-8")
 
 
-def _parse_if_match(header_val: str) -> int | None:
-    if not header_val.strip():
+_MAX_SAFE_INTEGER = (1 << 53) - 1
+
+
+def _parse_if_match(header_val: str | None) -> int | None:
+    if header_val is None:
         return None
-    cleaned = header_val.replace("W/", "").replace('"', "").strip()
-    try:
-        return int(cleaned)
-    except ValueError:
-        return None
+    match = re.fullmatch(r'(?:(?:W/)?"([0-9]+)"|([0-9]+))', header_val.strip())
+    version = _safe_numeric_value(match.group(1) or match.group(2)) if match else None
+    if version is None or version < 0:
+        raise errors.field_validation_error("request", "If-Match", "must be a valid numeric version ETag")
+    return version
 
 
 class PortloomHttpServer:
@@ -165,7 +168,7 @@ class PortloomHttpServer:
             def _dispatch(self, method: str) -> None:
                 parsed = urllib.parse.urlsplit(self.path)
                 path = parsed.path
-                query = urllib.parse.parse_qs(parsed.query)
+                query = urllib.parse.parse_qs(parsed.query, keep_blank_values=True)
                 headers = {k.lower(): v for k, v in self.headers.items()}
 
                 raw_cl = headers.get("content-length")
@@ -324,7 +327,7 @@ class PortloomHttpServer:
             actor=actor,
             correlation_id=headers.get("x-correlation-id", ""),
             traceparent=headers.get("traceparent", ""),
-            if_match=_parse_if_match(headers.get("if-match", "")),
+            if_match=_parse_if_match(headers.get("if-match")),
             security_enabled=self._cfg.security.enabled,
         )
         res = self._engine.execute_flow(op.binding.flow, key=key, input_data=input_map, search_req=search_req, exec_ctx=exec_ctx)
@@ -385,8 +388,8 @@ def _parse_search_request(
     query: dict[str, list[str]],
     body: Any,
 ) -> core.SearchRequest:
-    page = _query_int(query, "page", 0)
-    size = _query_int(query, "size", 20)
+    page = _query_int(query, "page", 0, 0)
+    size = _query_int(query, "size", 20, 1)
     sort_field = (query.get("sortField") or [""])[0]
     sort_dir = (query.get("sortDirection") or [""])[0]
 
@@ -394,10 +397,10 @@ def _parse_search_request(
     if isinstance(body, dict):
         if isinstance(body.get("filters"), dict):
             raw_filters = dict(body["filters"])
-            if isinstance(body.get("page"), int) and not isinstance(body.get("page"), bool):
-                page = body["page"]
-            if isinstance(body.get("size"), int) and not isinstance(body.get("size"), bool):
-                size = body["size"]
+            if "page" in body:
+                page = _validate_pagination_int(body["page"], "page", 0)
+            if "size" in body:
+                size = _validate_pagination_int(body["size"], "size", 1)
             if isinstance(body.get("sortField"), str) and body["sortField"]:
                 sort_field = body["sortField"]
             if isinstance(body.get("sortDirection"), str) and body["sortDirection"]:
@@ -427,9 +430,8 @@ def _parse_search_request(
                 filter_op = core.FilterOp(ps.filter.op)
         filters.append(core.FilterComparison(field=target_field, op=filter_op, value=val))
 
-    page = max(page, 0)
     max_page_size = op.binding.max_page_size if op.binding.max_page_size > 0 else 100
-    size = min(max(size, 1), max_page_size)
+    size = min(size, max_page_size)
 
     sort: list[core.SortCriteria] = []
     if sort_field.strip():
@@ -446,11 +448,24 @@ def _parse_search_request(
     return core.SearchRequest(filters=filters, page=page, size=size, sort=sort)
 
 
-def _query_int(query: dict[str, list[str]], key: str, default: int) -> int:
+def _query_int(query: dict[str, list[str]], key: str, default: int, minimum: int) -> int:
     vals = query.get(key)
     if not vals:
         return default
+    raw = vals[0].strip()
+    value = _safe_numeric_value(raw) if re.fullmatch(r"-?[0-9]+", raw) else None
+    return _validate_pagination_int(value, key, minimum)
+
+
+def _safe_numeric_value(raw: str) -> int | None:
     try:
-        return int(vals[0])
+        value = int(raw)
     except ValueError:
-        return default
+        return None
+    return value if abs(value) <= _MAX_SAFE_INTEGER else None
+
+
+def _validate_pagination_int(value: Any, key: str, minimum: int) -> int:
+    if isinstance(value, bool) or not isinstance(value, int) or not minimum <= value <= _MAX_SAFE_INTEGER:
+        raise errors.field_validation_error("request", key, f"must be an integer >= {minimum}")
+    return value

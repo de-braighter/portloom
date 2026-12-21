@@ -204,11 +204,14 @@ export interface FlowUxHint {
 export interface WorkspaceMacro {
   basePath: string;
   schema: string;
+  access?: 'public' | 'authenticated';
   requiredScope?: string;
   liveRefresh?: boolean;
   searchOperationId: string;
   readOperationId: string;
   createOperationId?: string;
+  createVariant?: 'modal' | 'inline';
+  createLabelKey?: string;
   columns?: string[];
   quickFilters?: string[];
   sections?: FieldGroup[];

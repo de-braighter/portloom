@@ -80,6 +80,38 @@ describe('JSON Schema conformance (distilled 4-primitive v1.0)', () => {
 });
 
 describe('Cross-contract validator & WorkspaceMacro desugarer', () => {
+  it('accepts public workspaces with an inline create presentation and preserves default access', () => {
+    const manifest = parseUiManifestYaml(ordersUiYaml);
+    const original = manifest.workspaces!.orders!;
+    const { requiredScope: _requiredScope, ...publicWorkspace } = original;
+    manifest.workspaces!.orders = {
+      ...publicWorkspace,
+      access: 'public',
+      createVariant: 'inline',
+      createLabelKey: 'order.action.createOrder',
+    };
+    const validateUi = createAjv().compile(uiSchemaJson);
+    expect(validateUi(manifest), JSON.stringify(validateUi.errors, null, 2)).toBe(true);
+    const compiled = validateUiManifest(manifest, parseOpenApiYaml(ordersOpenApiYaml)).compiled!;
+    expect(compiled.pages.ordersList?.access).toBe('public');
+    expect(compiled.pages.ordersDetail?.access).toBe('public');
+    expect(compiled.pages.ordersList?.blocks[0]).toMatchObject({
+      variant: 'inline',
+      titleKey: 'order.action.createOrder',
+      submitLabelKey: 'order.action.createOrder',
+    });
+    expect(compiled.pages.customersList?.access).toBe('authenticated');
+    const defaultCompiled = desugarManifest(parseUiManifestYaml(ordersUiYaml));
+    expect(defaultCompiled.pages.ordersList?.access).toBe('authenticated');
+    expect(defaultCompiled.pages.ordersList?.blocks[0]?.variant).toBe('modal');
+
+    manifest.workspaces!.orders.requiredScope = 'orders:read';
+    expect(validateUi(manifest)).toBe(false);
+    expect(validateUiManifest(manifest, parseOpenApiYaml(ordersOpenApiYaml)).diagnostics).toEqual(
+      expect.arrayContaining([expect.objectContaining({ severity: 'error', code: 'PUBLIC_WORKSPACE_SCOPE' })]),
+    );
+  });
+
   it('accepts the orders reference manifest cleanly', () => {
     const result = loadAndValidateManifest(ordersUiYaml, ordersOpenApiYaml);
     expect(result.valid).toBe(true);

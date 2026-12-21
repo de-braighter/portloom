@@ -3,6 +3,7 @@ export * from './form-engine.js';
 export * from './reaction-runner.js';
 export * from './router.js';
 export * from './runtime.js';
+export * from './application.js';
 export * from './block-utils.js';
 export * from './components/PlPage.js';
 export * from './components/PlBlock.js';

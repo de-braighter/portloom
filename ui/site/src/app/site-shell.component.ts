@@ -224,6 +224,9 @@ const DOC_NAV: NavEntry[] = [
                     <a href="/schemas/v1/ui-e2e-portloom.schema.json" target="_blank" rel="noopener noreferrer" class="small pl-site-muted-link">
                       ui-e2e-portloom.schema.json ↗
                     </a>
+                    <a href="/schemas/v1/resource-profile.schema.json" target="_blank" rel="noopener noreferrer" class="small pl-site-muted-link">
+                      resource-profile.schema.json ↗
+                    </a>
                     <a href="/llms-full.txt" target="_blank" rel="noopener noreferrer" class="small pl-site-cyan-link">
                       llms-full.txt (AI Handbook) ↗
                     </a>

@@ -81,6 +81,12 @@ Portloom resists DSL bloat. Syntactic sugar (`templates: [crud.read, crud.search
 
 ---
 
+## Resource profile authoring
+
+[Resource profiles](resource-profile/README.md) are an optional compact authoring contract for relational resources, explicit public flows, timers and workspaces. A deterministic compiler produces the existing OpenAPI and UI contracts. The local application host starts them with the existing Node or Python engine and generic React workspace.
+
+See the [canonical profile schema](schemas/v1/resource-profile.schema.json) and the compiler and host commands in the resource profile guide.
+
 ## Repository Layout
 
 | Path | Description |

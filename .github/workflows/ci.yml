@@ -90,6 +90,34 @@ jobs:
           npm run typecheck
           npm test
 
+  resource-profile:
+    name: Resource profile compiler and Node/Python/React host
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - name: Build reusable dependencies
+        run: |
+          npm --prefix node-backend ci
+          npm --prefix node-backend run build
+          python -m pip install -e ./python
+          npm --prefix ui ci
+          npm --prefix ui run build:core
+          npm --prefix ui run build:react
+      - name: Compile and verify portable resource profiles and actual hosts
+        working-directory: resource-profile
+        env:
+          PORTLOOM_TEST_PYTHON: "1"
+        run: |
+          npm ci
+          npm test
+          node --test test/host.integration.mjs test/serve.integration.mjs
+
   web-ui-and-showroom:
     name: Web UIs (Angular 19, React 19, Vue 3, Showroom) & Chromium WCAG 1.4.3 E2E
     runs-on: ubuntu-latest

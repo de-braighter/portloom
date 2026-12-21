@@ -1,5 +1,6 @@
 import { resolve } from "node:path";
-import { listenFetchServer, PortloomHttpServer } from "../../httpserver/server.js";
+import { listenFetchServer } from "../../httpserver/server.js";
+import { assembleSqlRuntime } from "../../runtime/application.js";
 import { SubscriptionDispatcher, TimerDispatcher } from "../../runtime/dispatchers.js";
 import { Engine } from "../../runtime/executor.js";
 import { HookRegistry } from "../../runtime/hooks.js";
@@ -9,18 +10,8 @@ import {
   RealClock,
   type Clock,
   type HttpBindingInvoker,
-  type PersistencePort,
 } from "../../runtime/ports.js";
 import { parseSpecFile } from "../../spec/parser.js";
-import { SqlPersistenceAdapter } from "../../sqlstore/adapter.js";
-import { ensureSchema, resetTables } from "../../sqlstore/ddl.js";
-import { openDatabase } from "../../sqlstore/dialect.js";
-import {
-  SqlInboxStore,
-  SqlOutboxStore,
-  SqlTimerStore,
-  SqlUnitOfWork,
-} from "../../sqlstore/stores.js";
 import { TestControlServer } from "../../testcontrol/server.js";
 import { validateDocument } from "../../validator/validator.js";
 import { DemoHttpBindingInvoker, registerDemoRoutes, seedDemoOrders } from "./demo.js";
@@ -194,24 +185,11 @@ async function main(): Promise<void> {
     orderNotEmptyGuard,
     orderApprovalDecider,
   });
-  hooks.validateAgainst(doc);
-
-  const db = openDatabase(cfg.dbDriver, cfg.dbDsn);
-  await ensureSchema(db, doc);
-
   let clock: Clock = new RealClock();
   let mutableClock: MutableControlClock | null = null;
   if (cfg.testControl) {
     mutableClock = new MutableControlClock();
     clock = mutableClock;
-  }
-
-  const persistence = new Map<string, PersistencePort>();
-  for (const slName of doc.extension.sliceOrder) {
-    const sl = doc.extension.slices.get(slName);
-    if (sl?.relational) {
-      persistence.set(sl.name, new SqlPersistenceAdapter(db, doc, sl));
-    }
   }
 
   const invoker: HttpBindingInvoker =
@@ -222,31 +200,21 @@ async function main(): Promise<void> {
         })
       : new DemoHttpBindingInvoker();
 
-  const engine = new Engine({
+  const runtime = await assembleSqlRuntime({
     document: doc,
     hooks,
     clock,
-    unitOfWork: new SqlUnitOfWork(db),
-    outbox: new SqlOutboxStore(db),
-    inbox: new SqlInboxStore(db, () => clock.now()),
-    timers: new SqlTimerStore(db),
+    databaseDriver: cfg.dbDriver,
+    databasePath: cfg.dbDsn,
     httpInvoker: invoker,
-    persistence,
-  });
-
-  if (!cfg.testControl) {
-    await seedDemoOrders(engine);
-  }
-
-  const httpServer = new PortloomHttpServer(engine, {
-    openApiPath: "/openapi.json",
-    corsOrigin: cfg.corsOrigin,
-    security: {
-      enabled: cfg.security,
-      jwksUrl: cfg.jwksUrl,
-      hmacSecret: cfg.hmacSecret,
+    serverConfig: {
+      openApiPath: "/openapi.json",
+      corsOrigin: cfg.corsOrigin,
+      security: { enabled: cfg.security, jwksUrl: cfg.jwksUrl, hmacSecret: cfg.hmacSecret },
     },
   });
+  const { engine, server: httpServer } = runtime;
+  if (!cfg.testControl) await seedDemoOrders(engine);
   registerDemoRoutes(httpServer, { demoAuth: cfg.demoAuth });
 
   if (!cfg.security) {
@@ -257,7 +225,7 @@ async function main(): Promise<void> {
 
   let ctrlServer: TestControlServer | null = null;
   if (cfg.testControl && mutableClock) {
-    ctrlServer = new TestControlServer(engine, mutableClock, () => resetTables(db, doc));
+    ctrlServer = new TestControlServer(engine, mutableClock, runtime.reset);
     const ctrlUrl = await ctrlServer.start(cfg.testControlHost, cfg.testControlPort);
     process.stdout.write(`PORTLOOM_CONTROL_URL=${ctrlUrl}\n`);
   }
@@ -280,7 +248,7 @@ async function main(): Promise<void> {
     if (ctrlServer) {
       await ctrlServer.close().catch(() => undefined);
     }
-    await db.close().catch(() => undefined);
+    await runtime.close().catch(() => undefined);
     process.exit(0);
   };
   process.on("SIGINT", () => void shutdown());

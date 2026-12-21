@@ -1089,7 +1089,7 @@ export function PlBlock({ block, pageContext }: PlBlockProps) {
         });
 
         const quickFilters: QuickFilterView[] = (block.quickFilters ?? []).map((qf) => {
-          const reqProp = op?.requestSchema?.properties?.[qf];
+          const reqProp = resolveSchema(client.openApi, op?.requestSchema?.properties?.[qf]).schema;
           const options: SelectOption[] = (reqProp?.enum ?? []).map((v) => ({
             value: v,
             label: humanizeIdentifier(v),
