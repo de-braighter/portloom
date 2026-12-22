@@ -477,6 +477,8 @@ export class LocalFsBlobClaimCheckAdapter implements BlobClaimCheckPort {
   }
 }
 
+import { createPortloomDocumentRenderer } from "./portloom-doc-renderer.js";
+
 // --- Outbound Declarative Document Generator & WORM Lifecycle Effect Adapter ---
 
 export type DocumentTemplateRenderer = (
@@ -583,8 +585,13 @@ export class BackendDocumentEffectAdapter implements EffectOutPort {
     );
 
     let bytes: Uint8Array;
-    if (this.options?.renderer) {
-      const out = await this.options.renderer(tpl, scopeData, metadata);
+    const effectiveRenderer =
+      this.options?.renderer ??
+      (tpl.docDefinition || tpl.workbookPatch || tpl.contentFrom || tpl.utf8Bom
+        ? createPortloomDocumentRenderer()
+        : undefined);
+    if (effectiveRenderer) {
+      const out = await effectiveRenderer(tpl, scopeData, metadata);
       bytes = typeof out === "string" ? new Uint8Array(Buffer.from(out, "utf8")) : out;
     } else {
       const bodyText = tpl.templateBody

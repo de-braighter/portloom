@@ -142,13 +142,51 @@ export function compileBackendModule(
     const filenamePattern = String(tplObj["filenamePattern"] ?? `${tplId}-{{id}}.pdf`).trim();
     const wormLock = tplObj["wormLock"] !== false;
     const portId = `docgen.${tplId}`;
+    const rawWp =
+      tplObj["workbookPatch"] && typeof tplObj["workbookPatch"] === "object" && !Array.isArray(tplObj["workbookPatch"])
+        ? (tplObj["workbookPatch"] as JsonObj)
+        : undefined;
+    if (rawWp && (typeof rawWp["sheetsFrom"] !== "string" || !rawWp["sheetsFrom"].trim())) {
+      throw new SkeletonCompileError(
+        "PORT_CONTRACT_MISMATCH",
+        `outbound.documentTemplates.${tplId}.workbookPatch requires a non-empty 'sheetsFrom' path`,
+        `outbound.documentTemplates.${tplId}.workbookPatch.sheetsFrom`
+      );
+    }
     documentTemplates[tplId] = {
       templateId: tplId,
       portId,
       mimeType,
       filenamePattern,
       wormLock,
-      ...(typeof tplObj["template"] === "string" ? { templateBody: tplObj["template"] } : {})
+      ...(typeof tplObj["format"] === "string" ? { format: tplObj["format"] } : {}),
+      ...(tplObj["utf8Bom"] === true ? { utf8Bom: true } : {}),
+      ...(typeof tplObj["contentFrom"] === "string" ? { contentFrom: tplObj["contentFrom"].trim() } : {}),
+      ...(typeof tplObj["template"] === "string" ? { templateBody: tplObj["template"] } : {}),
+      ...(tplObj["doc"] && typeof tplObj["doc"] === "object" && !Array.isArray(tplObj["doc"])
+        ? { docDefinition: tplObj["doc"] as JsonObj }
+        : {}),
+      ...(tplObj["theme"] && typeof tplObj["theme"] === "object" && !Array.isArray(tplObj["theme"])
+        ? { docTheme: tplObj["theme"] as JsonObj }
+        : {}),
+      ...(typeof tplObj["assetBaseDir"] === "string" ? { assetBaseDir: tplObj["assetBaseDir"] } : {}),
+      ...(rawWp
+        ? {
+            workbookPatch: {
+              ...(typeof rawWp["templateBase64"] === "string"
+                ? { templateBase64: rawWp["templateBase64"] }
+                : {}),
+              sheetsFrom: String(rawWp["sheetsFrom"]).trim(),
+              ...(typeof rawWp["forceCellsFrom"] === "string"
+                ? { forceCellsFrom: rawWp["forceCellsFrom"].trim() }
+                : {}),
+              unlockedOnly: rawWp["unlockedOnly"] === true,
+              forbidFormulaOverwrite: rawWp["forbidFormulaOverwrite"] !== false,
+              fullCalcOnLoad: rawWp["fullCalcOnLoad"] !== false,
+              formulaSafeStrings: rawWp["formulaSafeStrings"] !== false
+            }
+          }
+        : {})
     };
     rawDocTemplateDeltaByTpl.set(tplId, tplObj["delta"] as JsonObj | undefined);
   }

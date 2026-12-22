@@ -759,6 +759,7 @@ function inferExpressionType(
     op === "values" ||
     op === "entries" ||
     op === "split" ||
+    op === "range" ||
     op === "deterministicSample" ||
     op === "parseCsv" ||
     op === "evalFindings" ||
@@ -782,8 +783,14 @@ function inferExpressionType(
   if (op === "all" || op === "every" || op === "some" || op === "none" || op === "startsWith" || op === "regexMatch") {
     return "boolean";
   }
-  if (op === "cat" || op === "substr" || op === "trim" || op === "join" || op === "padStart" || op === "hashKey") {
+  if (op === "cat" || op === "substr" || op === "trim" || op === "lower" || op === "upper" || op === "join" || op === "padStart" || op === "hashKey" || op === "colLetters") {
     return "string";
+  }
+  if (op === "colNumber" || op === "indexOf") {
+    return "integer";
+  }
+  if (op === "parseCsv" || op === "parseXlsx" || op === "inspectWorkbook") {
+    return "object";
   }
   if (op === "reduce") {
     const list = Array.isArray(args) ? args : [args];

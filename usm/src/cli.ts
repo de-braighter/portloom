@@ -313,6 +313,7 @@ export async function runUsmCli(argv: readonly string[], io: CliIo = DEFAULT_IO)
             }
             const http = new GenericOpenApiHttpAdapter(machine, ctx, {
               blobStore,
+              maxBodyBytes: 16 * 1024 * 1024,
               onDocumentStaged: async (ref, rawBytes) => {
                 if (ref.scanStatus !== "PENDING_SCAN" || !blobStore.updateScanStatus) return;
                 const textSample = Buffer.from(rawBytes.slice(0, 512)).toString("utf8");

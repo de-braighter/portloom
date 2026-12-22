@@ -1,4 +1,10 @@
 import { evaluateDecisionTable } from "./decision-engine.js";
+import {
+  columnLettersToNumber,
+  columnNumberToLetters,
+  inspectOpenXmlWorkbook,
+  parseOpenXmlWorkbookTables
+} from "./openxml-workbook.js";
 import type { ExtensionPort } from "./ports.js";
 import type { CompiledDecisionTablePlan, JsonLogicAst, JsonObj } from "./skeleton-types.js";
 
@@ -1012,6 +1018,22 @@ export function evalJsonLogic(
       return String(argsList[0] ?? "").startsWith(String(argsList[1] ?? ""));
     case "trim":
       return String(argsList[0] ?? "").trim();
+    case "lower":
+      return String(argsList[0] ?? "").toLowerCase();
+    case "upper":
+      return String(argsList[0] ?? "").toUpperCase();
+    case "indexOf": {
+      const [needle, haystack] = argsList;
+      if (Array.isArray(haystack)) return haystack.indexOf(needle);
+      if (typeof haystack === "string") return haystack.indexOf(String(needle ?? ""));
+      return -1;
+    }
+    case "range": {
+      const count = Math.max(0, Math.min(10_000, Math.trunc(toNumber(argsList[0] ?? 0))));
+      const arr: number[] = [];
+      for (let i = 0; i < count; i++) arr.push(i);
+      return arr;
+    }
     case "padStart": {
       const s = String(argsList[0] ?? "");
       const targetLen = Math.max(0, Math.min(256, Math.trunc(toNumber(argsList[1] ?? 0))));
@@ -1034,6 +1056,24 @@ export function evalJsonLogic(
       return computeFnv1a64Hex(argsList[0]);
     case "parseCsv":
       return parseTabularCsv(argsList[0], argsList[1]);
+    case "parseXlsx":
+      return parseOpenXmlWorkbookTables(
+        String(argsList[0] ?? ""),
+        argsList[1] && typeof argsList[1] === "object" && !Array.isArray(argsList[1])
+          ? (argsList[1] as { readonly forbidVba?: boolean; readonly maxRow?: number; readonly maxColumn?: number })
+          : undefined
+      );
+    case "inspectWorkbook":
+      return inspectOpenXmlWorkbook(
+        String(argsList[0] ?? ""),
+        argsList[1] && typeof argsList[1] === "object" && !Array.isArray(argsList[1])
+          ? (argsList[1] as { readonly forbidVba?: boolean; readonly includeSheets?: readonly string[] })
+          : undefined
+      );
+    case "colLetters":
+      return columnNumberToLetters(toNumber(argsList[0]));
+    case "colNumber":
+      return columnLettersToNumber(String(argsList[0] ?? "A"));
     case "join": {
       const arr = argsList[0];
       const sep = argsList[1] !== undefined ? String(argsList[1] ?? "") : ", ";

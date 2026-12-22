@@ -314,8 +314,27 @@ const DOCUMENT_TEMPLATE_KEYS = new Set([
   "mimeType",
   "filenamePattern",
   "wormLock",
+  "format",
+  "utf8Bom",
+  "contentFrom",
   "template",
+  "doc",
+  "docFile",
+  "theme",
+  "themeFile",
+  "assetBaseDir",
+  "workbookPatch",
   "delta"
+]);
+const WORKBOOK_PATCH_KEYS = new Set([
+  "templateFile",
+  "templateBase64",
+  "sheetsFrom",
+  "forceCellsFrom",
+  "unlockedOnly",
+  "forbidFormulaOverwrite",
+  "fullCalcOnLoad",
+  "formulaSafeStrings"
 ]);
 const PERSISTENCE_PLAN_KEYS = new Set([
   "table",
@@ -665,6 +684,13 @@ export function validateBackendModuleStructure(raw: JsonObj): void {
     for (const [tplId, tplVal] of Object.entries((outbound["documentTemplates"] as JsonObj | undefined) ?? {})) {
       const tplObj = tplVal as JsonObj;
       assertAllowedKeys(tplObj, DOCUMENT_TEMPLATE_KEYS, `outbound.documentTemplates.${tplId}`);
+      if (tplObj["workbookPatch"] && typeof tplObj["workbookPatch"] === "object") {
+        assertAllowedKeys(
+          tplObj["workbookPatch"],
+          WORKBOOK_PATCH_KEYS,
+          `outbound.documentTemplates.${tplId}.workbookPatch`
+        );
+      }
       if (tplObj["delta"]) assertAllowedKeys(tplObj["delta"], PORT_DELTA_KEYS, `outbound.documentTemplates.${tplId}.delta`);
     }
   }

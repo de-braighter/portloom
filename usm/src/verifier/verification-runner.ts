@@ -5,6 +5,7 @@ import { parse as parseYaml } from "yaml";
 import type { McpAgentSnapshot, UsmMcpAgentAdapter } from "../adapters/frontend/mcp-agent-adapter.js";
 import { deepEqual } from "../kernel/delta-projector.js";
 import { evalJsonLogic, getPathValue, isTruthy } from "../kernel/json-logic.js";
+import { inspectOpenXmlWorkbook } from "../kernel/openxml-workbook.js";
 import type { PrincipalContext } from "../kernel/ports.js";
 import type { HttpCallPlan, JsonLogicAst, JsonObj } from "../kernel/skeleton-types.js";
 import { parseOpenApiContract, toHttpCallPlan } from "../linker/schema-folder.js";
@@ -226,7 +227,7 @@ async function executeStepNode(
   if (rawStep["forEach"] && typeof rawStep["forEach"] === "object") {
     const fe = rawStep["forEach"] as JsonObj;
     const asVar = typeof fe["as"] === "string" ? fe["as"] : "item";
-    const resolvedItems = interpolateCaptured(fe["items"], captured);
+    const resolvedItems = interpolateCaptured(fe["items"], captured, ctx.baseDir);
     if (!Array.isArray(resolvedItems)) {
       throw new Error(`${stepLabel} forEach.items must resolve to an array`);
     }
@@ -239,7 +240,7 @@ async function executeStepNode(
       for (let itemIdx = 0; itemIdx < resolvedItems.length; itemIdx++) {
         captured[asVar] = resolvedItems[itemIdx];
         if (fe["when"] !== undefined) {
-          const interpolatedWhen = interpolateCaptured(fe["when"], captured) as JsonLogicAst;
+          const interpolatedWhen = interpolateCaptured(fe["when"], captured, ctx.baseDir) as JsonLogicAst;
           if (!isTruthy(evalJsonLogic(interpolatedWhen, captured))) {
             continue;
           }
@@ -259,7 +260,7 @@ async function executeStepNode(
     return count;
   }
 
-  const step = interpolateCaptured(rawStep, captured) as JsonObj;
+  const step = interpolateCaptured(rawStep, captured, ctx.baseDir) as JsonObj;
   const actor = resolveStepActor(step["actor"], ctx.actors, stepLabel);
 
   if (step["publishMessage"] !== undefined) {
@@ -409,6 +410,8 @@ async function executeUploadDocumentStep(
   let payloadBytes: Buffer;
   if (up["samplePdf"] === true) {
     payloadBytes = Buffer.from(SAMPLE_MINIMAL_PDF, "utf8");
+  } else if (typeof up["fromFile"] === "string") {
+    payloadBytes = readFileSync(resolve(ctx.baseDir, up["fromFile"]));
   } else if (typeof up["base64"] === "string") {
     payloadBytes = Buffer.from(up["base64"], "base64");
   } else {
@@ -501,6 +504,49 @@ async function verifyHttpResponseAndCapture(
         `${label} Forbidden PII/substring '${String(forbiddenText)}' found in serialized response`
       );
     }
+  }
+  if (step["expectWorkbook"] && typeof step["expectWorkbook"] === "object") {
+    const wbSpec = step["expectWorkbook"] as JsonObj;
+    const inspected = inspectOpenXmlWorkbook(rawBytes, { forbidVba: false });
+    assert.equal(
+      inspected["ok"],
+      true,
+      `${label} Expected valid OpenXML workbook (.xlsx/.xlsm), got error: ${String(inspected["error"] ?? "")}`
+    );
+    if (typeof wbSpec["hasVbaProject"] === "boolean") {
+      assert.equal(
+        inspected["hasVbaProject"],
+        wbSpec["hasVbaProject"],
+        `${label} Workbook VBA macro presence mismatch`
+      );
+    }
+    const sheetOrder = (inspected["sheetOrder"] as readonly string[]) ?? [];
+    const sheets = (inspected["sheets"] as Readonly<Record<string, Readonly<Record<string, unknown>>>>) ?? {};
+    if (Array.isArray(wbSpec["expectSheets"])) {
+      for (const reqSheet of wbSpec["expectSheets"] as readonly string[]) {
+        assert.equal(
+          sheetOrder.includes(reqSheet),
+          true,
+          `${label} Expected worksheet '${reqSheet}' in [${sheetOrder.join(", ")}]`
+        );
+      }
+    }
+    if (wbSpec["expectCells"] && typeof wbSpec["expectCells"] === "object") {
+      for (const [sheetKey, expectedCellsVal] of Object.entries(wbSpec["expectCells"] as JsonObj)) {
+        const resolvedSheet = sheetKey === "$first" ? (sheetOrder[0] ?? "") : sheetKey;
+        const actualSheet = sheets[resolvedSheet] ?? {};
+        for (const [cellAddr, expectedCellVal] of Object.entries((expectedCellsVal as JsonObj) ?? {})) {
+          assert.equal(
+            deepEqual(actualSheet[cellAddr], expectedCellVal),
+            true,
+            `${label} Workbook cell mismatch at '${resolvedSheet}!${cellAddr}': expected ${JSON.stringify(expectedCellVal)}, got ${JSON.stringify(actualSheet[cellAddr])}`
+          );
+        }
+      }
+    }
+  }
+  if (step["captureBase64"] && typeof step["captureBase64"] === "string") {
+    captured[step["captureBase64"]] = Buffer.from(rawBytes).toString("base64");
   }
   if (Array.isArray(step["expectAbsentFields"])) {
     for (const forbidden of step["expectAbsentFields"] as readonly string[]) {
@@ -780,7 +826,11 @@ async function executeSemanticUiMcpStep(
   }
 }
 
-function interpolateCaptured(value: unknown, captured: Readonly<Record<string, unknown>>): unknown {
+function interpolateCaptured(
+  value: unknown,
+  captured: Readonly<Record<string, unknown>>,
+  baseDir?: string
+): unknown {
   if (typeof value === "string") {
     if (value === "$captured") {
       return captured;
@@ -795,18 +845,23 @@ function interpolateCaptured(value: unknown, captured: Readonly<Record<string, u
     );
   }
   if (Array.isArray(value)) {
-    return value.map((v) => interpolateCaptured(v, captured));
+    return value.map((v) => interpolateCaptured(v, captured, baseDir));
   }
   if (value && typeof value === "object") {
     const rawObj = value as JsonObj;
     const keys = Object.keys(rawObj);
     if (keys.length === 1 && keys[0] === "$expr") {
-      const interpolatedAst = interpolateCaptured(rawObj["$expr"], captured) as JsonLogicAst;
+      const interpolatedAst = interpolateCaptured(rawObj["$expr"], captured, baseDir) as JsonLogicAst;
       return evalJsonLogic(interpolatedAst, captured);
+    }
+    if (keys.length === 1 && keys[0] === "$base64FromFile") {
+      const relPath = String(interpolateCaptured(rawObj["$base64FromFile"], captured, baseDir) ?? "");
+      const absPath = resolve(baseDir ?? process.cwd(), relPath);
+      return readFileSync(absPath).toString("base64");
     }
     const out: JsonObj = {};
     for (const [k, v] of Object.entries(rawObj)) {
-      out[k] = interpolateCaptured(v, captured);
+      out[k] = interpolateCaptured(v, captured, baseDir);
     }
     return out;
   }

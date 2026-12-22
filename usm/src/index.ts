@@ -10,6 +10,7 @@ export * from "./adapters/backend/operational-ledger.js";
 export * from "./adapters/backend/event-and-timer-worker.js";
 export * from "./adapters/backend/postgres-jsonb-store.js";
 export * from "./adapters/backend/blob-claim-check.js";
+export * from "./adapters/backend/portloom-doc-renderer.js";
 export * from "./adapters/backend/s3-blob-claim-check.js";
 export * from "./adapters/backend/observability.js";
 export * from "./adapters/backend/oidc-jwks-security.js";

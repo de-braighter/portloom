@@ -55,6 +55,7 @@ export interface WorkbenchServerOptions {
   readonly defaultLocale?: string;
   readonly blobStore?: BlobClaimCheckPort;
   readonly kafkaBroker?: InMemoryKafkaBroker;
+  readonly maxBodyBytes?: number;
 }
 
 const DEFAULT_DE_MESSAGES: Record<string, string> = {
@@ -208,6 +209,7 @@ export async function startUsmWorkbenchServer(opts: WorkbenchServerOptions): Pro
     const httpAdapter = new GenericOpenApiHttpAdapter(machine, contextAdapter, {
       sseHub,
       blobStore,
+      maxBodyBytes: opts.maxBodyBytes ?? 16 * 1024 * 1024,
       // Auto-mark newly uploaded non-EICAR documents CLEAN in workbench mode so interactive browser uploads are immediately usable
       onDocumentStaged: async (ref, rawBytes) => {
         if (ref.scanStatus !== "PENDING_SCAN" || !blobStore.updateScanStatus) return;

@@ -122,13 +122,30 @@ export interface CompiledDocumentGenerationPlan {
   readonly delta: CompiledDeltaPlan;
 }
 
+export interface CompiledWorkbookPatchPlan {
+  readonly templateBase64?: string;
+  readonly sheetsFrom: string;
+  readonly forceCellsFrom?: string;
+  readonly unlockedOnly?: boolean;
+  readonly forbidFormulaOverwrite?: boolean;
+  readonly fullCalcOnLoad?: boolean;
+  readonly formulaSafeStrings?: boolean;
+}
+
 export interface CompiledDocumentTemplatePlan {
   readonly templateId: string;
   readonly portId: string;
   readonly mimeType: string;
   readonly filenamePattern: string;
   readonly wormLock: boolean;
+  readonly format?: string;
+  readonly utf8Bom?: boolean;
+  readonly contentFrom?: string;
   readonly templateBody?: string;
+  readonly docDefinition?: JsonObj;
+  readonly docTheme?: JsonObj;
+  readonly assetBaseDir?: string;
+  readonly workbookPatch?: CompiledWorkbookPatchPlan;
 }
 
 export interface CompiledHttpDocumentBindingPlan {

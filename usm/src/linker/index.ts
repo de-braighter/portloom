@@ -201,6 +201,45 @@ export function compileFromFile(moduleYamlPath: string): ApplicationSkeleton {
     ruleLibraries[alias] = parseYaml(libText) as JsonObj;
   }
 
+  // Fold external documentTemplates files (docFile, themeFile, workbookPatch.templateFile) into memory
+  const rawOutbound = moduleDoc["outbound"] as JsonObj | undefined;
+  const rawDocTpls = rawOutbound?.["documentTemplates"] as JsonObj | undefined;
+  if (rawDocTpls && typeof rawDocTpls === "object") {
+    const hydratedDocTpls: Record<string, JsonObj> = {};
+    for (const [tplId, tplVal] of Object.entries(rawDocTpls)) {
+      const tplObj = { ...((tplVal as JsonObj | undefined) ?? {}) };
+      let assetDir = baseDir;
+      if (typeof tplObj["docFile"] === "string" && !tplObj["doc"]) {
+        const absDoc = resolve(baseDir, tplObj["docFile"]);
+        assetDir = dirname(absDoc);
+        tplObj["doc"] = parseYaml(readFileSync(absDoc, "utf8")) as JsonObj;
+        delete tplObj["docFile"];
+      }
+      if (typeof tplObj["themeFile"] === "string" && !tplObj["theme"]) {
+        const absTheme = resolve(baseDir, tplObj["themeFile"]);
+        tplObj["theme"] = parseYaml(readFileSync(absTheme, "utf8")) as JsonObj;
+        delete tplObj["themeFile"];
+      }
+      if (!tplObj["assetBaseDir"]) {
+        tplObj["assetBaseDir"] = assetDir;
+      }
+      if (tplObj["workbookPatch"] && typeof tplObj["workbookPatch"] === "object") {
+        const wpObj = { ...(tplObj["workbookPatch"] as JsonObj) };
+        if (typeof wpObj["templateFile"] === "string" && !wpObj["templateBase64"]) {
+          const absWb = resolve(baseDir, wpObj["templateFile"]);
+          wpObj["templateBase64"] = readFileSync(absWb).toString("base64");
+          delete wpObj["templateFile"];
+        }
+        tplObj["workbookPatch"] = wpObj;
+      }
+      hydratedDocTpls[tplId] = tplObj;
+    }
+    moduleDoc["outbound"] = {
+      ...rawOutbound,
+      documentTemplates: hydratedDocTpls
+    };
+  }
+
   return compileFromMemory({ moduleDoc, contracts, ruleLibraries });
 }
 
