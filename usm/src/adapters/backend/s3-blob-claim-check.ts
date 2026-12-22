@@ -464,10 +464,12 @@ export class S3CompatibleBlobClaimCheckAdapter implements BlobClaimCheckPort {
     const cleanKey = objectKey.replace(/^\/+/, "");
 
     if (this.forcePathStyle) {
-      base.pathname = `${cleanBasePath}/${this.options.bucket}/${cleanKey}`;
+      base.pathname = cleanKey
+        ? `${cleanBasePath}/${this.options.bucket}/${cleanKey}`
+        : `${cleanBasePath}/${this.options.bucket}`;
     } else {
       base.hostname = `${this.options.bucket}.${base.hostname}`;
-      base.pathname = `${cleanBasePath}/${cleanKey}`;
+      base.pathname = cleanKey ? `${cleanBasePath}/${cleanKey}` : cleanBasePath || "/";
     }
 
     if (query) {
@@ -487,6 +489,7 @@ export class S3CompatibleBlobClaimCheckAdapter implements BlobClaimCheckPort {
       readonly body?: Uint8Array;
       readonly payloadSha256?: string;
       readonly allowNotFound?: boolean;
+      readonly allowConflict?: boolean;
     }
   ): Promise<{ readonly status: number; readonly bytes: Uint8Array; readonly headers: Headers }> {
     const url = this.buildObjectUrl(objectKey, opts?.query);
@@ -556,6 +559,9 @@ export class S3CompatibleBlobClaimCheckAdapter implements BlobClaimCheckPort {
     if (resp.status === 404 && opts?.allowNotFound) {
       return { status: 404, bytes: new Uint8Array(0), headers: resp.headers };
     }
+    if (resp.status === 409 && opts?.allowConflict) {
+      return { status: 409, bytes: new Uint8Array(0), headers: resp.headers };
+    }
 
     if (method === "DELETE" && resp.status === 403) {
       throw new BlobStorageError(
@@ -574,5 +580,28 @@ export class S3CompatibleBlobClaimCheckAdapter implements BlobClaimCheckPort {
 
     const buf = new Uint8Array(await resp.arrayBuffer());
     return { status: resp.status, bytes: buf, headers: resp.headers };
+  }
+
+  /**
+   * Idempotently creates the target S3 bucket (enabling S3 Object Lock when `objectLockMode` is configured).
+   * Treats HTTP 409 (`BucketAlreadyOwnedByYou` / `BucketAlreadyExists`) as idempotent success.
+   */
+  async ensureBucket(): Promise<void> {
+    const bodyXml =
+      this.options.region === "us-east-1"
+        ? ""
+        : `<CreateBucketConfiguration xmlns="http://s3.amazonaws.com/doc/2006-03-01/"><LocationConstraint>${this.options.region}</LocationConstraint></CreateBucketConfiguration>`;
+    const headers: Record<string, string> = {};
+    if (this.options.objectLockMode) {
+      headers["x-amz-bucket-object-lock-enabled"] = "true";
+    }
+    if (bodyXml) {
+      headers["content-type"] = "application/xml";
+    }
+    await this.sendSignedS3Request("PUT", "", {
+      ...(bodyXml ? { body: new TextEncoder().encode(bodyXml) } : {}),
+      headers,
+      allowConflict: true
+    });
   }
 }

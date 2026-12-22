@@ -52,6 +52,10 @@ import {
   verifyRuleLibraryFile,
   verifySeedManifestFile
 } from "./linker/index.js";
+import {
+  startDeclarativeUsmHost,
+  verifyHostManifestFile
+} from "./declarative-host.js";
 import { startUsmWorkbenchServer } from "./serve.js";
 import {
   runVerificationSuiteFromFile,
@@ -83,6 +87,7 @@ export async function runUsmCli(argv: readonly string[], io: CliIo = DEFAULT_IO)
         "  usm diff <v1.module.yaml> <v2.module.yaml>              Classify additive vs. breaking changes & emit SQL ALTER DDL",
         "  usm migrate-v1 <v1.openapi.yaml> [--ui <v1.ui.yaml>] [--out-dir <dir>]",
         "  usm verify <suite1.e2e.usm.yaml> [suite2.yaml ...] --backend <be.yaml> [--frontend <fe.yaml>]",
+        "  usm host <host.yaml> [--profile <dev|production>] [--port <n>]  Boot zero-code Declarative Hexagon host",
         "  usm serve [--mission] [--port 4321]                     Start live Multi-Module Workbench & Serverless Studio"
       ].join("\n")
     );
@@ -115,6 +120,11 @@ export async function runUsmCli(argv: readonly string[], io: CliIo = DEFAULT_IO)
             const seedMan = verifySeedManifestFile(abs);
             io.stdout(
               `OK [SeedManifest] ${seedMan.manifest}@${seedMan.version} (${seedMan.entries.length} canonical SHA-256 seed file(s) verified)`
+            );
+          } else if (doc["kind"] === "HostManifest") {
+            const hostMan = verifyHostManifestFile(abs);
+            io.stdout(
+              `OK [HostManifest] ${hostMan.host} (${hostMan.profileNames.length} profile(s) [${hostMan.profileNames.join(", ")}], ${hostMan.backendSkeletons.length} backend(s)${hostMan.frontendSkeleton ? ", 1 frontend" : ""} verified)`
             );
           } else {
             const skel = compileFromFile(abs);
@@ -480,6 +490,40 @@ export async function runUsmCli(argv: readonly string[], io: CliIo = DEFAULT_IO)
           } finally {
             await srv.close();
           }
+        }
+        return 0;
+      }
+
+      case "host": {
+        const hostFile = rest.find((a, idx) => {
+          if (a.startsWith("--")) return false;
+          const prev = idx > 0 ? rest[idx - 1] : undefined;
+          return prev !== "--profile" && prev !== "--port" && prev !== "--host";
+        });
+        if (!hostFile) {
+          io.stderr(
+            "Usage: usm host <host.yaml> [--profile <name>] [--port <number>] [--host <address>]"
+          );
+          return 1;
+        }
+        const profIdx = rest.indexOf("--profile");
+        const profile = profIdx >= 0 && rest[profIdx + 1] ? rest[profIdx + 1] : undefined;
+        const portIdx = rest.indexOf("--port");
+        const port = portIdx >= 0 && rest[portIdx + 1] ? Number(rest[portIdx + 1]) : undefined;
+        const hostIdx = rest.indexOf("--host");
+        const host = hostIdx >= 0 && rest[hostIdx + 1] ? rest[hostIdx + 1] : undefined;
+
+        const started = await startDeclarativeUsmHost(resolve(hostFile), {
+          ...(profile ? { profile } : {}),
+          ...(port !== undefined && Number.isFinite(port) ? { port } : {}),
+          ...(host ? { host } : {})
+        });
+        io.stdout(
+          `USM Declarative Host '${started.hostId}' [profile=${started.profile}, mode=${started.mode}] live at ${started.baseUrl}`
+        );
+        if (started.mode === "workbench") {
+          io.stdout(`  Workbench & Inspector : ${started.baseUrl}/`);
+          io.stdout(`  Live YAML Studio      : ${started.baseUrl}/studio`);
         }
         return 0;
       }

@@ -956,3 +956,137 @@ function validateSurfaceNode(node: JsonObj, loc: string): void {
     }
   }
 }
+
+const HOST_ROOT_KEYS = new Set([
+  "$schema",
+  "usmVersion",
+  "kind",
+  "host",
+  "description",
+  "assembly",
+  "defaultProfile",
+  "profiles"
+]);
+const HOST_ASSEMBLY_KEYS = new Set([
+  "seedManifests",
+  "backendModules",
+  "frontendModule",
+  "i18nCatalog",
+  "defaultLocale"
+]);
+const HOST_PROFILE_KEYS = new Set([
+  "description",
+  "mode",
+  "http",
+  "security",
+  "storage",
+  "blobs",
+  "messaging",
+  "defaultPrincipal",
+  "personas",
+  "bootstrap"
+]);
+const HOST_HTTP_KEYS = new Set(["host", "port", "maxBodyBytes", "serveFrontend"]);
+const HOST_SECURITY_KEYS = new Set(["mode", "oidc", "cors", "systemPrincipal"]);
+const HOST_OIDC_KEYS = new Set(["jwksUrl", "inlineJwks", "issuer", "audience", "clockSkewSeconds"]);
+const HOST_CORS_KEYS = new Set(["allowedOrigins", "allowCredentials"]);
+const HOST_PRINCIPAL_KEYS = new Set(["subject", "tenantId", "roles", "claims"]);
+const HOST_PERSONA_KEYS = new Set(["label", "subject", "tenantId", "roles", "claims", "homeRoute"]);
+const HOST_STORAGE_KEYS = new Set([
+  "adapter",
+  "path",
+  "connectionString",
+  "schema",
+  "poolMax",
+  "autoMigrateDdl"
+]);
+const HOST_BLOBS_KEYS = new Set([
+  "adapter",
+  "directory",
+  "endpoint",
+  "region",
+  "bucket",
+  "keyPrefix",
+  "accessKeyId",
+  "secretAccessKey",
+  "signingSecret",
+  "objectLockMode",
+  "objectLockRetentionDays",
+  "maxBytes",
+  "allowedMimeTypes",
+  "ensureBucket"
+]);
+const HOST_MESSAGING_KEYS = new Set([
+  "adapter",
+  "clientId",
+  "brokers",
+  "partitions",
+  "ensureTopics",
+  "backgroundWorkerIntervalMs",
+  "shutdownTimeoutMs"
+]);
+const HOST_BOOTSTRAP_KEYS = new Set([
+  "seedMessages",
+  "seedMessagesIfTopicEmpty",
+  "seedSuites",
+  "ensureRecords"
+]);
+const HOST_SEED_MESSAGE_KEYS = new Set(["topic", "fromYaml", "value", "key", "keyField", "headers"]);
+const HOST_ENSURE_RECORD_KEYS = new Set([
+  "actor",
+  "readOperation",
+  "targetId",
+  "ifMissingCall",
+  "body"
+]);
+
+export function validateHostManifestStructure(raw: JsonObj, sourceLabel = "HostManifest"): void {
+  assertAllowedKeys(raw, HOST_ROOT_KEYS, sourceLabel);
+  if (raw["assembly"] && typeof raw["assembly"] === "object") {
+    assertAllowedKeys(raw["assembly"], HOST_ASSEMBLY_KEYS, `${sourceLabel}.assembly`);
+  }
+  const profiles = (raw["profiles"] as JsonObj | undefined) ?? {};
+  for (const [pName, pVal] of Object.entries(profiles)) {
+    const pLoc = `${sourceLabel}.profiles.${pName}`;
+    const pObj = (pVal as JsonObj | undefined) ?? {};
+    assertAllowedKeys(pObj, HOST_PROFILE_KEYS, pLoc);
+    if (pObj["http"]) assertAllowedKeys(pObj["http"], HOST_HTTP_KEYS, `${pLoc}.http`);
+    if (pObj["security"] && typeof pObj["security"] === "object") {
+      const sec = pObj["security"] as JsonObj;
+      assertAllowedKeys(sec, HOST_SECURITY_KEYS, `${pLoc}.security`);
+      if (sec["oidc"]) assertAllowedKeys(sec["oidc"], HOST_OIDC_KEYS, `${pLoc}.security.oidc`);
+      if (sec["cors"]) assertAllowedKeys(sec["cors"], HOST_CORS_KEYS, `${pLoc}.security.cors`);
+      if (sec["systemPrincipal"]) {
+        assertAllowedKeys(sec["systemPrincipal"], HOST_PRINCIPAL_KEYS, `${pLoc}.security.systemPrincipal`);
+      }
+    }
+    if (pObj["storage"]) assertAllowedKeys(pObj["storage"], HOST_STORAGE_KEYS, `${pLoc}.storage`);
+    if (pObj["blobs"]) assertAllowedKeys(pObj["blobs"], HOST_BLOBS_KEYS, `${pLoc}.blobs`);
+    if (pObj["messaging"]) assertAllowedKeys(pObj["messaging"], HOST_MESSAGING_KEYS, `${pLoc}.messaging`);
+    if (pObj["defaultPrincipal"]) {
+      assertAllowedKeys(pObj["defaultPrincipal"], HOST_PRINCIPAL_KEYS, `${pLoc}.defaultPrincipal`);
+    }
+    const personas = (pObj["personas"] as readonly JsonObj[] | undefined) ?? [];
+    for (let i = 0; i < personas.length; i++) {
+      assertAllowedKeys(personas[i], HOST_PERSONA_KEYS, `${pLoc}.personas[${i}]`);
+    }
+    if (pObj["bootstrap"] && typeof pObj["bootstrap"] === "object") {
+      const bObj = pObj["bootstrap"] as JsonObj;
+      assertAllowedKeys(bObj, HOST_BOOTSTRAP_KEYS, `${pLoc}.bootstrap`);
+      for (const mKey of ["seedMessages", "seedMessagesIfTopicEmpty"] as const) {
+        const list = (bObj[mKey] as readonly JsonObj[] | undefined) ?? [];
+        for (let i = 0; i < list.length; i++) {
+          assertAllowedKeys(list[i], HOST_SEED_MESSAGE_KEYS, `${pLoc}.bootstrap.${mKey}[${i}]`);
+        }
+      }
+      const ens = (bObj["ensureRecords"] as readonly JsonObj[] | undefined) ?? [];
+      for (let i = 0; i < ens.length; i++) {
+        const er = ens[i]!;
+        assertAllowedKeys(er, HOST_ENSURE_RECORD_KEYS, `${pLoc}.bootstrap.ensureRecords[${i}]`);
+        if (er["actor"]) {
+          assertAllowedKeys(er["actor"], HOST_PRINCIPAL_KEYS, `${pLoc}.bootstrap.ensureRecords[${i}].actor`);
+        }
+      }
+    }
+  }
+}

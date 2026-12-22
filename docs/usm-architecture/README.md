@@ -1,6 +1,8 @@
 # USM Architecture & Skeleton Machine (`docs/usm-architecture`)
 
-Vollständige, in sich geschlossene Konzept- und Architektur-Dokumentation für das **Unified System Metamodel (USM v1.0)**: die Kombination aus **Datenmodell (`1:1 + Delta`), Zustandsautomat, projektübergreifender DMN-/JSONLogic-Regelbibliothek, Standard-OpenAPI 3.1 (`HATEOAS-light`, Kafka Messages & Claim-Check-Dokumente) und minimaler Port/Adapter-Ausführungsmaschine (`SkeletonMachine`)** über Backend und Frontend hinweg.
+> **Übergeordnetes Architektur-Manifest & Benchmark (Englisch):** [**The Declarative Hexagon (`../DECLARATIVE-HEXAGON.md`)**](../DECLARATIVE-HEXAGON.md)
+
+Vollständige, in sich geschlossene Konzept- und Architektur-Dokumentation für das **Unified System Metamodel (USM v1.0)** — unsere Referenzimplementierung des **Declarative Hexagon**: die Kombination aus **Datenmodell (`1:1 + Delta`), Zustandsautomat, projektübergreifender `= ...`-Formel-/DMN-/JSONLogic-Regelbibliothek, Standard-OpenAPI 3.1 (`HATEOAS-light`, Kafka Messages, `@portloom/doc` & OpenXML-Workbooks), Zero-Code-`HostManifest` und minimaler Port/Adapter-Ausführungsmaschine (`SkeletonMachine`)** über Backend und Frontend hinweg.
 
 ## Inhalt dieses Ordners
 

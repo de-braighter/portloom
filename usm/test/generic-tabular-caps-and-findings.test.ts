@@ -171,7 +171,7 @@ describe("USM Generic Tabular, Cap-Cascade, Findings & Multi-Record Context Prim
               severity: "error",
               level: "entry",
               title: "Falsches Jahr",
-              source: "KSBOB",
+              source: "Regulativ",
               remedy: "Datum korrigieren",
               forEach: { var: "entries" },
               when: { "!": { startsWith: [{ var: "item.date" }, "2025-"] } },

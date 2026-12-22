@@ -32,5 +32,6 @@ export * from "./evolution/migration-engine.js";
 export * from "./migration/portloom-v1-converter.js";
 export * from "./verifier/verification-runner.js";
 export * from "./production-host.js";
+export * from "./declarative-host.js";
 export * from "./serve.js";
 export * from "./cli.js";

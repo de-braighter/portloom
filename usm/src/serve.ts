@@ -118,6 +118,8 @@ export async function startUsmWorkbenchServer(opts: WorkbenchServerOptions): Pro
   readonly kafkaBroker: InMemoryKafkaBroker;
   readonly blobStore: BlobClaimCheckPort;
   readonly outbox: TransactionalOutboxEffectAdapter;
+  readonly machines: ReadonlyMap<string, SkeletonMachine>;
+  readonly contextAdapter: NodeBackendContextAdapter;
   readonly close: () => Promise<void>;
 }> {
   const frontendSkeleton = compileFromFile(opts.frontendFile);
@@ -274,6 +276,8 @@ export async function startUsmWorkbenchServer(opts: WorkbenchServerOptions): Pro
     kafkaBroker,
     blobStore,
     outbox,
+    machines: machinesByModule,
+    contextAdapter,
     close: async () => {
       for (const c of kafkaConsumers) {
         await c.stop();
