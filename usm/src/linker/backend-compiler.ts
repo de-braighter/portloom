@@ -36,6 +36,7 @@ import type {
   StorageTemporalPlan
 } from "../kernel/skeleton-types.js";
 import { SkeletonCompileError } from "./errors.js";
+import { isFormulaString } from "./expr-dsl.js";
 import {
   compileModuleDecisionTables,
   inlineAndTypecheckRule,
@@ -1665,12 +1666,32 @@ export function compileBackendModule(
             ? { context: compiledCreateCtx.contextScopeFields }
             : {})
         };
-        const accessAst = typeof cc["accessPolicy"] === "string"
-          ? compileNamedRule(cc["accessPolicy"], rawAccessPolicies, libraries, { entity: aggFields, [aggName]: aggFields }, requiredExtensions, "rules.accessPolicies", compiledDecisionTables)
-          : undefined;
-        const guardAst = typeof cc["guard"] === "string"
-          ? compileNamedRule(cc["guard"], rawGuards, libraries, stepScope, requiredExtensions, "rules.guards", compiledDecisionTables)
-          : undefined;
+        const accessAst =
+          typeof cc["accessPolicy"] === "string"
+            ? isFormulaString(cc["accessPolicy"])
+              ? inlineAndTypecheckRule(
+                  cc["accessPolicy"],
+                  libraries,
+                  { entity: aggFields, [aggName]: aggFields },
+                  requiredExtensions,
+                  `${aggName}.createCommand.accessPolicy`,
+                  compiledDecisionTables
+                ).ast
+              : compileNamedRule(cc["accessPolicy"], rawAccessPolicies, libraries, { entity: aggFields, [aggName]: aggFields }, requiredExtensions, "rules.accessPolicies", compiledDecisionTables)
+            : undefined;
+        const guardAst =
+          typeof cc["guard"] === "string"
+            ? isFormulaString(cc["guard"])
+              ? inlineAndTypecheckRule(
+                  cc["guard"],
+                  libraries,
+                  stepScope,
+                  requiredExtensions,
+                  `${aggName}.createCommand.guard`,
+                  compiledDecisionTables
+                ).ast
+              : compileNamedRule(cc["guard"], rawGuards, libraries, stepScope, requiredExtensions, "rules.guards", compiledDecisionTables)
+            : undefined;
         const invariants = compileInvariantRefs(
           (cc["invariants"] as readonly string[] | undefined) ?? [],
           rawInvariants,
@@ -1793,12 +1814,32 @@ export function compileBackendModule(
               : {})
           };
 
-          const accessAst = typeof tRaw["accessPolicy"] === "string"
-            ? compileNamedRule(tRaw["accessPolicy"], rawAccessPolicies, libraries, preScope, requiredExtensions, "rules.accessPolicies", compiledDecisionTables)
-            : undefined;
-          const guardAst = typeof tRaw["guard"] === "string"
-            ? compileNamedRule(tRaw["guard"], rawGuards, libraries, stepScope, requiredExtensions, "rules.guards", compiledDecisionTables)
-            : undefined;
+          const accessAst =
+            typeof tRaw["accessPolicy"] === "string"
+              ? isFormulaString(tRaw["accessPolicy"])
+                ? inlineAndTypecheckRule(
+                    tRaw["accessPolicy"],
+                    libraries,
+                    preScope,
+                    requiredExtensions,
+                    `states.${stateName}.on.${intent}.accessPolicy`,
+                    compiledDecisionTables
+                  ).ast
+                : compileNamedRule(tRaw["accessPolicy"], rawAccessPolicies, libraries, preScope, requiredExtensions, "rules.accessPolicies", compiledDecisionTables)
+              : undefined;
+          const guardAst =
+            typeof tRaw["guard"] === "string"
+              ? isFormulaString(tRaw["guard"])
+                ? inlineAndTypecheckRule(
+                    tRaw["guard"],
+                    libraries,
+                    stepScope,
+                    requiredExtensions,
+                    `states.${stateName}.on.${intent}.guard`,
+                    compiledDecisionTables
+                  ).ast
+                : compileNamedRule(tRaw["guard"], rawGuards, libraries, stepScope, requiredExtensions, "rules.guards", compiledDecisionTables)
+              : undefined;
           const invariants = compileInvariantRefs(
             (tRaw["invariants"] as readonly string[] | undefined) ?? [],
             rawInvariants,

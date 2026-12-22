@@ -567,4 +567,325 @@ describe("12-Slot WebDomDesignSystemAdapter & Multi-Module Live Server", () => {
       unmount();
     }
   });
+
+  it("6) renders Stone theme, AppShell, PageHeader, KpiGrid, interactive Line-Tabs, and semantic widgets cleanly", async () => {
+    const { parseOpenApiContract } = await import("../src/linker/schema-folder.js");
+    const { compileFrontendModule } = await import("../src/linker/frontend-compiler.js");
+    const { UsmMcpAgentAdapter } = await import("../src/adapters/frontend/mcp-agent-adapter.js");
+
+    const oa = parseOpenApiContract("demoApi", {
+      openapi: "3.1.0",
+      paths: {
+        "/api/dash/{id}": {
+          get: {
+            operationId: "getDash",
+            parameters: [{ name: "id", in: "path", required: true, schema: { type: "string" } }],
+            responses: { "200": { content: { "application/json": { schema: { type: "object" } } } } }
+          }
+        }
+      },
+      components: {
+        schemas: {
+          Dash: {
+            type: "object",
+            properties: {
+              id: { type: "string" },
+              title: { type: "string" },
+              status: { type: "string" },
+              gross: { type: "number" },
+              cap: { type: "number" },
+              errorCount: { type: "integer" },
+              unread: { type: "integer" },
+              findings: { type: "array", items: { type: "object" } },
+              steps: { type: "array", items: { type: "object" } },
+              orgs: { type: "array", items: { type: "object" } },
+              settlement: { type: "object" },
+              klr: { type: "object" },
+              messages: { type: "array", items: { type: "object" } }
+            }
+          }
+        }
+      }
+    });
+
+    const feSkel = compileFrontendModule(
+      {
+        usmVersion: "1.0",
+        kind: "FrontendModule",
+        module: "stone-shell-test",
+        theme: { preset: "stone" },
+        shell: {
+          brandIcon: "✓",
+          titleKey: "stone-shell-test.brand.title",
+          subtitleKey: "stone-shell-test.brand.sub",
+          topBanner: {
+            tone: "amber",
+            strongKey: "stone-shell-test.banner.mvp",
+            textKey: "stone-shell-test.banner.text"
+          },
+          banners: [
+            {
+              id: "demoInfo",
+              tone: "amber-subtle",
+              collapsible: true,
+              summaryKey: "stone-shell-test.demo.summary",
+              textKey: "stone-shell-test.demo.detail",
+              metaExpr: { cat: ["Jahr 2025"] }
+            }
+          ],
+          nav: [
+            {
+              id: "navDash",
+              intent: "GO_DASH",
+              labelKey: "stone-shell-test.nav.dash",
+              activeInStates: ["viewing"],
+              badgeExpr: { coalesce: [{ var: "DashView.unread" }, 0] }
+            }
+          ]
+        },
+        contracts: { demoApi: { openapi: "inline" } },
+        models: {
+          DashView: { $fromSchema: "demoApi#/components/schemas/Dash" }
+        },
+        rules: {
+          guards: {
+            neverAllowed: false
+          }
+        },
+        stateMachine: {
+          initial: "viewing",
+          states: {
+            viewing: {
+              on: {
+                GO_DASH: { target: "viewing" },
+                ACTION_TAB2: { target: "viewing" },
+                BLOCKED_ACTION: { guard: "neverAllowed", target: "viewing" }
+              }
+            }
+          }
+        },
+        routes: [{ path: "/dash", state: "viewing" }],
+        surfaces: {
+          root: {
+            archetype: "Workspace",
+            uiDelta: { layout: "stack" },
+            regions: {
+              primary: {
+                archetype: "Stack",
+                items: [
+                  {
+                    id: "hdr",
+                    archetype: "PageHeader",
+                    model: "DashView",
+                    headingFrom: "title",
+                    badgeField: "status",
+                    subtitleExpr: { cat: ["Meldung 2025"] },
+                    triggers: [
+                      { intent: "GO_DASH", role: "primary" },
+                      { intent: "BLOCKED_ACTION", role: "neutral", hideWhenDisabled: true }
+                    ]
+                  },
+                  {
+                    id: "kpis",
+                    archetype: "KpiGrid",
+                    model: "DashView",
+                    kpis: [
+                      {
+                        id: "grossKpi",
+                        labelKey: "stone-shell-test.kpi.gross",
+                        valueFrom: "gross",
+                        format: "chf",
+                        barShareExpr: { "/": [{ coalesce: [{ var: "DashView.gross" }, 0] }, 100000] },
+                        barMarker: 0.8
+                      }
+                    ]
+                  },
+                  {
+                    id: "mainTabs",
+                    archetype: "Tabs",
+                    tabs: [
+                      {
+                        id: "overview",
+                        labelKey: "stone-shell-test.tab.overview",
+                        dotWhen: { ">": [{ coalesce: [{ var: "DashView.errorCount" }, 0] }, 0] },
+                        content: {
+                          archetype: "Section",
+                          headingKey: "stone-shell-test.sec.check",
+                          content: {
+                            archetype: "ReadView",
+                            model: "DashView",
+                            uiDelta: {
+                              fields: ["steps", "orgs", "findings"],
+                              widgets: {
+                                steps: "step-path",
+                                orgs: "checklist-matrix",
+                                findings: "finding-list"
+                              }
+                            }
+                          }
+                        }
+                      },
+                      {
+                        id: "finance",
+                        labelKey: "stone-shell-test.tab.finance",
+                        triggers: [{ intent: "ACTION_TAB2", role: "neutral" }],
+                        content: {
+                          archetype: "ReadView",
+                          model: "DashView",
+                          uiDelta: {
+                            fields: ["settlement", "klr", "messages"],
+                            widgets: {
+                              settlement: "settlement-table",
+                              klr: "klr-matrix",
+                              messages: "conversation-thread"
+                            }
+                          }
+                        }
+                      }
+                    ]
+                  }
+                ]
+              }
+            }
+          }
+        }
+      },
+      { demoApi: oa },
+      {},
+      "hash-stone-shell"
+    );
+
+    // Built-in widgets must NOT require external custom extensions
+    assert.deepEqual(feSkel.requiredCapabilities.extensions, []);
+
+    const store = new ReactiveSnapshotStore();
+    const context = new DeterministicContextAdapter();
+    const extensions = new MapExtensionAdapter();
+    const machine = new SkeletonMachine(feSkel, {
+      store,
+      uow: store,
+      effects: { emit: async () => ({}) },
+      context,
+      extensions
+    });
+    const router = new UrlRouterSyncAdapter(machine, store);
+    const projector = new SurfaceProjector(feSkel, store, context, extensions);
+    const miniDoc = new MiniDocument();
+    const container = miniDoc.createElement("div");
+    const dom = new WebDomDesignSystemAdapter({
+      doc: miniDoc as unknown as Document,
+      machine,
+      store,
+      projector,
+      messages: {
+        "stone-shell-test.brand.title": "GrantWorkbench",
+        "stone-shell-test.tab.overview": "Übersicht",
+        "stone-shell-test.tab.finance": "Abrechnung"
+      }
+    });
+    const unmount = dom.mount(container as unknown as HTMLElement);
+    try {
+      await store.save(
+        "__ui__",
+        "__singleton__",
+        null,
+        {
+          __state: "viewing",
+          DashView: {
+            id: "d-1",
+            title: "Helvetia Verband",
+            status: "approved",
+            gross: 85000,
+            cap: 100000,
+            errorCount: 1,
+            unread: 3,
+            steps: [
+              { id: "s1", label: "Freigegeben", done: true, note: "17/17" },
+              { id: "s2", label: "Abgegeben", done: false, note: "offen" }
+            ],
+            orgs: [
+              {
+                organisationId: "hv-ch",
+                name: "Helvetia Verband",
+                role: "umbrella",
+                status: "approved",
+                gross: 85000,
+                margin4: 2000,
+                enclosuresComplete: true,
+                errorCount: 0
+              }
+            ],
+            findings: [
+              {
+                rule: "R-EVIDENCE-80",
+                severity: "error",
+                title: "Nachweisquote unter 80 %",
+                source: "Richtlinie Anh. 1",
+                remedy: "Nachweis nachtragen.",
+                text: "Nur 70 % nachgewiesen."
+              }
+            ],
+            settlement: {
+              lines: [
+                { category: "advisory_hours", group: "A", unitsIV: 100, unitsAHV: 20, rate: 68, amount: 8160 }
+              ],
+              gross: 8160,
+              reductions: [],
+              net: 8160,
+              cap: 10000
+            },
+            klr: {
+              costObjects: { advisory_hours: 12000 },
+              matrix: {
+                costs: {
+                  personnel: { ledger: 12000, delimitation: 0, overhead: 0, byCostObject: { advisory_hours: 12000 } }
+                },
+                revenues: {}
+              }
+            },
+            messages: [{ authorName: "Clara Muster", createdAt: "2026-04-15", text: "Bitte prüfen." }]
+          }
+        },
+        {}
+      );
+
+      assert.ok(container.className.includes("usm-theme-stone"), "applies Stone theme preset");
+      assert.ok(container.textContent.includes("GrantWorkbench"), "renders AppShell brand");
+      assert.ok(container.textContent.includes("Helvetia Verband"), "renders PageHeader heading");
+      assert.ok(container.textContent.includes("Freigegeben"), "renders localized status badge");
+      assert.ok(container.textContent.includes("CHF 85’000"), "renders Swiss CHF KPI value");
+      assert.equal(
+        container.querySelector(`[data-intent="BLOCKED_ACTION"]`),
+        null,
+        "hides disabled trigger when hideWhenDisabled is true"
+      );
+
+      // Tab 2 action button is NOT rendered in DOM while Tab 1 is active
+      assert.equal(container.querySelector(`[data-intent="ACTION_TAB2"]`), null);
+
+      // Headless MCP agent adapter sees merged ReadView values and tab triggers across all visible tabs
+      const mcp = new UsmMcpAgentAdapter({
+        skeleton: feSkel,
+        machine,
+        store,
+        router,
+        projector,
+        effects: { emit: async () => ({}) }
+      });
+      const mcpSnap = mcp.inspectAgentSnapshot();
+      assert.ok(mcpSnap.enabledIntents.some((i) => i.intent === "ACTION_TAB2"));
+      const dashRv = mcpSnap.readViews.find((rv) => rv.model === "DashView")!;
+      assert.ok(Array.isArray(dashRv.values["findings"]));
+      assert.ok(dashRv.values["settlement"]);
+
+      // Click Tab 2 ('finance') -> switches active tab panel & renders Tab 2 action button
+      container.querySelector(`[data-tab-id="finance"]`)!.trigger("click");
+      assert.ok(container.querySelector(`[data-intent="ACTION_TAB2"]`), "renders active tab triggers");
+      assert.ok(container.textContent.includes("CHF 8’160"), "renders settlement-table widget");
+      assert.ok(container.textContent.includes("Bitte prüfen."), "renders conversation-thread widget");
+    } finally {
+      unmount();
+      router.dispose();
+    }
+  });
 });

@@ -6,6 +6,7 @@ import {
   type ValidatedLibraryDecisionTable
 } from "./decision-table-compiler.js";
 import { SkeletonCompileError } from "./errors.js";
+import { desugarJsonLogicInput } from "./expr-dsl.js";
 import { validateRuleLibraryStructure } from "./structural-validator.js";
 
 export interface ValidatedLibraryRule {
@@ -63,7 +64,7 @@ export function compileAndVerifyRuleLibrary(raw: JsonObj, sourceLabel = "RuleLib
       };
     }
 
-    const logic = ruleDef["logic"] as JsonLogicAst;
+    const logic = desugarJsonLogicInput(ruleDef["logic"], `${loc}.logic`);
     verifyRuleOnlyUsesDeclaredParams(logic, params, loc);
 
     const tests = (ruleDef["tests"] as readonly JsonObj[] | undefined) ?? [];

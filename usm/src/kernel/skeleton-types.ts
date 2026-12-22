@@ -474,12 +474,83 @@ export interface CompiledFieldPolicyPlan {
 export interface CompiledTriggerPlan {
   readonly intent: string;
   readonly role: "primary" | "destructive" | "neutral";
+  readonly labelKey?: string;
+  readonly hideWhenDisabled?: boolean;
+}
+
+export interface CompiledThemePlan {
+  readonly preset?: "default" | "stone";
+  readonly tokens?: Readonly<Record<string, string>>;
+}
+
+export interface CompiledShellBannerPlan {
+  readonly id: string;
+  readonly tone: "amber" | "amber-subtle" | "violet" | "sky" | "muted";
+  readonly collapsible?: boolean;
+  readonly defaultOpen?: boolean;
+  readonly summaryKey?: string;
+  readonly strongKey?: string;
+  readonly textKey: string;
+  readonly metaKey?: string;
+  readonly metaExpr?: JsonLogicAst;
+  readonly visibleWhen?: JsonLogicAst;
+}
+
+export interface CompiledShellNavItemPlan {
+  readonly id: string;
+  readonly intent: string;
+  readonly labelKey?: string;
+  readonly activeInStates?: readonly string[];
+  readonly visibleWhen?: JsonLogicAst;
+  readonly badgeExpr?: JsonLogicAst;
+}
+
+export interface CompiledShellPlan {
+  readonly brandIcon?: string;
+  readonly titleKey: string;
+  readonly subtitleKey?: string;
+  readonly topBanner?: {
+    readonly tone: "amber" | "violet" | "sky";
+    readonly strongKey?: string;
+    readonly textKey: string;
+  };
+  readonly banners?: readonly CompiledShellBannerPlan[];
+  readonly nav?: readonly CompiledShellNavItemPlan[];
+}
+
+export interface CompiledTabPlan {
+  readonly id: string;
+  readonly labelKey?: string;
+  readonly visibleWhen?: JsonLogicAst;
+  readonly dotWhen?: JsonLogicAst;
+  readonly badgeExpr?: JsonLogicAst;
+  readonly triggers?: readonly CompiledTriggerPlan[];
+  readonly content: CompiledSurfaceNode;
+}
+
+export interface CompiledKpiPlan {
+  readonly id: string;
+  readonly labelKey: string;
+  readonly valueFrom?: string;
+  readonly valueExpr?: JsonLogicAst;
+  readonly format?: "text" | "number" | "chf" | "percent" | "dateCh";
+  readonly tone?: "neutral" | "good" | "warn" | "error";
+  readonly toneExpr?: JsonLogicAst;
+  readonly noteKey?: string;
+  readonly noteExpr?: JsonLogicAst;
+  readonly barShareExpr?: JsonLogicAst;
+  readonly barMarker?: number;
+  readonly segmentsExpr?: JsonLogicAst;
 }
 
 export interface CompiledSurfaceNode {
   readonly id?: string;
   readonly archetype:
     | "Workspace"
+    | "PageHeader"
+    | "KpiGrid"
+    | "Stack"
+    | "Banner"
     | "Dialog"
     | "Sheet"
     | "Section"
@@ -493,22 +564,43 @@ export interface CompiledSurfaceNode {
     | "FeedbackRegion";
   readonly activeInStates?: readonly string[];
   readonly visibleInStates?: readonly string[];
+  readonly visibleWhen?: JsonLogicAst;
   readonly model?: string;
   readonly bindPort?: string;
   readonly filterModel?: string;
   readonly filterIntent?: string;
   readonly rowIntent?: string;
+  readonly rowIdField?: string;
+  readonly headingKey?: string;
+  readonly headingFrom?: string;
+  readonly headingExpr?: JsonLogicAst;
+  readonly subtitleKey?: string;
+  readonly subtitleExpr?: JsonLogicAst;
+  readonly badgeField?: string;
+  readonly descriptionKey?: string;
+  readonly textKey?: string;
+  readonly textExpr?: JsonLogicAst;
+  readonly tone?: "amber" | "sky" | "red" | "emerald" | "violet" | "muted";
   readonly customComponent?: string;
   readonly uiDelta?: {
     readonly columns?: readonly string[];
     readonly fields?: readonly string[];
     readonly hidden?: readonly string[];
-    readonly groups?: readonly { readonly id: string; readonly fields: readonly string[] }[];
+    readonly groups?: readonly { readonly id: string; readonly headingKey?: string; readonly fields: readonly string[] }[];
     readonly widgets?: Readonly<Record<string, string>>;
+    readonly layout?: "split" | "stack";
+    readonly formColumns?: number;
+    readonly inlineFilter?: boolean;
+    readonly hideLabels?: boolean;
+    readonly hideDisabledTriggers?: boolean;
+    readonly triggerPlacement?: "header" | "footer";
   };
   readonly triggers?: readonly CompiledTriggerPlan[];
   readonly regions?: Readonly<Record<string, CompiledSurfaceNode>>;
   readonly content?: CompiledSurfaceNode;
+  readonly items?: readonly CompiledSurfaceNode[];
+  readonly tabs?: readonly CompiledTabPlan[];
+  readonly kpis?: readonly CompiledKpiPlan[];
   readonly steps?: readonly {
     readonly state: string;
     readonly content: CompiledSurfaceNode;
@@ -517,6 +609,8 @@ export interface CompiledSurfaceNode {
 }
 
 export interface CompiledSurfaceTree {
+  readonly theme?: CompiledThemePlan;
+  readonly shell?: CompiledShellPlan;
   readonly root: CompiledSurfaceNode;
   readonly overlays: readonly CompiledSurfaceNode[];
 }

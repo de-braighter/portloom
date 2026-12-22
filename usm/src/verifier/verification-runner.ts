@@ -8,6 +8,7 @@ import { evalJsonLogic, getPathValue, isTruthy } from "../kernel/json-logic.js";
 import { inspectOpenXmlWorkbook } from "../kernel/openxml-workbook.js";
 import type { PrincipalContext } from "../kernel/ports.js";
 import type { HttpCallPlan, JsonLogicAst, JsonObj } from "../kernel/skeleton-types.js";
+import { desugarJsonLogicInput, isFormulaString } from "../linker/expr-dsl.js";
 import { parseOpenApiContract, toHttpCallPlan } from "../linker/schema-folder.js";
 
 const SAMPLE_MINIMAL_PDF =
@@ -240,7 +241,10 @@ async function executeStepNode(
       for (let itemIdx = 0; itemIdx < resolvedItems.length; itemIdx++) {
         captured[asVar] = resolvedItems[itemIdx];
         if (fe["when"] !== undefined) {
-          const interpolatedWhen = interpolateCaptured(fe["when"], captured, ctx.baseDir) as JsonLogicAst;
+          const interpolatedWhen = desugarJsonLogicInput(
+            interpolateCaptured(fe["when"], captured, ctx.baseDir),
+            `${stepLabel}.forEach.when`
+          );
           if (!isTruthy(evalJsonLogic(interpolatedWhen, captured))) {
             continue;
           }
@@ -567,9 +571,16 @@ async function verifyHttpResponseAndCapture(
   if (step["capture"] && typeof step["capture"] === "object") {
     for (const [varName, spec] of Object.entries(step["capture"] as JsonObj)) {
       if (typeof spec === "string") {
-        captured[varName] = spec === "$root" || spec === "" ? body : getPathValue(body, spec);
+        if (isFormulaString(spec)) {
+          captured[varName] = evalJsonLogic(desugarJsonLogicInput(spec, `${label}.capture.${varName}`), body);
+        } else {
+          captured[varName] = spec === "$root" || spec === "" ? body : getPathValue(body, spec);
+        }
       } else if (spec && typeof spec === "object" && (spec as JsonObj)["expr"] !== undefined) {
-        captured[varName] = evalJsonLogic((spec as JsonObj)["expr"] as JsonLogicAst, body);
+        captured[varName] = evalJsonLogic(
+          desugarJsonLogicInput((spec as JsonObj)["expr"], `${label}.capture.${varName}.expr`),
+          body
+        );
       }
     }
   }
@@ -588,7 +599,10 @@ function assertJsonLogicPredicates(
       typeof entry === "object" &&
       !Array.isArray(entry) &&
       Object.prototype.hasOwnProperty.call(entry, "expr");
-    const expr = (hasWrapper ? (entry as JsonObj)["expr"] : entry) as JsonLogicAst;
+    const expr = desugarJsonLogicInput(
+      hasWrapper ? (entry as JsonObj)["expr"] : entry,
+      `${label}.expectWhere[${i}]`
+    );
     const desc =
       hasWrapper && typeof (entry as JsonObj)["label"] === "string"
         ? ` (${String((entry as JsonObj)["label"])})`
@@ -851,7 +865,9 @@ function interpolateCaptured(
     const rawObj = value as JsonObj;
     const keys = Object.keys(rawObj);
     if (keys.length === 1 && keys[0] === "$expr") {
-      const interpolatedAst = interpolateCaptured(rawObj["$expr"], captured, baseDir) as JsonLogicAst;
+      const interpolatedAst = desugarJsonLogicInput(
+        interpolateCaptured(rawObj["$expr"], captured, baseDir)
+      );
       return evalJsonLogic(interpolatedAst, captured);
     }
     if (keys.length === 1 && keys[0] === "$base64FromFile") {

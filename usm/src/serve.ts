@@ -38,6 +38,7 @@ export interface WorkbenchPersonaOption {
   readonly roles: readonly string[];
   readonly tenantId?: string;
   readonly claims?: JsonObj;
+  readonly homeRoute?: string;
 }
 
 export interface WorkbenchServerOptions {
@@ -503,7 +504,8 @@ async function handleHttp(
           ctx.personas,
           ctx.messages,
           ctx.i18nCatalogs,
-          ctx.defaultLocale
+          ctx.defaultLocale,
+          Boolean(ctx.frontendSkeleton.adapterPlans.surfaces?.shell)
         )
       );
       return;
@@ -613,26 +615,27 @@ function buildHostHtml(
   personas?: readonly WorkbenchPersonaOption[],
   customMessages?: Readonly<Record<string, string>>,
   i18nCatalogs?: Readonly<Record<string, Readonly<Record<string, string>>>>,
-  defaultLocale = "de"
+  defaultLocale = "de",
+  hasAppShell = false
 ): string {
   const personaOptions =
     personas && personas.length > 0
       ? personas
           .map((p) => {
-            const val = `${p.subject}|${p.roles.join(",")}|${JSON.stringify(p.claims ?? {})}`;
+            const val = `${p.subject}|${p.roles.join(",")}|${JSON.stringify(p.claims ?? {})}|${p.homeRoute ?? ""}`;
             return `<option value='${escapeHtmlAttr(val)}'>${escapeHtmlAttr(p.label)}</option>`;
           })
           .join("\n        ")
       : isGoldenMission
         ? [
-            `<option value='lead-bern|TEAM_LEAD|{"teamId":"TEAM-BERN"}'>Nora Keller — TEAM_LEAD (Zollteam Bern, RLS: TEAM-BERN)</option>`,
-            `<option value='auditor-ch|AUDITOR|{}'>Dr. Beat Wyss — AUDITOR (Revision CH, RLS-Bypass &amp; Eskalationsfreigabe)</option>`,
-            `<option value='lead-basel|TEAM_LEAD|{"teamId":"TEAM-BASEL"}'>Lukas Steiner — TEAM_LEAD (Zollteam Basel, RLS: TEAM-BASEL)</option>`
+            `<option value='lead-bern|TEAM_LEAD|{"teamId":"TEAM-BERN"}|'>Nora Keller — TEAM_LEAD (Zollteam Bern, RLS: TEAM-BERN)</option>`,
+            `<option value='auditor-ch|AUDITOR|{}|'>Dr. Beat Wyss — AUDITOR (Revision CH, RLS-Bypass &amp; Eskalationsfreigabe)</option>`,
+            `<option value='lead-basel|TEAM_LEAD|{"teamId":"TEAM-BASEL"}|'>Lukas Steiner — TEAM_LEAD (Zollteam Basel, RLS: TEAM-BASEL)</option>`
           ].join("\n        ")
         : [
-            `<option value="clara-creator|ORDER_CREATOR,ORDER_APPROVER|{}">Clara &amp; Martin (Creator + Approver)</option>`,
-            `<option value="clara-creator|ORDER_CREATOR|{}">Nur ORDER_CREATOR (Storno gesperrt)</option>`,
-            `<option value="martin-approver|ORDER_APPROVER|{}">Nur ORDER_APPROVER (Storno aktiv)</option>`
+            `<option value="clara-creator|ORDER_CREATOR,ORDER_APPROVER|{}|">Clara &amp; Martin (Creator + Approver)</option>`,
+            `<option value="clara-creator|ORDER_CREATOR|{}|">Nur ORDER_CREATOR (Storno gesperrt)</option>`,
+            `<option value="martin-approver|ORDER_APPROVER|{}|">Nur ORDER_APPROVER (Storno aktiv)</option>`
           ].join("\n        ");
 
   const mergedMessages = customMessages
@@ -642,8 +645,8 @@ function buildHostHtml(
   const locales = i18nCatalogs ? Object.keys(i18nCatalogs) : [];
   const localeSwitcherHtml =
     locales.length > 1
-      ? `<label for="locale-select">Sprache:</label>
-      <select id="locale-select" aria-label="Language">
+      ? `${hasAppShell ? "" : '<label for="locale-select">Sprache:</label>'}
+      <select id="locale-select" aria-label="Sprache">
         ${locales
           .map(
             (loc) =>
@@ -653,12 +656,38 @@ function buildHostHtml(
       </select>`
       : "";
 
+  const topChromeHtml = hasAppShell
+    ? `<div id="usm-shell-controls" class="usm-shell-ctx">
+      ${localeSwitcherHtml}
+      <select id="persona-select" aria-label="Angemeldete Person">
+        ${personaOptions}
+      </select>
+      <span id="persona-avatar" class="usm-shell-avatar" aria-hidden="true">U</span>
+      <button id="toggle-inspector" type="button" title="SQL &amp; Outbox Inspector">SQL</button>
+      <a href="/studio" class="usm-shell-studio-link" title="Live YAML Studio">Studio</a>
+    </div>`
+    : `<div class="usm-devbar">
+    <div>
+      <strong>Portloom USM Runtime</strong> · Modul: <code>${moduleId}</code>
+      <span style="color:#94a3b8;margin-left:8px">(100 % deklarativ aus YAML + OpenAPI + JSONLogic)</span>
+    </div>
+    <div style="display:flex;gap:10px;align-items:center">
+      ${localeSwitcherHtml}
+      <label for="persona-select">Rolle &amp; RLS (HATEOAS-light <code>_actions</code>):</label>
+      <select id="persona-select">
+        ${personaOptions}
+      </select>
+      <button id="toggle-inspector" type="button">SQL &amp; Outbox Inspector</button>
+      <a href="/studio" style="color:#38bdf8;text-decoration:none;font-weight:600"> Serverless Live-Studio →</a>
+    </div>
+  </div>`;
+
   return `<!DOCTYPE html>
 <html lang="de">
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>USM Live Runtime — ${moduleId}</title>
+  <title>Portloom USM · ${moduleId}</title>
   <style>
 ${USM_WEB_DESIGN_SYSTEM_CSS}
 .usm-devbar {
@@ -680,14 +709,57 @@ ${USM_WEB_DESIGN_SYSTEM_CSS}
   font-size: 0.83rem;
   cursor: pointer;
 }
+.usm-shell-ctx {
+  display: flex;
+  flex-wrap: nowrap;
+  align-items: center;
+  gap: 6px;
+}
+.usm-shell-ctx select, .usm-shell-ctx button, .usm-shell-studio-link {
+  background: rgba(250, 250, 249, 0.1);
+  color: #fafaf9;
+  border: 1px solid rgba(250, 250, 249, 0.22);
+  border-radius: 6px;
+  height: 30px;
+  padding: 0 8px;
+  font-size: 0.78rem;
+  font-family: inherit;
+  cursor: pointer;
+  text-decoration: none;
+  display: inline-flex;
+  align-items: center;
+  white-space: nowrap;
+}
+.usm-shell-ctx select option {
+  background: #1c1917;
+  color: #fafaf9;
+}
+.usm-shell-ctx select#persona-select {
+  max-width: 135px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.usm-shell-avatar {
+  width: 34px;
+  height: 34px;
+  border-radius: 999px;
+  background: #fafaf9;
+  color: #1c1917;
+  font-size: 0.8rem;
+  font-weight: 700;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
 .usm-inspector {
-  max-width: 1320px;
+  max-width: 1536px;
   margin: 0 auto 24px;
   padding: 0 24px;
 }
 .usm-inspector pre {
-  background: #0f172a;
-  color: #e2e8f0;
+  background: #1c1917;
+  color: #e7e5e4;
   padding: 14px;
   border-radius: 8px;
   font-size: 0.78rem;
@@ -696,21 +768,7 @@ ${USM_WEB_DESIGN_SYSTEM_CSS}
   </style>
 </head>
 <body>
-  <div class="usm-devbar">
-    <div>
-      <strong>Portloom USM Runtime</strong> · Modul: <code>${moduleId}</code>
-      <span style="color:#94a3b8;margin-left:8px">(100 % deklarativ aus YAML + OpenAPI + JSONLogic)</span>
-    </div>
-    <div style="display:flex;gap:10px;align-items:center">
-      ${localeSwitcherHtml}
-      <label for="persona-select">Rolle &amp; RLS (HATEOAS-light <code>_actions</code>):</label>
-      <select id="persona-select">
-        ${personaOptions}
-      </select>
-      <button id="toggle-inspector" type="button">SQL &amp; Outbox Inspector</button>
-      <a href="/studio" style="color:#38bdf8;text-decoration:none;font-weight:600"> Serverless Live-Studio →</a>
-    </div>
-  </div>
+  ${topChromeHtml}
 
   <div id="usm-app"></div>
 
@@ -725,17 +783,28 @@ ${USM_WEB_DESIGN_SYSTEM_CSS}
     const MESSAGES = ${JSON.stringify(mergedMessages)};
     const I18N_CATALOGS = ${JSON.stringify(i18nCatalogs ?? null)};
     const DEFAULT_LOCALE = ${JSON.stringify(defaultLocale)};
+    const HAS_APP_SHELL = ${JSON.stringify(hasAppShell)};
     const localeSelect = document.getElementById("locale-select");
     const personaSelect = document.getElementById("persona-select");
+    const personaAvatar = document.getElementById("persona-avatar");
+    const shellControls = document.getElementById("usm-shell-controls");
     const inspectorPanel = document.getElementById("inspector-panel");
     const inspectorPre = document.getElementById("inspector-json");
 
+    function updateAvatar() {
+      if (!personaAvatar || !personaSelect) return;
+      const txt = personaSelect.options[personaSelect.selectedIndex]?.text || "";
+      const namePart = txt.split("—")[0]?.trim() || "U";
+      const initials = namePart.split(/\\s+/).slice(0, 2).map((w) => w[0]?.toUpperCase() || "").join("");
+      personaAvatar.textContent = initials || "U";
+    }
+
     function parseSelectedPrincipal() {
-      const [subject, rolesStr, claimsJson] = personaSelect.value.split("|");
+      const [subject, rolesStr, claimsJson, homeRoute] = personaSelect.value.split("|");
       const roles = rolesStr ? rolesStr.split(",").filter(Boolean) : [];
       let claims = {};
       try { claims = claimsJson ? JSON.parse(claimsJson) : {}; } catch {}
-      return { subject, roles, claims, rawRoles: rolesStr || "", rawClaims: claimsJson || "" };
+      return { subject, roles, claims, rawRoles: rolesStr || "", rawClaims: claimsJson || "", homeRoute: homeRoute || "" };
     }
 
     function getPersonaHeaders() {
@@ -747,13 +816,16 @@ ${USM_WEB_DESIGN_SYSTEM_CSS}
       };
     }
 
+    updateAvatar();
     const initialP = parseSelectedPrincipal();
     const app = await bootBrowserFrontendApp({
       mountElement: document.getElementById("usm-app"),
       initialPrincipal: { subject: initialP.subject, roles: initialP.roles, claims: initialP.claims },
+      ...(initialP.homeRoute && !window.location.hash ? { initialRoute: initialP.homeRoute } : {}),
       getHeaders: getPersonaHeaders,
       locale: localeSelect ? localeSelect.value : DEFAULT_LOCALE,
       ...(I18N_CATALOGS ? { i18nCatalogs: I18N_CATALOGS } : {}),
+      ...(HAS_APP_SHELL && shellControls ? { shellHeaderControls: shellControls } : {}),
       messages: MESSAGES
     });
 
@@ -777,9 +849,14 @@ ${USM_WEB_DESIGN_SYSTEM_CSS}
 
     app.store.subscribe(() => { refreshInspector(); });
     personaSelect.addEventListener("change", async () => {
+      updateAvatar();
       const nextP = parseSelectedPrincipal();
       app.setPrincipal({ subject: nextP.subject, roles: nextP.roles, claims: nextP.claims });
-      await app.reloadCurrentRoute();
+      if (nextP.homeRoute) {
+        await app.router.navigate(nextP.homeRoute);
+      } else {
+        await app.reloadCurrentRoute();
+      }
       await refreshInspector();
     });
     document.getElementById("toggle-inspector").addEventListener("click", async () => {

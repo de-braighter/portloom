@@ -9,6 +9,7 @@ import type {
   JsonObj
 } from "../kernel/skeleton-types.js";
 import { SkeletonCompileError } from "./errors.js";
+import { desugarJsonLogicInput } from "./expr-dsl.js";
 
 export interface ValidatedLibraryDecisionTable {
   readonly name: string;
@@ -343,7 +344,7 @@ export function compileDecisionTablePlan(opts: {
     const rawThen = r["then"];
     const resultAst = opts.compileResultExpr
       ? opts.compileResultExpr(rawThen, `${rowLoc}.then`)
-      : (rawThen as JsonLogicAst);
+      : desugarJsonLogicInput(rawThen, `${rowLoc}.then`);
 
     if (hitPolicy === "SUM" && typeof resultAst !== "number" && (typeof resultAst !== "object" || resultAst === null)) {
       throw new SkeletonCompileError(
@@ -372,7 +373,7 @@ export function compileDecisionTablePlan(opts: {
   const defaultResultAst = hasDefaultResult
     ? opts.compileResultExpr
       ? opts.compileResultExpr(rawTable["defaultResult"], `${location}.defaultResult`)
-      : (rawTable["defaultResult"] as JsonLogicAst)
+      : desugarJsonLogicInput(rawTable["defaultResult"], `${location}.defaultResult`)
     : undefined;
 
   if (hasDefaultResult && typeof defaultResultAst === "string") {

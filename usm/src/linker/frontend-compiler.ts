@@ -6,19 +6,27 @@ import type {
   CompiledEffectPlan,
   CompiledFieldDescriptor,
   CompiledFieldPolicyPlan,
+  CompiledKpiPlan,
   CompiledMachinePlan,
   CompiledModelPlan,
+  CompiledShellBannerPlan,
+  CompiledShellNavItemPlan,
+  CompiledShellPlan,
   CompiledStateNodePlan,
   CompiledSurfaceNode,
   CompiledSurfaceTree,
+  CompiledTabPlan,
+  CompiledThemePlan,
   CompiledTransitionDecidePlan,
   CompiledTransitionPlan,
+  CompiledTriggerPlan,
   CompiledUrlRoutePlan,
   HttpCallPlan,
   JsonLogicAst,
   JsonObj
 } from "../kernel/skeleton-types.js";
 import { SkeletonCompileError } from "./errors.js";
+import { isFormulaString } from "./expr-dsl.js";
 import {
   compileModuleDecisionTables,
   inlineAndTypecheckRule,
@@ -565,11 +573,22 @@ export function compileFrontendModule(
         }
         let alwGuardAst: JsonLogicAst;
         if (typeof alwRaw["guard"] === "string") {
-          const gName = alwRaw["guard"];
-          if (!Object.hasOwn(compiledGuards, gName)) {
-            throw new SkeletonCompileError("UNKNOWN_RULE_REFERENCE", `Unknown UI guard '${gName}'`, alwLoc);
+          if (isFormulaString(alwRaw["guard"])) {
+            alwGuardAst = inlineAndTypecheckRule(
+              alwRaw["guard"],
+              libraries,
+              scopeModels,
+              requiredExtensions,
+              `${alwLoc}.guard`,
+              compiledDecisionTables
+            ).ast;
+          } else {
+            const gName = alwRaw["guard"];
+            if (!Object.hasOwn(compiledGuards, gName)) {
+              throw new SkeletonCompileError("UNKNOWN_RULE_REFERENCE", `Unknown UI guard '${gName}'`, alwLoc);
+            }
+            alwGuardAst = compiledGuards[gName]!;
           }
-          alwGuardAst = compiledGuards[gName]!;
         } else if (alwRaw["when"] !== undefined) {
           alwGuardAst = inlineAndTypecheckRule(
             alwRaw["when"],
@@ -618,11 +637,31 @@ export function compileFrontendModule(
 
         let guardAst: JsonLogicAst | undefined;
         if (typeof tRaw["guard"] === "string") {
-          const gName = tRaw["guard"];
-          if (!Object.hasOwn(compiledGuards, gName)) {
-            throw new SkeletonCompileError("UNKNOWN_RULE_REFERENCE", `Unknown UI guard '${gName}'`, loc);
+          if (isFormulaString(tRaw["guard"])) {
+            guardAst = inlineAndTypecheckRule(
+              tRaw["guard"],
+              libraries,
+              scopeModels,
+              requiredExtensions,
+              `${loc}.guard`,
+              compiledDecisionTables
+            ).ast;
+          } else {
+            const gName = tRaw["guard"];
+            if (!Object.hasOwn(compiledGuards, gName)) {
+              throw new SkeletonCompileError("UNKNOWN_RULE_REFERENCE", `Unknown UI guard '${gName}'`, loc);
+            }
+            guardAst = compiledGuards[gName];
           }
-          guardAst = compiledGuards[gName];
+        } else if (tRaw["guard"] && typeof tRaw["guard"] === "object") {
+          guardAst = inlineAndTypecheckRule(
+            tRaw["guard"],
+            libraries,
+            scopeModels,
+            requiredExtensions,
+            `${loc}.guard`,
+            compiledDecisionTables
+          ).ast;
         }
 
         let affordanceCheck: CompiledTransitionPlan["affordanceCheck"];
@@ -819,8 +858,13 @@ export function compileFrontendModule(
   // Surfaces + Static Proofs (Reachability, Trigger coverage, Dialog exit)
   const surfaces = compileSurfaceTree(
     (raw["surfaces"] as JsonObj | undefined) ?? {},
+    raw["theme"] as JsonObj | undefined,
+    raw["shell"] as JsonObj | undefined,
     models,
     contracts,
+    libraries,
+    scopeModels,
+    compiledDecisionTables,
     openapiCalls,
     requiredExtensions
   );
@@ -994,13 +1038,129 @@ function verifyDottedModelPath(
   }
 }
 
+const BUILTIN_DESIGN_SYSTEM_WIDGETS = new Set([
+  "status-badge",
+  "finding-list",
+  "checklist-matrix",
+  "step-path",
+  "data-table",
+  "settlement-table",
+  "klr-matrix",
+  "conversation-thread",
+  "progress-bar",
+  "date-ch",
+  "chf",
+  "percent",
+  "boolean-pill"
+]);
+
+function compileTriggerList(rawList: readonly JsonObj[] | undefined): readonly CompiledTriggerPlan[] | undefined {
+  return rawList?.map((t) => ({
+    intent: String(t["intent"]),
+    role: ((t["role"] as "primary" | "destructive" | "neutral") ?? "neutral"),
+    ...(typeof t["labelKey"] === "string" ? { labelKey: t["labelKey"] } : {}),
+    ...(typeof t["hideWhenDisabled"] === "boolean" ? { hideWhenDisabled: t["hideWhenDisabled"] } : {})
+  }));
+}
+
 function compileSurfaceTree(
   rawSurfaces: JsonObj,
+  rawTheme: JsonObj | undefined,
+  rawShell: JsonObj | undefined,
   models: Readonly<Record<string, CompiledModelPlan>>,
   contracts: Readonly<Record<string, ParsedOpenApiContract>>,
+  libraries: Readonly<Record<string, ValidatedRuleLibrary>>,
+  scopeModels: ScopeModelsMap,
+  compiledDecisionTables: Readonly<Record<string, import("../kernel/skeleton-types.js").CompiledDecisionTablePlan>>,
   openapiCallsOut: Record<string, HttpCallPlan>,
   requiredExtensionsOut: Set<string>
 ): CompiledSurfaceTree {
+  const compileUiExpr = (expr: unknown, loc: string): JsonLogicAst | undefined => {
+    if (expr === undefined) return undefined;
+    return inlineAndTypecheckRule(
+      expr,
+      libraries,
+      scopeModels,
+      requiredExtensionsOut,
+      loc,
+      compiledDecisionTables
+    ).ast;
+  };
+
+  let theme: CompiledThemePlan | undefined;
+  if (rawTheme && typeof rawTheme === "object") {
+    const rawTokens = rawTheme["tokens"] as JsonObj | undefined;
+    const tokens: Record<string, string> = {};
+    if (rawTokens && typeof rawTokens === "object") {
+      for (const [k, v] of Object.entries(rawTokens)) {
+        if (typeof v === "string") tokens[k] = v;
+      }
+    }
+    theme = {
+      ...(rawTheme["preset"] === "stone" || rawTheme["preset"] === "default"
+        ? { preset: rawTheme["preset"] }
+        : {}),
+      ...(Object.keys(tokens).length > 0 ? { tokens } : {})
+    };
+  }
+
+  let shell: CompiledShellPlan | undefined;
+  if (rawShell && typeof rawShell === "object") {
+    const rawTop = rawShell["topBanner"] as JsonObj | undefined;
+    const topBanner = rawTop
+      ? {
+          tone: ((rawTop["tone"] as "amber" | "violet" | "sky") ?? "amber"),
+          ...(typeof rawTop["strongKey"] === "string" ? { strongKey: rawTop["strongKey"] } : {}),
+          textKey: String(rawTop["textKey"] ?? "")
+        }
+      : undefined;
+
+    const banners: CompiledShellBannerPlan[] | undefined = (
+      rawShell["banners"] as readonly JsonObj[] | undefined
+    )?.map((b, idx) => ({
+      id: String(b["id"] ?? `banner-${idx}`),
+      tone: ((b["tone"] as CompiledShellBannerPlan["tone"]) ?? "amber-subtle"),
+      ...(typeof b["collapsible"] === "boolean" ? { collapsible: b["collapsible"] } : {}),
+      ...(typeof b["defaultOpen"] === "boolean" ? { defaultOpen: b["defaultOpen"] } : {}),
+      ...(typeof b["summaryKey"] === "string" ? { summaryKey: b["summaryKey"] } : {}),
+      ...(typeof b["strongKey"] === "string" ? { strongKey: b["strongKey"] } : {}),
+      textKey: String(b["textKey"] ?? ""),
+      ...(typeof b["metaKey"] === "string" ? { metaKey: b["metaKey"] } : {}),
+      ...(b["metaExpr"] !== undefined
+        ? { metaExpr: compileUiExpr(b["metaExpr"], `shell.banners[${idx}].metaExpr`) }
+        : {}),
+      ...(b["visibleWhen"] !== undefined
+        ? { visibleWhen: compileUiExpr(b["visibleWhen"], `shell.banners[${idx}].visibleWhen`) }
+        : {})
+    }));
+
+    const nav: CompiledShellNavItemPlan[] | undefined = (
+      rawShell["nav"] as readonly JsonObj[] | undefined
+    )?.map((n, idx) => ({
+      id: String(n["id"] ?? `nav-${idx}`),
+      intent: String(n["intent"] ?? ""),
+      ...(typeof n["labelKey"] === "string" ? { labelKey: n["labelKey"] } : {}),
+      ...(Array.isArray(n["activeInStates"])
+        ? { activeInStates: n["activeInStates"] as readonly string[] }
+        : {}),
+      ...(n["visibleWhen"] !== undefined
+        ? { visibleWhen: compileUiExpr(n["visibleWhen"], `shell.nav[${idx}].visibleWhen`) }
+        : {}),
+      ...(n["badgeExpr"] !== undefined
+        ? { badgeExpr: compileUiExpr(n["badgeExpr"], `shell.nav[${idx}].badgeExpr`) }
+        : {})
+    }));
+
+    shell = {
+      ...(typeof rawShell["brandIcon"] === "string" ? { brandIcon: rawShell["brandIcon"] } : {}),
+      titleKey: String(rawShell["titleKey"] ?? ""),
+      ...(typeof rawShell["subtitleKey"] === "string" ? { subtitleKey: rawShell["subtitleKey"] } : {}),
+      ...(topBanner ? { topBanner } : {}),
+      ...(banners ? { banners } : {}),
+      ...(nav ? { nav } : {})
+    };
+  }
+
   const compileNode = (rawNode: JsonObj, loc: string): CompiledSurfaceNode => {
     const archetype = rawNode["archetype"] as CompiledSurfaceNode["archetype"];
     const modelName = typeof rawNode["model"] === "string" ? rawNode["model"] : undefined;
@@ -1014,14 +1174,20 @@ function compileSurfaceTree(
     }
     const customComponent =
       typeof rawNode["customComponent"] === "string" ? rawNode["customComponent"] : undefined;
-    if (customComponent) requiredExtensionsOut.add(customComponent);
+    if (customComponent && !BUILTIN_DESIGN_SYSTEM_WIDGETS.has(customComponent)) {
+      requiredExtensionsOut.add(customComponent);
+    }
 
     const rawUiDelta = rawNode["uiDelta"] as JsonObj | undefined;
     let uiDelta: CompiledSurfaceNode["uiDelta"];
     if (rawUiDelta) {
       const widgets = rawUiDelta["widgets"] as Readonly<Record<string, string>> | undefined;
       if (widgets) {
-        for (const w of Object.values(widgets)) requiredExtensionsOut.add(w);
+        for (const w of Object.values(widgets)) {
+          if (!BUILTIN_DESIGN_SYSTEM_WIDGETS.has(w)) {
+            requiredExtensionsOut.add(w);
+          }
+        }
       }
       if (modelName) {
         const modelFields = models[modelName]!.fields;
@@ -1050,15 +1216,28 @@ function compileSurfaceTree(
         columns: rawUiDelta["columns"] as readonly string[] | undefined,
         fields: rawUiDelta["fields"] as readonly string[] | undefined,
         hidden: rawUiDelta["hidden"] as readonly string[] | undefined,
-        groups: rawUiDelta["groups"] as readonly { id: string; fields: readonly string[] }[] | undefined,
-        widgets
+        groups: rawUiDelta["groups"] as
+          | readonly { id: string; headingKey?: string; fields: readonly string[] }[]
+          | undefined,
+        widgets,
+        ...(rawUiDelta["layout"] === "split" || rawUiDelta["layout"] === "stack"
+          ? { layout: rawUiDelta["layout"] }
+          : {}),
+        ...(typeof rawUiDelta["formColumns"] === "number" ? { formColumns: rawUiDelta["formColumns"] } : {}),
+        ...(typeof rawUiDelta["inlineFilter"] === "boolean"
+          ? { inlineFilter: rawUiDelta["inlineFilter"] }
+          : {}),
+        ...(typeof rawUiDelta["hideLabels"] === "boolean" ? { hideLabels: rawUiDelta["hideLabels"] } : {}),
+        ...(typeof rawUiDelta["hideDisabledTriggers"] === "boolean"
+          ? { hideDisabledTriggers: rawUiDelta["hideDisabledTriggers"] }
+          : {}),
+        ...(rawUiDelta["triggerPlacement"] === "header" || rawUiDelta["triggerPlacement"] === "footer"
+          ? { triggerPlacement: rawUiDelta["triggerPlacement"] }
+          : {})
       };
     }
 
-    const triggers = (rawNode["triggers"] as readonly JsonObj[] | undefined)?.map((t) => ({
-      intent: String(t["intent"]),
-      role: ((t["role"] as "primary" | "destructive" | "neutral") ?? "neutral")
-    }));
+    const triggers = compileTriggerList(rawNode["triggers"] as readonly JsonObj[] | undefined);
 
     let regions: Record<string, CompiledSurfaceNode> | undefined;
     if (rawNode["regions"] && typeof rawNode["regions"] === "object") {
@@ -1072,13 +1251,63 @@ function compileSurfaceTree(
       ? compileNode(rawNode["content"] as JsonObj, `${loc}.content`)
       : undefined;
 
+    const items = (rawNode["items"] as readonly JsonObj[] | undefined)?.map((it, idx) =>
+      compileNode(it, `${loc}.items[${idx}]`)
+    );
+
+    const tabs: CompiledTabPlan[] | undefined = (
+      rawNode["tabs"] as readonly JsonObj[] | undefined
+    )?.map((tb, idx) => ({
+      id: String(tb["id"] ?? `tab-${idx}`),
+      ...(typeof tb["labelKey"] === "string" ? { labelKey: tb["labelKey"] } : {}),
+      ...(tb["visibleWhen"] !== undefined
+        ? { visibleWhen: compileUiExpr(tb["visibleWhen"], `${loc}.tabs[${idx}].visibleWhen`) }
+        : {}),
+      ...(tb["dotWhen"] !== undefined
+        ? { dotWhen: compileUiExpr(tb["dotWhen"], `${loc}.tabs[${idx}].dotWhen`) }
+        : {}),
+      ...(tb["badgeExpr"] !== undefined
+        ? { badgeExpr: compileUiExpr(tb["badgeExpr"], `${loc}.tabs[${idx}].badgeExpr`) }
+        : {}),
+      triggers: compileTriggerList(tb["triggers"] as readonly JsonObj[] | undefined),
+      content: compileNode((tb["content"] as JsonObj | undefined) ?? { archetype: "Stack" }, `${loc}.tabs[${idx}].content`)
+    }));
+
+    const kpis: CompiledKpiPlan[] | undefined = (
+      rawNode["kpis"] as readonly JsonObj[] | undefined
+    )?.map((kp, idx) => ({
+      id: String(kp["id"] ?? `kpi-${idx}`),
+      labelKey: String(kp["labelKey"] ?? ""),
+      ...(typeof kp["valueFrom"] === "string" ? { valueFrom: kp["valueFrom"] } : {}),
+      ...(kp["valueExpr"] !== undefined
+        ? { valueExpr: compileUiExpr(kp["valueExpr"], `${loc}.kpis[${idx}].valueExpr`) }
+        : {}),
+      ...(typeof kp["format"] === "string"
+        ? { format: kp["format"] as CompiledKpiPlan["format"] }
+        : {}),
+      ...(typeof kp["tone"] === "string"
+        ? { tone: kp["tone"] as CompiledKpiPlan["tone"] }
+        : {}),
+      ...(kp["toneExpr"] !== undefined
+        ? { toneExpr: compileUiExpr(kp["toneExpr"], `${loc}.kpis[${idx}].toneExpr`) }
+        : {}),
+      ...(typeof kp["noteKey"] === "string" ? { noteKey: kp["noteKey"] } : {}),
+      ...(kp["noteExpr"] !== undefined
+        ? { noteExpr: compileUiExpr(kp["noteExpr"], `${loc}.kpis[${idx}].noteExpr`) }
+        : {}),
+      ...(kp["barShareExpr"] !== undefined
+        ? { barShareExpr: compileUiExpr(kp["barShareExpr"], `${loc}.kpis[${idx}].barShareExpr`) }
+        : {}),
+      ...(typeof kp["barMarker"] === "number" ? { barMarker: kp["barMarker"] } : {}),
+      ...(kp["segmentsExpr"] !== undefined
+        ? { segmentsExpr: compileUiExpr(kp["segmentsExpr"], `${loc}.kpis[${idx}].segmentsExpr`) }
+        : {})
+    }));
+
     const steps = (rawNode["steps"] as readonly JsonObj[] | undefined)?.map((st, idx) => ({
       state: String(st["state"]),
       content: compileNode(st["content"] as JsonObj, `${loc}.steps[${idx}].content`),
-      triggers: (st["triggers"] as readonly JsonObj[] | undefined)?.map((t) => ({
-        intent: String(t["intent"]),
-        role: ((t["role"] as "primary" | "destructive" | "neutral") ?? "neutral")
-      }))
+      triggers: compileTriggerList(st["triggers"] as readonly JsonObj[] | undefined)
     }));
 
     return {
@@ -1086,16 +1315,41 @@ function compileSurfaceTree(
       archetype,
       activeInStates: rawNode["activeInStates"] as readonly string[] | undefined,
       visibleInStates: rawNode["visibleInStates"] as readonly string[] | undefined,
+      ...(rawNode["visibleWhen"] !== undefined
+        ? { visibleWhen: compileUiExpr(rawNode["visibleWhen"], `${loc}.visibleWhen`) }
+        : {}),
       model: modelName,
       bindPort,
       filterModel: typeof rawNode["filterModel"] === "string" ? rawNode["filterModel"] : undefined,
       filterIntent: typeof rawNode["filterIntent"] === "string" ? rawNode["filterIntent"] : undefined,
       rowIntent: typeof rawNode["rowIntent"] === "string" ? rawNode["rowIntent"] : undefined,
+      ...(typeof rawNode["rowIdField"] === "string" ? { rowIdField: rawNode["rowIdField"] } : {}),
+      ...(typeof rawNode["headingKey"] === "string" ? { headingKey: rawNode["headingKey"] } : {}),
+      ...(typeof rawNode["headingFrom"] === "string" ? { headingFrom: rawNode["headingFrom"] } : {}),
+      ...(rawNode["headingExpr"] !== undefined
+        ? { headingExpr: compileUiExpr(rawNode["headingExpr"], `${loc}.headingExpr`) }
+        : {}),
+      ...(typeof rawNode["subtitleKey"] === "string" ? { subtitleKey: rawNode["subtitleKey"] } : {}),
+      ...(rawNode["subtitleExpr"] !== undefined
+        ? { subtitleExpr: compileUiExpr(rawNode["subtitleExpr"], `${loc}.subtitleExpr`) }
+        : {}),
+      ...(typeof rawNode["badgeField"] === "string" ? { badgeField: rawNode["badgeField"] } : {}),
+      ...(typeof rawNode["descriptionKey"] === "string" ? { descriptionKey: rawNode["descriptionKey"] } : {}),
+      ...(typeof rawNode["textKey"] === "string" ? { textKey: rawNode["textKey"] } : {}),
+      ...(rawNode["textExpr"] !== undefined
+        ? { textExpr: compileUiExpr(rawNode["textExpr"], `${loc}.textExpr`) }
+        : {}),
+      ...(typeof rawNode["tone"] === "string"
+        ? { tone: rawNode["tone"] as CompiledSurfaceNode["tone"] }
+        : {}),
       customComponent,
       uiDelta,
       triggers,
       regions,
       content,
+      ...(items ? { items } : {}),
+      ...(tabs ? { tabs } : {}),
+      ...(kpis ? { kpis } : {}),
       steps
     };
   };
@@ -1104,7 +1358,12 @@ function compileSurfaceTree(
   const overlays = ((rawSurfaces["overlays"] as readonly JsonObj[] | undefined) ?? []).map((ov, i) =>
     compileNode(ov, `surfaces.overlays[${i}]`)
   );
-  return { root, overlays };
+  return {
+    ...(theme ? { theme } : {}),
+    ...(shell ? { shell } : {}),
+    root,
+    overlays
+  };
 }
 
 function verifyFrontendReachability(
@@ -1213,6 +1472,22 @@ function verifySurfaceTriggersAndOverlays(
       checkNodeIntents(child, `${loc}.regions.${k}`);
     }
     if (node.content) checkNodeIntents(node.content, `${loc}.content`);
+    for (let i = 0; i < (node.items ?? []).length; i++) {
+      checkNodeIntents(node.items![i]!, `${loc}.items[${i}]`);
+    }
+    for (let i = 0; i < (node.tabs ?? []).length; i++) {
+      const tb = node.tabs![i]!;
+      for (const tr of tb.triggers ?? []) {
+        if (!handledIntents.has(tr.intent)) {
+          throw new SkeletonCompileError(
+            "UNHANDLED_SURFACE_INTENT",
+            `Tab trigger intent '${tr.intent}' is not handled by any state`,
+            `${loc}.tabs(${tb.id})`
+          );
+        }
+      }
+      checkNodeIntents(tb.content, `${loc}.tabs(${tb.id})`);
+    }
     for (const st of node.steps ?? []) {
       checkNodeIntents(st.content, `${loc}.steps(${st.state})`);
       for (const tr of st.triggers ?? []) {
@@ -1226,6 +1501,16 @@ function verifySurfaceTriggersAndOverlays(
       }
     }
   };
+
+  for (const nav of surfaces.shell?.nav ?? []) {
+    if (!handledIntents.has(nav.intent)) {
+      throw new SkeletonCompileError(
+        "UNHANDLED_SURFACE_INTENT",
+        `Shell nav intent '${nav.intent}' is not handled by any state`,
+        `shell.nav(${nav.id})`
+      );
+    }
+  }
 
   checkNodeIntents(surfaces.root, "surfaces.root");
 

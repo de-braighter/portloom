@@ -88,28 +88,80 @@ export function extractRequiredI18nKeys(
   }
 
   if (options?.includeUiLabels && skeleton.kind === "FrontendModule" && skeleton.adapterPlans.surfaces) {
+    const addKeyIfNonEmpty = (k: string | undefined): void => {
+      if (k && k.trim().length > 0) keys.add(k.trim());
+    };
+
+    const shell = skeleton.adapterPlans.surfaces.shell;
+    if (shell) {
+      addKeyIfNonEmpty(shell.titleKey);
+      addKeyIfNonEmpty(shell.subtitleKey);
+      if (shell.topBanner) {
+        addKeyIfNonEmpty(shell.topBanner.strongKey);
+        addKeyIfNonEmpty(shell.topBanner.textKey);
+      }
+      for (const b of shell.banners ?? []) {
+        addKeyIfNonEmpty(b.summaryKey);
+        addKeyIfNonEmpty(b.strongKey);
+        addKeyIfNonEmpty(b.textKey);
+        addKeyIfNonEmpty(b.metaKey);
+      }
+      for (const nav of shell.nav ?? []) {
+        addKeyIfNonEmpty(nav.labelKey ?? `${skeleton.moduleId}.transitions.${nav.intent}`);
+      }
+    }
+
     const walkSurface = (node: CompiledSurfaceNode | undefined): void => {
       if (!node) return;
+      addKeyIfNonEmpty(node.headingKey);
+      addKeyIfNonEmpty(node.subtitleKey);
+      addKeyIfNonEmpty(node.descriptionKey);
+      addKeyIfNonEmpty(node.textKey);
       for (const trig of node.triggers ?? []) {
-        keys.add(`${skeleton.moduleId}.transitions.${trig.intent}`);
+        addKeyIfNonEmpty(trig.labelKey ?? `${skeleton.moduleId}.transitions.${trig.intent}`);
       }
       if (node.model && skeleton.models[node.model]) {
         const hidden = new Set(node.uiDelta?.hidden ?? []);
         const groupFields = node.uiDelta?.groups?.flatMap((g) => g.fields);
+        for (const grp of node.uiDelta?.groups ?? []) {
+          addKeyIfNonEmpty(grp.headingKey);
+        }
         const explicitList = node.uiDelta?.fields ?? groupFields ?? node.uiDelta?.columns;
-        const fieldNames = explicitList ?? Object.keys(skeleton.models[node.model]!.fields);
+        const archLower = node.archetype.toLowerCase();
+        const autoEnumeratesFields =
+          archLower === "form" ||
+          archLower === "readview" ||
+          archLower === "table" ||
+          archLower === "cardlist";
+        const fieldNames =
+          explicitList ??
+          (autoEnumeratesFields ? Object.keys(skeleton.models[node.model]!.fields) : []);
         for (const fName of fieldNames) {
           if (hidden.has(fName)) continue;
           keys.add(`${skeleton.moduleId}.${node.model}.${fName}.label`);
         }
       }
       walkSurface(node.content);
+      for (const item of node.items ?? []) {
+        walkSurface(item);
+      }
+      for (const tab of node.tabs ?? []) {
+        addKeyIfNonEmpty(tab.labelKey ?? `${skeleton.moduleId}.tabs.${tab.id}`);
+        for (const trig of tab.triggers ?? []) {
+          addKeyIfNonEmpty(trig.labelKey ?? `${skeleton.moduleId}.transitions.${trig.intent}`);
+        }
+        walkSurface(tab.content);
+      }
+      for (const kpi of node.kpis ?? []) {
+        addKeyIfNonEmpty(kpi.labelKey);
+        addKeyIfNonEmpty(kpi.noteKey);
+      }
       for (const reg of Object.values(node.regions ?? {})) {
         walkSurface(reg);
       }
       for (const step of node.steps ?? []) {
         for (const trig of step.triggers ?? []) {
-          keys.add(`${skeleton.moduleId}.transitions.${trig.intent}`);
+          addKeyIfNonEmpty(trig.labelKey ?? `${skeleton.moduleId}.transitions.${trig.intent}`);
         }
         walkSurface(step.content);
       }

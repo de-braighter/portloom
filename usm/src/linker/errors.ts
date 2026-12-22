@@ -21,7 +21,8 @@ export type CompileErrorCode =
   | "UNREACHABLE_DECISION_ROW"
   | "DECISION_BRANCH_MISMATCH"
   | "UNKNOWN_MANIFEST_PROPERTY"
-  | "MISSING_I18N_KEY";
+  | "MISSING_I18N_KEY"
+  | "INVALID_EXPRESSION_SYNTAX";
 
 export class SkeletonCompileError extends Error {
   constructor(

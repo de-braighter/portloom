@@ -221,22 +221,38 @@ export class UsmMcpAgentAdapter {
     const seenIntents = new Set<string>();
     const forms: McpAgentSnapshot["forms"][number][] = [];
     const collections: McpAgentSnapshot["collections"][number][] = [];
-    const readViews: McpAgentSnapshot["readViews"][number][] = [];
+    const readViewMap = new Map<string, Record<string, unknown>>();
+
+    const recordTrigger = (tr: { readonly intent: string; readonly enabled: boolean; readonly role: string; readonly labelKey: string }): void => {
+      if (seenIntents.has(tr.intent)) return;
+      seenIntents.add(tr.intent);
+      if (tr.enabled) {
+        enabledIntents.push({
+          intent: tr.intent,
+          role: tr.role,
+          label: t(tr.labelKey)
+        });
+      } else {
+        disabledIntents.push(tr.intent);
+      }
+    };
+
+    const mergeReadView = (node: ProjectedSurfaceNode): void => {
+      if (!node.model) return;
+      const target = readViewMap.get(node.model) ?? {};
+      const fieldsList =
+        node.groups && node.groups.length > 0
+          ? node.groups.flatMap((g) => g.fields)
+          : (node.fields ?? []).filter((f) => f.visible);
+      for (const f of fieldsList) {
+        target[f.name] = f.value;
+      }
+      readViewMap.set(node.model, target);
+    };
 
     const collectFromNode = (node: ProjectedSurfaceNode): void => {
       for (const tr of node.triggers) {
-        if (!seenIntents.has(tr.intent)) {
-          seenIntents.add(tr.intent);
-          if (tr.enabled) {
-            enabledIntents.push({
-              intent: tr.intent,
-              role: tr.role,
-              label: t(tr.labelKey)
-            });
-          } else {
-            disabledIntents.push(tr.intent);
-          }
-        }
+        recordTrigger(tr);
       }
 
       if (node.archetype === "Form" && node.model) {
@@ -274,21 +290,30 @@ export class UsmMcpAgentAdapter {
           rows: node.rows ?? []
         });
       } else if (node.archetype === "ReadView" && node.model) {
-        const values: Record<string, unknown> = {};
-        const fieldsList =
-          node.groups && node.groups.length > 0
-            ? node.groups.flatMap((g) => g.fields)
-            : (node.fields ?? []).filter((f) => f.visible);
-        for (const f of fieldsList) {
-          values[f.name] = f.value;
+        mergeReadView(node);
+        if (node.rowIntent && !seenIntents.has(node.rowIntent)) {
+          seenIntents.add(node.rowIntent);
+          enabledIntents.push({
+            intent: node.rowIntent,
+            role: "neutral",
+            label: t(`${this.opts.skeleton.moduleId}.transitions.${node.rowIntent}`)
+          });
         }
-        readViews.push({ model: node.model, values });
       }
 
       for (const child of Object.values(node.regions ?? {})) {
         collectFromNode(child);
       }
       if (node.content) collectFromNode(node.content);
+      for (const item of node.items ?? []) {
+        collectFromNode(item);
+      }
+      for (const tb of node.tabs ?? []) {
+        for (const tr of tb.triggers) {
+          recordTrigger(tr);
+        }
+        collectFromNode(tb.content);
+      }
     };
 
     // If modal dialogs are active, focus agent intents/forms on active overlays,
@@ -297,13 +322,7 @@ export class UsmMcpAgentAdapter {
       for (const ov of view.activeOverlays) collectFromNode(ov);
       const collectReadOnlyContext = (node: ProjectedSurfaceNode): void => {
         if (node.archetype === "ReadView" && node.model) {
-          const values: Record<string, unknown> = {};
-          const fieldsList =
-            node.groups && node.groups.length > 0
-              ? node.groups.flatMap((g) => g.fields)
-              : (node.fields ?? []).filter((f) => f.visible);
-          for (const f of fieldsList) values[f.name] = f.value;
-          readViews.push({ model: node.model, values });
+          mergeReadView(node);
         } else if (node.archetype === "Collection") {
           collections.push({
             rowIntent: node.rowIntent,
@@ -314,11 +333,20 @@ export class UsmMcpAgentAdapter {
         }
         for (const child of Object.values(node.regions ?? {})) collectReadOnlyContext(child);
         if (node.content) collectReadOnlyContext(node.content);
+        for (const item of node.items ?? []) collectReadOnlyContext(item);
+        for (const tb of node.tabs ?? []) collectReadOnlyContext(tb.content);
       };
       collectReadOnlyContext(view.root);
     } else {
+      for (const nav of view.shell?.nav ?? []) {
+        recordTrigger(nav.trigger);
+      }
       collectFromNode(view.root);
     }
+
+    const readViews: McpAgentSnapshot["readViews"][number][] = [...readViewMap.entries()].map(
+      ([model, values]) => ({ model, values })
+    );
 
     return {
       module: this.opts.skeleton.moduleId,

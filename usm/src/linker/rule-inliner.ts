@@ -12,6 +12,7 @@ import {
   type ValidatedLibraryDecisionTable
 } from "./decision-table-compiler.js";
 import { SkeletonCompileError } from "./errors.js";
+import { desugarJsonLogicInput } from "./expr-dsl.js";
 import type { ValidatedLibraryRule, ValidatedRuleLibrary } from "./rule-library.js";
 
 export type ScopeModelsMap = Readonly<
@@ -34,13 +35,14 @@ export interface InlinedRuleResult {
 }
 
 export function inlineAndTypecheckRule(
-  rawExpr: unknown,
+  rawExprInput: unknown,
   libraries: Readonly<Record<string, ValidatedRuleLibrary>>,
   scopeModels: ScopeModelsMap,
   requiredExtensionsOut: Set<string>,
   location: string,
   localDecisionTables?: Readonly<Record<string, CompiledDecisionTablePlan>>
 ): InlinedRuleResult {
+  const rawExpr = desugarJsonLogicInput(rawExprInput, location);
   if (rawExpr && typeof rawExpr === "object" && !Array.isArray(rawExpr)) {
     const obj = rawExpr as JsonObj;
     if (typeof obj["$useDecision"] === "string") {

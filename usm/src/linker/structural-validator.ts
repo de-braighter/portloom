@@ -371,6 +371,8 @@ const FRONTEND_ROOT_KEYS = new Set([
   "kind",
   "module",
   "description",
+  "theme",
+  "shell",
   "ruleLibraries",
   "contracts",
   "models",
@@ -378,6 +380,36 @@ const FRONTEND_ROOT_KEYS = new Set([
   "stateMachine",
   "routes",
   "surfaces"
+]);
+const FRONTEND_THEME_KEYS = new Set(["preset", "tokens"]);
+const FRONTEND_SHELL_KEYS = new Set([
+  "brandIcon",
+  "titleKey",
+  "subtitleKey",
+  "topBanner",
+  "banners",
+  "nav"
+]);
+const FRONTEND_SHELL_TOP_BANNER_KEYS = new Set(["tone", "strongKey", "textKey"]);
+const FRONTEND_SHELL_BANNER_KEYS = new Set([
+  "id",
+  "tone",
+  "collapsible",
+  "defaultOpen",
+  "summaryKey",
+  "strongKey",
+  "textKey",
+  "metaKey",
+  "metaExpr",
+  "visibleWhen"
+]);
+const FRONTEND_SHELL_NAV_KEYS = new Set([
+  "id",
+  "intent",
+  "labelKey",
+  "activeInStates",
+  "visibleWhen",
+  "badgeExpr"
 ]);
 const FRONTEND_MODEL_KEYS = new Set([
   "$fromSchema",
@@ -436,20 +468,70 @@ const SURFACE_NODE_KEYS = new Set([
   "archetype",
   "activeInStates",
   "visibleInStates",
+  "visibleWhen",
   "model",
   "bindPort",
   "filterModel",
   "filterIntent",
   "rowIntent",
+  "rowIdField",
+  "headingKey",
+  "headingFrom",
+  "headingExpr",
+  "subtitleKey",
+  "subtitleExpr",
+  "badgeField",
+  "descriptionKey",
+  "textKey",
+  "textExpr",
+  "tone",
   "customComponent",
   "uiDelta",
   "triggers",
   "regions",
   "content",
+  "items",
+  "tabs",
+  "kpis",
   "steps"
 ]);
-const UI_DELTA_KEYS = new Set(["columns", "fields", "hidden", "groups", "widgets"]);
-const TRIGGER_KEYS = new Set(["intent", "role"]);
+const UI_DELTA_KEYS = new Set([
+  "columns",
+  "fields",
+  "hidden",
+  "groups",
+  "widgets",
+  "layout",
+  "formColumns",
+  "inlineFilter",
+  "hideLabels",
+  "hideDisabledTriggers",
+  "triggerPlacement"
+]);
+const TRIGGER_KEYS = new Set(["intent", "role", "labelKey", "hideWhenDisabled"]);
+const SURFACE_TAB_KEYS = new Set([
+  "id",
+  "labelKey",
+  "visibleWhen",
+  "dotWhen",
+  "badgeExpr",
+  "triggers",
+  "content"
+]);
+const SURFACE_KPI_KEYS = new Set([
+  "id",
+  "labelKey",
+  "valueFrom",
+  "valueExpr",
+  "format",
+  "tone",
+  "toneExpr",
+  "noteKey",
+  "noteExpr",
+  "barShareExpr",
+  "barMarker",
+  "segmentsExpr"
+]);
 
 export function validateRuleLibraryStructure(raw: JsonObj, sourceLabel = "RuleLibrary"): void {
   assertAllowedKeys(raw, RULE_LIBRARY_ROOT_KEYS, sourceLabel);
@@ -758,6 +840,25 @@ export function validateFrontendModuleStructure(raw: JsonObj): void {
     assertAllowedKeys(routes[i], ROUTE_BINDING_KEYS, `routes[${i}]`);
   }
 
+  if (raw["theme"] && typeof raw["theme"] === "object") {
+    assertAllowedKeys(raw["theme"], FRONTEND_THEME_KEYS, "theme");
+  }
+  if (raw["shell"] && typeof raw["shell"] === "object") {
+    const sh = raw["shell"] as JsonObj;
+    assertAllowedKeys(sh, FRONTEND_SHELL_KEYS, "shell");
+    if (sh["topBanner"] && typeof sh["topBanner"] === "object") {
+      assertAllowedKeys(sh["topBanner"], FRONTEND_SHELL_TOP_BANNER_KEYS, "shell.topBanner");
+    }
+    const banners = (sh["banners"] as readonly JsonObj[] | undefined) ?? [];
+    for (let i = 0; i < banners.length; i++) {
+      assertAllowedKeys(banners[i], FRONTEND_SHELL_BANNER_KEYS, `shell.banners[${i}]`);
+    }
+    const navItems = (sh["nav"] as readonly JsonObj[] | undefined) ?? [];
+    for (let i = 0; i < navItems.length; i++) {
+      assertAllowedKeys(navItems[i], FRONTEND_SHELL_NAV_KEYS, `shell.nav[${i}]`);
+    }
+  }
+
   if (raw["surfaces"] && typeof raw["surfaces"] === "object") {
     const surf = raw["surfaces"] as JsonObj;
     assertAllowedKeys(surf, SURFACES_ROOT_KEYS, "surfaces");
@@ -825,6 +926,26 @@ function validateSurfaceNode(node: JsonObj, loc: string): void {
   }
   if (node["content"] && typeof node["content"] === "object") {
     validateSurfaceNode(node["content"] as JsonObj, `${loc}.content`);
+  }
+  const items = (node["items"] as readonly JsonObj[] | undefined) ?? [];
+  for (let i = 0; i < items.length; i++) {
+    validateSurfaceNode(items[i]!, `${loc}.items[${i}]`);
+  }
+  const tabs = (node["tabs"] as readonly JsonObj[] | undefined) ?? [];
+  for (let i = 0; i < tabs.length; i++) {
+    const tb = tabs[i]!;
+    assertAllowedKeys(tb, SURFACE_TAB_KEYS, `${loc}.tabs[${i}]`);
+    const tbTrigs = (tb["triggers"] as readonly JsonObj[] | undefined) ?? [];
+    for (let j = 0; j < tbTrigs.length; j++) {
+      assertAllowedKeys(tbTrigs[j], TRIGGER_KEYS, `${loc}.tabs[${i}].triggers[${j}]`);
+    }
+    if (tb["content"] && typeof tb["content"] === "object") {
+      validateSurfaceNode(tb["content"] as JsonObj, `${loc}.tabs[${i}].content`);
+    }
+  }
+  const kpis = (node["kpis"] as readonly JsonObj[] | undefined) ?? [];
+  for (let i = 0; i < kpis.length; i++) {
+    assertAllowedKeys(kpis[i], SURFACE_KPI_KEYS, `${loc}.kpis[${i}]`);
   }
   const steps = (node["steps"] as readonly JsonObj[] | undefined) ?? [];
   for (let i = 0; i < steps.length; i++) {

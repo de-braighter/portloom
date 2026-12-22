@@ -27,6 +27,7 @@ export interface BrowserBootOptions {
   readonly locale?: string;
   readonly i18nCatalogs?: Readonly<Record<string, Readonly<Record<string, string>>>>;
   readonly messages?: Readonly<Record<string, string>>;
+  readonly shellHeaderControls?: HTMLElement;
   readonly enableLivePush?: boolean;
   readonly liveEventsUrl?: string;
   readonly eventSourceFactory?: (url: string) => LiveEventSourceLike;
@@ -100,7 +101,8 @@ export async function bootBrowserFrontendApp(opts: BrowserBootOptions): Promise<
     store,
     projector,
     effects: fetchAdapter,
-    messages: resolveMessagesForLocale(currentLocale)
+    messages: resolveMessagesForLocale(currentLocale),
+    ...(opts.shellHeaderControls ? { shellHeaderControls: opts.shellHeaderControls } : {})
   });
   const unmountDom = domAdapter.mount(opts.mountElement);
 
