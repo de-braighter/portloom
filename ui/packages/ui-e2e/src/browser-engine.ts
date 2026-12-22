@@ -340,18 +340,23 @@ export class PortloomUiE2eEngine {
           await this.preparePage(browser, apiBaseUrl, defaultLocale, defaultViewport, actorName, actor);
           await browser.goto(`${this.options.uiBaseUrl}${page.route}`);
 
-          // Submit empty form -> must mark required field(s) aria-invalid="true"
-          await browser.evaluate(`(() => {
-            const blk = document.querySelector('[data-pl-operation="${inlineAct.operationId}"]');
-            const submitBtn = blk?.querySelector('button[type="submit"]');
-            submitBtn?.click();
-          })()`);
-          await browser.waitForUiQuiescence();
-
-          const invalidCount = await browser.evaluate<number>(`
-            document.querySelectorAll('[data-pl-operation="${inlineAct.operationId}"] [aria-invalid="true"]').length
-          `);
-          if (invalidCount < 1) {
+          // Submit empty form -> must mark required field(s) aria-invalid="true".
+          // A runtime may mount the form after the page shell, so wait for the button and for the marks.
+          const operation = `[data-pl-operation="${inlineAct.operationId}"]`;
+          const submitted = await this.pollUntil(() =>
+            browser.evaluate<boolean>(`(() => {
+              const submitBtn = document.querySelector('${operation}')?.querySelector('button[type="submit"]');
+              submitBtn?.click();
+              return Boolean(submitBtn);
+            })()`),
+          );
+          if (!submitted) {
+            throw new Error(`Form for '${inlineAct.operationId}' did not render a submit button.`);
+          }
+          const marked = await this.pollUntil(() =>
+            browser.evaluate<boolean>(`document.querySelector('${operation} [aria-invalid="true"]') !== null`),
+          );
+          if (!marked) {
             throw new Error(
               `Submitting empty form for '${inlineAct.operationId}' did not mark any control aria-invalid="true".`,
             );
@@ -495,6 +500,15 @@ export class PortloomUiE2eEngine {
         throw new Error('Failed to capture visualSnapshot PNG from headless Chromium.');
       }
     }
+  }
+
+  private async pollUntil(check: () => Promise<boolean>, timeoutMs = 3000): Promise<boolean> {
+    const deadline = Date.now() + timeoutMs;
+    while (!(await check())) {
+      if (Date.now() >= deadline) return false;
+      await new Promise((r) => setTimeout(r, 40));
+    }
+    return true;
   }
 
   private async preparePage(
@@ -642,7 +656,9 @@ export class PortloomUiE2eEngine {
         await this.invokeAriaTarget(browser, hookId, step.select.target, 'fill', step.select.option);
       } else if ('expectAria' in step) {
         const exp = step.expectAria;
-        const ok = await this.invokeAriaTarget(browser, hookId, exp.target, 'check', exp.textContains);
+        const ok = await this.pollUntil(() =>
+          this.invokeAriaTarget(browser, hookId, exp.target, 'check', exp.textContains),
+        );
         if (!ok) {
           throw new Error(`ARIA expectation failed inside hook '${hookId}' for role='${exp.target.role}'`);
         }
