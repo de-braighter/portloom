@@ -20,7 +20,7 @@ export const renderPdf: Renderer = async (doc) => {
     switch (b.kind) {
       case "heading": return { text: runs(b.runs, n), alignment: b.align, bold: true, color, fontSize: theme.size * [1.8, 1.35, 1.1][b.level - 1]!, margin: [0, 10, 0, 6] };
       case "paragraph": return { text: runs(b.runs, n), alignment: b.align, margin: [0, 0, 0, n ? 2 : 8] };
-      case "image": return { image: b.image.data, width: Math.min(width, b.mm * MM), alignment: b.align, margin: [0, 0, 0, n ? 2 : 8] };
+      case "image": return { image: Buffer.from(b.image.data), width: Math.min(width, b.mm * MM), alignment: b.align, margin: [0, 0, 0, n ? 2 : 8] };
       case "list": return { [b.ordered ? "ol" : "ul"]: b.items.map((i) => ({ text: runs(i, n) })), margin: [0, 0, 0, 8] };
       case "pagebreak": return { text: "", pageBreak: "after" };
       case "row": {

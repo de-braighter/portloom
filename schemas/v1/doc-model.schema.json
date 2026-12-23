@@ -1,0 +1,523 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://portloom.de-braighter.cloud/schemas/v1/doc-model.schema.json",
+  "title": "Portloom document model",
+  "description": "The neutral model that a doc.portloom.yaml and its data build, as JSON. A renderer reads nothing else, and a port in any language answers the same value for the cases of doc/conformance/cases.json.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "title",
+    "theme",
+    "page",
+    "header",
+    "footer",
+    "blocks"
+  ],
+  "properties": {
+    "title": {
+      "type": "string"
+    },
+    "theme": {
+      "$ref": "#/$defs/Theme"
+    },
+    "page": {
+      "$ref": "#/$defs/Page"
+    },
+    "header": {
+      "$ref": "#/$defs/Band"
+    },
+    "footer": {
+      "$ref": "#/$defs/Band"
+    },
+    "blocks": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/Block"
+      }
+    }
+  },
+  "$defs": {
+    "Theme": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "font",
+        "size",
+        "color",
+        "locale",
+        "currency",
+        "total"
+      ],
+      "properties": {
+        "font": {
+          "type": "string"
+        },
+        "size": {
+          "type": "number",
+          "description": "Points."
+        },
+        "color": {
+          "type": "string",
+          "description": "Six hexadecimal digits without #."
+        },
+        "locale": {
+          "type": "string"
+        },
+        "currency": {
+          "type": "string"
+        },
+        "total": {
+          "type": "string",
+          "description": "The word in a table's total row."
+        }
+      }
+    },
+    "Page": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "size",
+        "landscape",
+        "margin"
+      ],
+      "properties": {
+        "size": {
+          "enum": [
+            "A4",
+            "LETTER"
+          ]
+        },
+        "landscape": {
+          "type": "boolean"
+        },
+        "margin": {
+          "type": "object",
+          "description": "Millimetres.",
+          "additionalProperties": false,
+          "required": [
+            "top",
+            "right",
+            "bottom",
+            "left"
+          ],
+          "properties": {
+            "top": {
+              "type": "number",
+              "minimum": 0
+            },
+            "right": {
+              "type": "number",
+              "minimum": 0
+            },
+            "bottom": {
+              "type": "number",
+              "minimum": 0
+            },
+            "left": {
+              "type": "number",
+              "minimum": 0
+            }
+          }
+        }
+      }
+    },
+    "Band": {
+      "type": "object",
+      "description": "What stands on the first page and on every other one.",
+      "additionalProperties": false,
+      "required": [
+        "first",
+        "rest"
+      ],
+      "properties": {
+        "first": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Block"
+          }
+        },
+        "rest": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Block"
+          }
+        }
+      }
+    },
+    "Run": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "text"
+      ],
+      "properties": {
+        "text": {
+          "type": "string"
+        },
+        "bold": {
+          "type": "boolean"
+        },
+        "italic": {
+          "type": "boolean"
+        },
+        "page": {
+          "enum": [
+            "current",
+            "total"
+          ],
+          "description": "Only in a header or footer: the renderer puts its own page field there, and text is empty."
+        }
+      }
+    },
+    "Align": {
+      "enum": [
+        "left",
+        "center",
+        "right"
+      ]
+    },
+    "Format": {
+      "enum": [
+        "text",
+        "number",
+        "int",
+        "money",
+        "percent",
+        "date"
+      ]
+    },
+    "Cell": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "value",
+        "format"
+      ],
+      "properties": {
+        "value": {
+          "type": [
+            "string",
+            "number",
+            "boolean",
+            "null"
+          ],
+          "description": "A day is its ISO text, such as 2026-12-21, with the format date. null is an empty cell. An amount of money is rounded to two decimals."
+        },
+        "format": {
+          "$ref": "#/$defs/Format"
+        },
+        "formula": {
+          "type": "array",
+          "description": "A live formula for a sheet: literal text, or a reference to a column of the same row, counted from 0.",
+          "items": {
+            "oneOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "col"
+                ],
+                "properties": {
+                  "col": {
+                    "type": "integer",
+                    "minimum": 0
+                  }
+                }
+              }
+            ]
+          }
+        },
+        "sum": {
+          "const": true,
+          "description": "On a total: it is the sum of its column, so a sheet may compute it. A total without it is a value of the data."
+        }
+      }
+    },
+    "Image": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "type",
+        "width",
+        "height",
+        "data"
+      ],
+      "properties": {
+        "type": {
+          "enum": [
+            "png",
+            "jpg"
+          ]
+        },
+        "width": {
+          "type": "integer",
+          "description": "Pixels."
+        },
+        "height": {
+          "type": "integer",
+          "description": "Pixels."
+        },
+        "data": {
+          "type": "string",
+          "contentEncoding": "base64"
+        }
+      }
+    },
+    "Block": {
+      "oneOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "level",
+            "runs"
+          ],
+          "properties": {
+            "kind": {
+              "const": "heading"
+            },
+            "level": {
+              "enum": [
+                1,
+                2,
+                3
+              ]
+            },
+            "runs": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/Run"
+              }
+            },
+            "align": {
+              "$ref": "#/$defs/Align"
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "runs"
+          ],
+          "properties": {
+            "kind": {
+              "const": "paragraph"
+            },
+            "runs": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/Run"
+              }
+            },
+            "align": {
+              "$ref": "#/$defs/Align"
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "image",
+            "mm"
+          ],
+          "properties": {
+            "kind": {
+              "const": "image"
+            },
+            "image": {
+              "$ref": "#/$defs/Image"
+            },
+            "mm": {
+              "type": "number",
+              "description": "The width in millimetres."
+            },
+            "align": {
+              "$ref": "#/$defs/Align"
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "cells"
+          ],
+          "properties": {
+            "kind": {
+              "const": "row"
+            },
+            "cells": {
+              "type": "array",
+              "description": "Blocks side by side; the shares add up to 1.",
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "share",
+                  "blocks"
+                ],
+                "properties": {
+                  "share": {
+                    "type": "number",
+                    "exclusiveMinimum": 0,
+                    "maximum": 1
+                  },
+                  "blocks": {
+                    "type": "array",
+                    "items": {
+                      "$ref": "#/$defs/Block"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "ordered",
+            "items"
+          ],
+          "properties": {
+            "kind": {
+              "const": "list"
+            },
+            "ordered": {
+              "type": "boolean"
+            },
+            "items": {
+              "type": "array",
+              "items": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/$defs/Run"
+                }
+              }
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "rows"
+          ],
+          "properties": {
+            "kind": {
+              "const": "fields"
+            },
+            "rows": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "label",
+                  "cell"
+                ],
+                "properties": {
+                  "label": {
+                    "type": "string"
+                  },
+                  "cell": {
+                    "$ref": "#/$defs/Cell"
+                  }
+                }
+              }
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "columns",
+            "rows",
+            "totalLabel"
+          ],
+          "properties": {
+            "kind": {
+              "const": "table"
+            },
+            "columns": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "label",
+                  "numeric",
+                  "weight"
+                ],
+                "properties": {
+                  "label": {
+                    "type": "string"
+                  },
+                  "numeric": {
+                    "type": "boolean"
+                  },
+                  "weight": {
+                    "type": "number",
+                    "description": "The column's share of the width, from the length of its longest shown value."
+                  }
+                }
+              }
+            },
+            "rows": {
+              "type": "array",
+              "items": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/$defs/Cell"
+                }
+              }
+            },
+            "totals": {
+              "type": "array",
+              "description": "One entry per column: the total, or null where the column is not summed.",
+              "items": {
+                "oneOf": [
+                  {
+                    "type": "null"
+                  },
+                  {
+                    "$ref": "#/$defs/Cell"
+                  }
+                ]
+              }
+            },
+            "totalLabel": {
+              "type": "string"
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "kind"
+          ],
+          "properties": {
+            "kind": {
+              "const": "pagebreak"
+            }
+          }
+        }
+      ]
+    }
+  }
+}

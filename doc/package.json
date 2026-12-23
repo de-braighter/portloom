@@ -1,21 +1,34 @@
 {
   "name": "@portloom/doc",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "license": "Apache-2.0",
   "private": true,
   "type": "module",
-  "description": "Generic document renderer: one doc.portloom.yaml becomes Word, PDF and Excel.",
+  "description": "Generic document renderer: one doc.portloom.yaml becomes a neutral model, and the model becomes Word, PDF and Excel.",
   "engines": {
     "node": ">=24.0.0"
   },
   "bin": {
     "portloom-doc": "dist/cli.js"
   },
+  "main": "./dist/index.js",
+  "exports": {
+    ".": "./dist/index.js",
+    "./build": "./dist/build.js",
+    "./model": "./dist/model.js",
+    "./format": "./dist/format.js",
+    "./json": "./dist/json.js",
+    "./image": "./dist/image.js",
+    "./docx": "./dist/render/docx.js",
+    "./xlsx": "./dist/render/xlsx.js",
+    "./pdf": "./dist/render/pdf.js"
+  },
   "scripts": {
     "build": "tsc -p tsconfig.json",
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "test": "node --test \"test/*.test.ts\"",
-    "example": "node src/cli.ts examples/invoice.doc.portloom.yaml --out dist/examples"
+    "example": "node src/cli.ts examples/invoice.doc.portloom.yaml --out dist/examples",
+    "conformance": "node conformance/cases.ts --write"
   },
   "homepage": "https://portloom.de-braighter.cloud",
   "repository": {

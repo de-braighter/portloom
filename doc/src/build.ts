@@ -1,6 +1,6 @@
 // Interprets a YAML definition with its data into the neutral document model.
-import { evaluate, asRows, parse, toFormula, type Scope } from "./expr.ts";
-import { infer, isNumeric, show } from "./format.ts";
+import { computes, evaluate, asRows, parse, toFormula, type Scope } from "./expr.ts";
+import { infer, isNumeric, MONEY_DIGITS, rounded, show } from "./format.ts";
 import type { Align, Band, Block, Cell, Doc, Image, Page, Run, Theme } from "./model.ts";
 
 export const DEFAULT_THEME: Theme = { font: "Arial", size: 10, color: "1F3A5F", locale: "en", currency: "EUR", total: "Total" };
@@ -9,7 +9,19 @@ const LAYOUT = ["page", "header", "footer"];
 /** A YAML file and the loader for the images beside it. */
 export type Source = { yaml: unknown; image: (path: string) => Image };
 /** `band` is set while a header or footer is built: only there {page} and {pages} exist. */
-type Ctx = { theme: Theme; image: Source["image"]; band?: "header" | "footer" };
+type Ctx = { theme: Theme; image: Source["image"]; expressions: Expressions; band?: "header" | "footer" };
+/**
+ * What an expression may do. `core` reads paths and compares them, which every host of a document answers alike: the host
+ * computes the values, by its rules or its queries. `computed` adds arithmetic, `sum`, `count`, `round` and a table's `sum`.
+ */
+export const Expressions = { core: "core", computed: "computed" } as const;
+export type Expressions = (typeof Expressions)[keyof typeof Expressions];
+export type Options = { expressions?: Expressions };
+const read = (source: string, ctx: Ctx) => {
+  const parsed = parse(source);
+  if (ctx.expressions === Expressions.core && computes(parsed.expr)) throw new Error(`expression "${source}": the core computes no value, so the data must hold it`);
+  return parsed;
+};
 type Map_ = Record<string, unknown>;
 const isMap = (v: unknown): v is Map_ => v !== null && typeof v === "object" && !Array.isArray(v) && !(v instanceof Date);
 function only(map: Map_, allowed: readonly string[], where: string) {
@@ -22,7 +34,8 @@ const at = <T>(where: string, run: () => T): T => {
   }
 };
 
-export function build(source: Source, data?: Map_, themeFile?: Source): Doc {
+export function build(source: Source, data?: Map_, themeFile?: Source, options: Options = {}): Doc {
+  const expressions = options.expressions ?? Expressions.computed;
   const own = source.yaml;
   if (!isMap(own)) throw new Error("a document needs title and body");
   only(own, ["title", "theme", "data", "body", ...LAYOUT], "document");
@@ -32,15 +45,15 @@ export function build(source: Source, data?: Map_, themeFile?: Source): Doc {
   only(baseYaml, [...Object.keys(DEFAULT_THEME), ...LAYOUT], "theme");
   const theme = { ...DEFAULT_THEME, ...Object.fromEntries(Object.entries(baseYaml).filter(([k]) => !LAYOUT.includes(k))) } as Theme;
   const root: Scope = { vars: data ?? (isMap(own.data) ? own.data : {}) };
-  const title = at("title", () => plainText(String(own.title ?? ""), root, { theme, image: source.image }));
+  const title = at("title", () => plainText(String(own.title ?? ""), root, { theme, image: source.image, expressions }));
   const banding: Scope = { vars: { title }, parent: root };
   // The document's header or footer replaces the theme's; images resolve beside the file that names them.
   const bandOf = (key: "header" | "footer", standard: string) => {
     const mine = own[key] !== undefined;
-    return at(key, () => band((mine ? own : baseYaml)[key] ?? standard, banding, { theme, image: (mine ? source : base).image, band: key }));
+    return at(key, () => band((mine ? own : baseYaml)[key] ?? standard, banding, { theme, image: (mine ? source : base).image, expressions, band: key }));
   };
   return { title, theme, page: at("page", () => pageOf(baseYaml, own)), header: bandOf("header", ""), footer: bandOf("footer", DEFAULT_FOOTER),
-    blocks: blocks(own.body, root, { theme, image: source.image }, "body") };
+    blocks: blocks(own.body, root, { theme, image: source.image, expressions }, "body") };
 }
 
 function pageOf(theme: Map_, own: Map_): Page {
@@ -94,13 +107,13 @@ function block(item: unknown, scope: Scope, ctx: Ctx, where: string): Block[] {
   if (!isMap(item)) throw new Error("expected text or a block");
   const kind = KINDS.filter((k) => k in item);
   if (kind.length !== 1) throw new Error(`exactly one of ${KINDS.join(", ")} is needed, found: ${Object.keys(item).join(", ")}`);
-  only(item, ["if", "each", "align", kind[0]!, ...(kind[0] === "table" ? ["columns", "sum"] : kind[0] === "row" ? ["widths"] : [])], "block"); // length checked above
+  only(item, ["if", "each", "align", kind[0]!, ...(kind[0] === "table" ? ["columns", "sum", "totals"] : kind[0] === "row" ? ["widths"] : [])], "block"); // length checked above
   if (item.each !== undefined) {
     const { each, ...rest } = item;
-    return asRows(evaluate(parse(String(each)).expr, scope), String(each)).flatMap((vars) => block(rest, { vars, parent: scope }, ctx, where));
+    return asRows(evaluate(read(String(each), ctx).expr, scope), String(each)).flatMap((vars) => block(rest, { vars, parent: scope }, ctx, where));
   }
   if (item.if !== undefined) {
-    const test = evaluate(parse(String(item.if)).expr, scope);
+    const test = evaluate(read(String(item.if), ctx).expr, scope);
     if (!test || (Array.isArray(test) && test.length === 0)) return [];
   }
   if (item.align !== undefined) {
@@ -136,14 +149,14 @@ function named(v: unknown): [string, string][] {
 }
 function cell(source: string, scope: Scope, ctx: Ctx): Cell {
   if (source.includes("{")) return { value: plainText(source, scope, ctx), format: "text" };
-  const { expr, format } = parse(source);
+  const { expr, format } = read(source, ctx);
   return infer(evaluate(expr, scope), format);
 }
 
 function table(item: Map_, scope: Scope, ctx: Ctx): Block {
-  const data = asRows(evaluate(parse(String(item.table)).expr, scope), String(item.table));
+  const data = asRows(evaluate(read(String(item.table), ctx).expr, scope), String(item.table));
   const defs = named(item.columns ?? Object.keys(data[0] ?? {}));
-  const parsed = defs.map(([, source]) => (source.includes("{") ? undefined : parse(source)));
+  const parsed = defs.map(([, source]) => (source.includes("{") ? undefined : read(source, ctx)));
   const byPath = new Map(parsed.flatMap((p, i) => (p?.expr.t === "path" ? [[p.expr.p, i] as const] : [])));
   const rows = data.map((vars) => {
     const row: Scope = { vars, parent: scope };
@@ -151,7 +164,9 @@ function table(item: Map_, scope: Scope, ctx: Ctx): Block {
       const p = parsed[i];
       const c = cell(source, row, ctx);
       const formula = p && isNumeric(c) ? toFormula(p.expr, row, byPath) : undefined;
-      return formula ? { ...c, formula } : c;
+      if (!formula) return c;
+      // The sheet computes what the cell holds: an amount of money rounded, so its SUM equals the total of Word and PDF.
+      return { ...c, formula: c.format === "money" ? [`ROUND(`, ...formula, `,${MONEY_DIGITS})`] : formula };
     });
   });
   // One column has one number format: a single decimal makes the whole column decimal.
@@ -160,12 +175,24 @@ function table(item: Map_, scope: Scope, ctx: Ctx): Block {
     if (column.some((c) => c.format === "number")) for (const c of column) if (c.format === "int") c.format = "number";
   });
   const sum = item.sum === undefined ? [] : [item.sum].flat().map(String);
+  if (sum.length > 0 && ctx.expressions === Expressions.core) throw new Error("sum: the core computes no value, so the data must hold the total; name it in totals");
   for (const s of sum) if (!defs.some(([label]) => label === s)) throw new Error(`sum: there is no column "${s}"`);
-  const totals = sum.length === 0 ? undefined : defs.map(([label], i): Cell | undefined => {
+  // A total that the data holds: {Column: expression}, read beside the table, not in a row.
+  if (item.totals !== undefined && !isMap(item.totals)) throw new Error("totals: expected {Column: expression}");
+  const given = new Map(Object.entries(item.totals ?? {}).map(([label, e]) => [label, String(e)]));
+  for (const label of given.keys()) {
+    if (!defs.some(([l]) => l === label)) throw new Error(`totals: there is no column "${label}"`);
+    if (sum.includes(label)) throw new Error(`totals: column "${label}" is summed already`);
+  }
+  const totals = sum.length === 0 && given.size === 0 ? undefined : defs.map(([label], i): Cell | undefined => {
+    const own = given.get(label);
+    if (own !== undefined) return cell(own, scope, ctx);
     if (!sum.includes(label)) return undefined;
     const column = rows.map((r) => r[i]!);
     if (column.some((c) => c.value !== undefined && !isNumeric(c))) throw new Error(`sum: column "${label}" is not numeric`);
-    return { value: column.reduce((n, c) => n + ((c.value as number | undefined) ?? 0), 0), format: column[0]?.format ?? parsed[i]?.format ?? "int" };
+    const format = column[0]?.format ?? parsed[i]?.format ?? "int";
+    const total = column.reduce((n, c) => n + ((c.value as number | undefined) ?? 0), 0);
+    return { value: format === "money" ? rounded(total, MONEY_DIGITS) : total, format, sum: true }; // rounded lines can add up to 100.35000000000001
   });
   const columns = defs.map(([label], i) => {
     const cells = [...rows.map((r) => r[i]!), ...(totals?.[i] ? [totals[i]!] : [])];
@@ -176,7 +203,7 @@ function table(item: Map_, scope: Scope, ctx: Ctx): Block {
 }
 
 const fill = (source: string, scope: Scope, ctx: Ctx) => {
-  const { expr, format } = parse(source);
+  const { expr, format } = read(source, ctx);
   return show(infer(evaluate(expr, scope), format), ctx.theme);
 };
 const plainText = (s: string, scope: Scope, ctx: Ctx) => s.replace(/\{([^}]*)\}/g, (_, e: string) => fill(e, scope, ctx));
@@ -185,12 +212,18 @@ const plainText = (s: string, scope: Scope, ctx: Ctx) => s.replace(/\{([^}]*)\}/
 function text(source: string, scope: Scope, ctx: Ctx): Block[] {
   const inline = (s: string): Run[] => {
     const runs: Run[] = [];
+    // Neighbours of one look are one run, so the model does not show where a value was filled in.
+    const push = (run: Run) => {
+      const last = runs.at(-1);
+      if (last && !last.page && !run.page && last.bold === run.bold && last.italic === run.italic) last.text += run.text;
+      else runs.push(run);
+    };
     let bold = false, italic = false;
     for (const part of s.split(/(\{[^}]*\}|\*\*|\*)/)) {
       if (part === "**") bold = !bold;
       else if (part === "*") italic = !italic;
-      else if (ctx.band && (part === "{page}" || part === "{pages}")) runs.push({ text: "", page: part === "{page}" ? "current" : "total", ...(bold && { bold }), ...(italic && { italic }) });
-      else if (part) runs.push({ text: part.startsWith("{") ? fill(part.slice(1, -1), scope, ctx) : part, ...(bold && { bold }), ...(italic && { italic }) });
+      else if (ctx.band && (part === "{page}" || part === "{pages}")) push({ text: "", page: part === "{page}" ? "current" : "total", ...(bold && { bold }), ...(italic && { italic }) });
+      else if (part) push({ text: part.startsWith("{") ? fill(part.slice(1, -1), scope, ctx) : part, ...(bold && { bold }), ...(italic && { italic }) });
     }
     return runs;
   };

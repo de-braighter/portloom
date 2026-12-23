@@ -1,4 +1,5 @@
-// The expression language of the YAML: paths, numbers, 'strings', + - * /, comparisons, sum(list, expr), count(list).
+// The expression language of the YAML: paths, numbers, 'strings', + - * /, comparisons, sum(list, expr), count(list), round(value, digits).
+import { rounded } from "./format.ts";
 import type { Format, Formula } from "./model.ts";
 export type Expr =
   | { t: "lit"; v: string | number }
@@ -51,6 +52,15 @@ export function parse(source: string): { expr: Expr; format?: Format } {
   return { expr, format };
 }
 
+/** A negative number is written as 0 - n by the parser; it computes nothing. */
+const isNegativeLiteral = (e: Expr) => e.t === "bin" && e.op === "-" && e.l.t === "lit" && e.l.v === 0 && e.r.t === "lit";
+/** Whether the expression computes a value, by arithmetic or a function, instead of reading and comparing. */
+export function computes(e: Expr): boolean {
+  if (e.t === "call") return true;
+  if (e.t !== "bin" || isNegativeLiteral(e)) return false;
+  return LEVEL[e.op] !== 1 || computes(e.l) || computes(e.r);
+}
+
 function lookup(path: string, scope: Scope): unknown {
   const [head = "", ...rest] = path.split(".");
   let s: Scope | undefined = scope;
@@ -67,6 +77,11 @@ const num = (v: unknown, e: Expr): number => {
   if (typeof v !== "number") throw new Error(`"${show(e)}" is not a number: ${JSON.stringify(v)}`);
   return v;
 };
+const MOST_DIGITS = 10;
+const digitsOf = (v: unknown, e: Expr): number => {
+  if (typeof v !== "number" || !Number.isInteger(v) || v < 0 || v > MOST_DIGITS) throw new Error(`"${show(e)}" is not a count of decimals from 0 to ${MOST_DIGITS}: ${JSON.stringify(v)}`);
+  return v;
+};
 const show = (e: Expr): string => e.t === "lit" ? String(e.v) : e.t === "path" ? e.p : e.t === "call" ? `${e.fn}(…)` : `${show(e.l)} ${e.op} ${show(e.r)}`;
 export const asRows = (v: unknown, name: string): Record<string, unknown>[] => {
   if (!Array.isArray(v)) throw new Error(`"${name}" is not a list`);
@@ -78,10 +93,15 @@ export function evaluate(e: Expr, scope: Scope): unknown {
   if (e.t === "path") return lookup(e.p, scope);
   if (e.t === "call") {
     const [list, item] = e.args as [Expr, Expr | undefined];
-    const rows = asRows(evaluate(list, scope), show(list));
-    if (e.fn === "count" && !item) return rows.length;
-    if (e.fn === "sum" && item) return rows.reduce((n, vars) => n + num(evaluate(item, { vars, parent: scope }), item), 0);
-    throw new Error(`unknown: ${e.fn}() with ${e.args.length} argument(s), allowed: sum(list, expression), count(list)`);
+    if (e.fn === "round" && item && e.args.length === 2) return rounded(num(evaluate(list, scope), list), digitsOf(evaluate(item, scope), item));
+    if ((e.fn === "count" && e.args.length === 1) || (e.fn === "sum" && item && e.args.length === 2)) {
+      const rows = asRows(evaluate(list, scope), show(list));
+      if (!item) return rows.length;
+      // A row without a value adds nothing, as an empty cell does in a table's total. A value of another kind is refused.
+      const addend = (vars: Record<string, unknown>) => { const v = evaluate(item, { vars, parent: scope }); return v === undefined ? 0 : num(v, item); };
+      return rows.reduce((n, vars) => n + addend(vars), 0);
+    }
+    throw new Error(`unknown: ${e.fn}() with ${e.args.length} argument(s), allowed: sum(list, expression), count(list), round(value, digits)`);
   }
   const l = evaluate(e.l, scope), r = evaluate(e.r, scope);
   if (e.op === "==") return l === r;

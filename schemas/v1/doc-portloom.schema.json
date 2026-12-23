@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://portloom.de-braighter.cloud/schemas/v1/doc-portloom.schema.json",
   "title": "Portloom Minimal Document Specification (doc.portloom.yaml v1.0)",
-  "description": "Format-neutral document definition. A generic renderer interprets it with its data and theme into Word, PDF and Excel.",
+  "description": "Format-neutral document definition. A builder interprets it with its data and theme into the neutral model of doc-model.schema.json, which a renderer turns into Word, PDF and Excel.",
   "type": "object",
   "required": [
     "title",
@@ -50,7 +50,7 @@
         "string",
         "number"
       ],
-      "description": "A path, number or 'string' with + - * /, comparisons, sum(list, expression) and count(list). A closing '| format' takes text, number, int, money, percent or date."
+      "description": "The core: a path, a number or a 'string', and comparisons of them. A closing '| format' takes text, number, int, money, percent or date. Beyond the core, where the host does not compute the values: + - * /, sum(list, expression), count(list) and round(value, digits)."
     },
     "Template": {
       "type": "string",
@@ -148,7 +148,7 @@
                   "$ref": "#/$defs/Labelled"
                 },
                 "sum": {
-                  "description": "Labels of the columns to total.",
+                  "description": "Labels of the columns to total. Not part of the core: a host that computes the values names them in totals.",
                   "oneOf": [
                     {
                       "type": "string"
@@ -160,6 +160,13 @@
                       }
                     }
                   ]
+                },
+                "totals": {
+                  "description": "Totals that the data holds, by the label of their column: {Amount: total | money}. Read beside the table, not in a row.",
+                  "type": "object",
+                  "additionalProperties": {
+                    "$ref": "#/$defs/Expression"
+                  }
                 }
               }
             },
