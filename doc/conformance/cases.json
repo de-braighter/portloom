@@ -1,0 +1,9143 @@
+[
+ {
+  "name": "text-markdown",
+  "definition": {
+   "title": "T",
+   "body": "# Head\n\nA **bold** and *italic* word.\n\n- one\n- two\n\n1. first\n2. second\n\n---\n\n## Next\n### Small"
+  },
+  "core": true,
+  "model": {
+   "title": "T",
+   "theme": {
+    "font": "Arial",
+    "size": 10,
+    "color": "1F3A5F",
+    "locale": "en",
+    "currency": "EUR",
+    "total": "Total"
+   },
+   "page": {
+    "size": "A4",
+    "landscape": false,
+    "margin": {
+     "top": 20,
+     "right": 20,
+     "bottom": 20,
+     "left": 20
+    }
+   },
+   "header": {
+    "first": [],
+    "rest": []
+   },
+   "footer": {
+    "first": [
+     {
+      "kind": "row",
+      "cells": [
+       {
+        "share": 0.5,
+        "blocks": []
+       },
+       {
+        "share": 0.5,
+        "blocks": [
+         {
+          "kind": "paragraph",
+          "runs": [
+           {
+            "text": "",
+            "page": "current"
+           },
+           {
+            "text": " / "
+           },
+           {
+            "text": "",
+            "page": "total"
+           }
+          ],
+          "align": "right"
+         }
+        ]
+       }
+      ]
+     }
+    ],
+    "rest": [
+     {
+      "kind": "row",
+      "cells": [
+       {
+        "share": 0.5,
+        "blocks": []
+       },
+       {
+        "share": 0.5,
+        "blocks": [
+         {
+          "kind": "paragraph",
+          "runs": [
+           {
+            "text": "",
+            "page": "current"
+           },
+           {
+            "text": " / "
+           },
+           {
+            "text": "",
+            "page": "total"
+           }
+          ],
+          "align": "right"
+         }
+        ]
+       }
+      ]
+     }
+    ]
+   },
+   "blocks": [
+    {
+     "kind": "heading",
+     "level": 1,
+     "runs": [
+      {
+       "text": "Head"
+      }
+     ]
+    },
+    {
+     "kind": "paragraph",
+     "runs": [
+      {
+       "text": "A "
+      },
+      {
+       "text": "bold",
+       "bold": true
+      },
+      {
+       "text": " and "
+      },
+      {
+       "text": "italic",
+       "italic": true
+      },
+      {
+       "text": " word."
+      }
+     ]
+    },
+    {
+     "kind": "list",
+     "ordered": false,
+     "items": [
+      [
+       {
+        "text": "one"
+       }
+      ],
+      [
+       {
+        "text": "two"
+       }
+      ]
+     ]
+    },
+    {
+     "kind": "list",
+     "ordered": true,
+     "items": [
+      [
+       {
+        "text": "first"
+       }
+      ],
+      [
+       {
+        "text": "second"
+       }
+      ]
+     ]
+    },
+    {
+     "kind": "pagebreak"
+    },
+    {
+     "kind": "heading",
+     "level": 2,
+     "runs": [
+      {
+       "text": "Next"
+      }
+     ]
+    },
+    {
+     "kind": "heading",
+     "level": 3,
+     "runs": [
+      {
+       "text": "Small"
+      }
+     ]
+    }
+   ]
+  }
+ },
+ {
+  "name": "data-is-never-markup",
+  "definition": {
+   "title": "T {v}",
+   "body": "{v}",
+   "data": {
+    "v": "# *no* {x}"
+   }
+  },
+  "core": true,
+  "model": {
+   "title": "T # *no* {x}",
+   "theme": {
+    "font": "Arial",
+    "size": 10,
+    "color": "1F3A5F",
+    "locale": "en",
+    "currency": "EUR",
+    "total": "Total"
+   },
+   "page": {
+    "size": "A4",
+    "landscape": false,
+    "margin": {
+     "top": 20,
+     "right": 20,
+     "bottom": 20,
+     "left": 20
+    }
+   },
+   "header": {
+    "first": [],
+    "rest": []
+   },
+   "footer": {
+    "first": [
+     {
+      "kind": "row",
+      "cells": [
+       {
+        "share": 0.5,
+        "blocks": []
+       },
+       {
+        "share": 0.5,
+        "blocks": [
+         {
+          "kind": "paragraph",
+          "runs": [
+           {
+            "text": "",
+            "page": "current"
+           },
+           {
+            "text": " / "
+           },
+           {
+            "text": "",
+            "page": "total"
+           }
+          ],
+          "align": "right"
+         }
+        ]
+       }
+      ]
+     }
+    ],
+    "rest": [
+     {
+      "kind": "row",
+      "cells": [
+       {
+        "share": 0.5,
+        "blocks": []
+       },
+       {
+        "share": 0.5,
+        "blocks": [
+         {
+          "kind": "paragraph",
+          "runs": [
+           {
+            "text": "",
+            "page": "current"
+           },
+           {
+            "text": " / "
+           },
+           {
+            "text": "",
+            "page": "total"
+           }
+          ],
+          "align": "right"
+         }
+        ]
+       }
+      ]
+     }
+    ]
+   },
+   "blocks": [
+    {
+     "kind": "paragraph",
+     "runs": [
+      {
+       "text": "# *no* {x}"
+      }
+     ]
+    }
+   ]
+  }
+ },
+ {
+  "name": "expressions",
+  "definition": {
+   "title": "T",
+   "body": "{1 + 2 * 3} {(1 + 2) * 3} {10 - 2 - 3} {-a + 1} {a / 4} {'x' == 'x'} {a < 3}",
+   "data": {
+    "a": 2
+   }
+  },
+  "core": false,
+  "model": {
+   "title": "T",
+   "theme": {
+    "font": "Arial",
+    "size": 10,
+    "color": "1F3A5F",
+    "locale": "en",
+    "currency": "EUR",
+    "total": "Total"
+   },
+   "page": {
+    "size": "A4",
+    "landscape": false,
+    "margin": {
+     "top": 20,
+     "right": 20,
+     "bottom": 20,
+     "left": 20
+    }
+   },
+   "header": {
+    "first": [],
+    "rest": []
+   },
+   "footer": {
+    "first": [
+     {
+      "kind": "row",
+      "cells": [
+       {
+        "share": 0.5,
+        "blocks": []
+       },
+       {
+        "share": 0.5,
+        "blocks": [
+         {
+          "kind": "paragraph",
+          "runs": [
+           {
+            "text": "",
+            "page": "current"
+           },
+           {
+            "text": " / "
+           },
+           {
+            "text": "",
+            "page": "total"
+           }
+          ],
+          "align": "right"
+         }
+        ]
+       }
+      ]
+     }
+    ],
+    "rest": [
+     {
+      "kind": "row",
+      "cells": [
+       {
+        "share": 0.5,
+        "blocks": []
+       },
+       {
+        "share": 0.5,
+        "blocks": [
+         {
+          "kind": "paragraph",
+          "runs": [
+           {
+            "text": "",
+            "page": "current"
+           },
+           {
+            "text": " / "
+           },
+           {
+            "text": "",
+            "page": "total"
+           }
+          ],
+          "align": "right"
+         }
+        ]
+       }
+      ]
+     }
+    ]
+   },
+   "blocks": [
+    {
+     "kind": "paragraph",
+     "runs": [
+      {
+       "text": "7 9 5 -1 0.50 ✓ ✓"
+      }
+     ]
+    }
+   ]
+  },
+  "coreError": "body[1]: expression \"1 + 2 * 3\": the core computes no value, so the data must hold it"
+ },
+ {
+  "name": "formats-en",
+  "definition": {
+   "title": "T",
+   "body": "{n | money} {n | number} {n | int} {r | percent} {d | date} {n | text} {big} {flag}",
+   "data": {
+    "n": 1234.565,
+    "r": 0.081,
+    "d": "2026-12-21",
+    "big": 1250000,
+    "flag": true
+   }
+  },
+  "core": true,
+  "model": {
+   "title": "T",
+   "theme": {
+    "font": "Arial",
+    "size": 10,
+    "color": "1F3A5F",
+    "locale": "en",
+    "currency": "EUR",
+    "total": "Total"
+   },
+   "page": {
+    "size": "A4",
+    "landscape": false,
+    "margin": {
+     "top": 20,
+     "right": 20,
+     "bottom": 20,
+     "left": 20
+    }
+   },
+   "header": {
+    "first": [],
+    "rest": []
+   },
+   "footer": {
+    "first": [
+     {
+      "kind": "row",
+      "cells": [
+       {
+        "share": 0.5,
+        "blocks": []
+       },
+       {
+        "share": 0.5,
+        "blocks": [
+         {
+          "kind": "paragraph",
+          "runs": [
+           {
+            "text": "",
+            "page": "current"
+           },
+           {
+            "text": " / "
+           },
+           {
+            "text": "",
+            "page": "total"
+           }
+          ],
+          "align": "right"
+         }
+        ]
+       }
+      ]
+     }
+    ],
+    "rest": [
+     {
+      "kind": "row",
+      "cells": [
+       {
+        "share": 0.5,
+        "blocks": []
+       },
+       {
+        "share": 0.5,
+        "blocks": [
+         {
+          "kind": "paragraph",
+          "runs": [
+           {
+            "text": "",
+            "page": "current"
+           },
+           {
+            "text": " / "
+           },
+           {
+            "text": "",
+            "page": "total"
+           }
+          ],
+          "align": "right"
+         }
+        ]
+       }
+      ]
+     }
+    ]
+   },
+   "blocks": [
+    {
+     "kind": "paragraph",
+     "runs": [
+      {
+       "text": "EUR 1,234.57 1,234.57 1,235 8.1% 12/21/2026 1234.565 1,250,000 ✓"
+      }
+     ]
+    }
+   ]
+  }
+ },
+ {
+  "name": "formats-de-ch",
+  "definition": {
+   "title": "T",
+   "theme": {
+    "locale": "de-CH",
+    "currency": "CHF",
+    "group": "’",
+    "decimal": "."
+   },
+   "body": "{n | money} {n | number} {r | percent} {d}",
+   "data": {
+    "n": 1234.565,
+    "r": 0.081,
+    "d": "2026-12-21"
+   }
+  },
+  "core": true,
+  "model": {
+   "title": "T",
+   "theme": {
+    "font": "Arial",
+    "size": 10,
+    "color": "1F3A5F",
+    "locale": "de-CH",
+    "currency": "CHF",
+    "total": "Total",
+    "group": "’",
+    "decimal": "."
+   },
+   "page": {
+    "size": "A4",
+    "landscape": false,
+    "margin": {
+     "top": 20,
+     "right": 20,
+     "bottom": 20,
+     "left": 20
+    }
+   },
+   "header": {
+    "first": [],
+    "rest": []
+   },
+   "footer": {
+    "first": [
+     {
+      "kind": "row",
+      "cells": [
+       {
+        "share": 0.5,
+        "blocks": []
+       },
+       {
+        "share": 0.5,
+        "blocks": [
+         {
+          "kind": "paragraph",
+          "runs": [
+           {
+            "text": "",
+            "page": "current"
+           },
+           {
+            "text": " / "
+           },
+           {
+            "text": "",
+            "page": "total"
+           }
+          ],
+          "align": "right"
+         }
+        ]
+       }
+      ]
+     }
+    ],
+    "rest": [
+     {
+      "kind": "row",
+      "cells": [
+       {
+        "share": 0.5,
+        "blocks": []
+       },
+       {
+        "share": 0.5,
+        "blocks": [
+         {
+          "kind": "paragraph",
+          "runs": [
+           {
+            "text": "",
+            "page": "current"
+           },
+           {
+            "text": " / "
+           },
+           {
+            "text": "",
+            "page": "total"
+           }
+          ],
+          "align": "right"
+         }
+        ]
+       }
+      ]
+     }
+    ]
+   },
+   "blocks": [
+    {
+     "kind": "paragraph",
+     "runs": [
+      {
+       "text": "CHF 1’234.57 1’234.57 8.1% 21.12.2026"
+      }
+     ]
+    }
+   ]
+  }
+ },
+ {
+  "name": "formats-signs-of-the-theme",
+  "definition": {
+   "title": "T",
+   "theme": {
+    "group": " ",
+    "decimal": ","
+   },
+   "body": "{n | money} {n | number} {big} {r | percent}",
+   "data": {
+    "n": 1234.565,
+    "r": 0.0815,
+    "big": 1250000
+   }
+  },
+  "core": true,
+  "model": {
+   "title": "T",
+   "theme": {
+    "font": "Arial",
+    "size": 10,
+    "color": "1F3A5F",
+    "locale": "en",
+    "currency": "EUR",
+    "total": "Total",
+    "group": " ",
+    "decimal": ","
+   },
+   "page": {
+    "size": "A4",
+    "landscape": false,
+    "margin": {
+     "top": 20,
+     "right": 20,
+     "bottom": 20,
+     "left": 20
+    }
+   },
+   "header": {
+    "first": [],
+    "rest": []
+   },
+   "footer": {
+    "first": [
+     {
+      "kind": "row",
+      "cells": [
+       {
+        "share": 0.5,
+        "blocks": []
+       },
+       {
+        "share": 0.5,
+        "blocks": [
+         {
+          "kind": "paragraph",
+          "runs": [
+           {
+            "text": "",
+            "page": "current"
+           },
+           {
+            "text": " / "
+           },
+           {
+            "text": "",
+            "page": "total"
+           }
+          ],
+          "align": "right"
+         }
+        ]
+       }
+      ]
+     }
+    ],
+    "rest": [
+     {
+      "kind": "row",
+      "cells": [
+       {
+        "share": 0.5,
+        "blocks": []
+       },
+       {
+        "share": 0.5,
+        "blocks": [
+         {
+          "kind": "paragraph",
+          "runs": [
+           {
+            "text": "",
+            "page": "current"
+           },
+           {
+            "text": " / "
+           },
+           {
+            "text": "",
+            "page": "total"
+           }
+          ],
+          "align": "right"
+         }
+        ]
+       }
+      ]
+     }
+    ]
+   },
+   "blocks": [
+    {
+     "kind": "paragraph",
+     "runs": [
+      {
+       "text": "EUR 1 234,57 1 234,57 1 250 000 8,2%"
+      }
+     ]
+    }
+   ]
+  }
+ },
+ {
+  "name": "money-rounds-half-away-from-zero",
+  "definition": {
+   "title": "T",
+   "body": [
+    {
+     "fields": {
+      "A": "a | money",
+      "B": "b | money",
+      "C": "round(a, 1)",
+      "D": "round(c, 0)"
+     }
+    }
+   ],
+   "data": {
+    "a": 1.005,
+    "b": -1.005,
+    "c": 2.5
+   }
+  },
+  "core": false,
+  "model": {
+   "title": "T",
+   "theme": {
+    "font": "Arial",
+    "size": 10,
+    "color": "1F3A5F",
+    "locale": "en",
+    "currency": "EUR",
+    "total": "Total"
+   },
+   "page": {
+    "size": "A4",
+    "landscape": false,
+    "margin": {
+     "top": 20,
+     "right": 20,
+     "bottom": 20,
+     "left": 20
+    }
+   },
+   "header": {
+    "first": [],
+    "rest": []
+   },
+   "footer": {
+    "first": [
+     {
+      "kind": "row",
+      "cells": [
+       {
+        "share": 0.5,
+        "blocks": []
+       },
+       {
+        "share": 0.5,
+        "blocks": [
+         {
+          "kind": "paragraph",
+          "runs": [
+           {
+            "text": "",
+            "page": "current"
+           },
+           {
+            "text": " / "
+           },
+           {
+            "text": "",
+            "page": "total"
+           }
+          ],
+          "align": "right"
+         }
+        ]
+       }
+      ]
+     }
+    ],
+    "rest": [
+     {
+      "kind": "row",
+      "cells": [
+       {
+        "share": 0.5,
+        "blocks": []
+       },
+       {
+        "share": 0.5,
+        "blocks": [
+         {
+          "kind": "paragraph",
+          "runs": [
+           {
+            "text": "",
+            "page": "current"
+           },
+           {
+            "text": " / "
+           },
+           {
+            "text": "",
+            "page": "total"
+           }
+          ],
+          "align": "right"
+         }
+        ]
+       }
+      ]
+     }
+    ]
+   },
+   "blocks": [
+    {
+     "kind": "fields",
+     "rows": [
+      {
+       "label": "A",
+       "cell": {
+        "value": 1.01,
+        "format": "money"
+       }
+      },
+      {
+       "label": "B",
+       "cell": {
+        "value": -1.01,
+        "format": "money"
+       }
+      },
+      {
+       "label": "C",
+       "cell": {
+        "value": 1,
+        "format": "int"
+       }
+      },
+      {
+       "label": "D",
+       "cell": {
+        "value": 3,
+        "format": "int"
+       }
+      }
+     ]
+    }
+   ]
+  },
+  "coreError": "body[1]: expression \"round(a, 1)\": the core computes no value, so the data must hold it"
+ },
+ {
+  "name": "table-total-adds-the-shown-amounts",
+  "definition": {
+   "title": "T",
+   "body": [
+    {
+     "table": "lines",
+     "columns": {
+      "Service": "text",
+      "Amount": "quantity * price | money"
+     },
+     "sum": "Amount"
+    }
+   ],
+   "data": {
+    "lines": [
+     {
+      "text": "a",
+      "quantity": 3,
+      "price": 0.335
+     },
+     {
+      "text": "b",
+      "quantity": 1,
+      "price": 0.333
+     }
+    ]
+   }
+  },
+  "core": false,
+  "model": {
+   "title": "T",
+   "theme": {
+    "font": "Arial",
+    "size": 10,
+    "color": "1F3A5F",
+    "locale": "en",
+    "currency": "EUR",
+    "total": "Total"
+   },
+   "page": {
+    "size": "A4",
+    "landscape": false,
+    "margin": {
+     "top": 20,
+     "right": 20,
+     "bottom": 20,
+     "left": 20
+    }
+   },
+   "header": {
+    "first": [],
+    "rest": []
+   },
+   "footer": {
+    "first": [
+     {
+      "kind": "row",
+      "cells": [
+       {
+        "share": 0.5,
+        "blocks": []
+       },
+       {
+        "share": 0.5,
+        "blocks": [
+         {
+          "kind": "paragraph",
+          "runs": [
+           {
+            "text": "",
+            "page": "current"
+           },
+           {
+            "text": " / "
+           },
+           {
+            "text": "",
+            "page": "total"
+           }
+          ],
+          "align": "right"
+         }
+        ]
+       }
+      ]
+     }
+    ],
+    "rest": [
+     {
+      "kind": "row",
+      "cells": [
+       {
+        "share": 0.5,
+        "blocks": []
+       },
+       {
+        "share": 0.5,
+        "blocks": [
+         {
+          "kind": "paragraph",
+          "runs": [
+           {
+            "text": "",
+            "page": "current"
+           },
+           {
+            "text": " / "
+           },
+           {
+            "text": "",
+            "page": "total"
+           }
+          ],
+          "align": "right"
+         }
+        ]
+       }
+      ]
+     }
+    ]
+   },
+   "blocks": [
+    {
+     "kind": "table",
+     "columns": [
+      {
+       "label": "Service",
+       "numeric": false,
+       "weight": 9
+      },
+      {
+       "label": "Amount",
+       "numeric": true,
+       "weight": 10
+      }
+     ],
+     "rows": [
+      [
+       {
+        "value": "a",
+        "format": "text"
+       },
+       {
+        "value": 1.01,
+        "format": "money",
+        "formula": [
+         "ROUND(",
+         "3",
+         "*",
+         "0.335",
+         ",2)"
+        ]
+       }
+      ],
+      [
+       {
+        "value": "b",
+        "format": "text"
+       },
+       {
+        "value": 0.33,
+        "format": "money",
+        "formula": [
+         "ROUND(",
+         "1",
+         "*",
+         "0.333",
+         ",2)"
+        ]
+       }
+      ]
+     ],
+     "totals": [
+      null,
+      {
+       "value": 1.34,
+       "format": "money",
+       "sum": true
+      }
+     ],
+     "totalLabel": "Total"
+    }
+   ]
+  },
+  "coreError": "body[1]: expression \"quantity * price | money\": the core computes no value, so the data must hold it"
+ },
+ {
+  "name": "table-short-columns-and-formats",
+  "definition": {
+   "title": "T",
+   "body": [
+    {
+     "table": "rows",
+     "columns": [
+      "town",
+      "staff",
+      "share | percent",
+      "opened"
+     ],
+     "sum": [
+      "Staff"
+     ]
+    }
+   ],
+   "data": {
+    "rows": [
+     {
+      "town": "St. Gallen",
+      "staff": 14,
+      "share": 0.7,
+      "opened": "2011-04-01"
+     },
+     {
+      "town": "Chur",
+      "staff": 6.5,
+      "share": 0.3,
+      "opened": "2019-09-15"
+     }
+    ]
+   }
+  },
+  "core": false,
+  "model": {
+   "title": "T",
+   "theme": {
+    "font": "Arial",
+    "size": 10,
+    "color": "1F3A5F",
+    "locale": "en",
+    "currency": "EUR",
+    "total": "Total"
+   },
+   "page": {
+    "size": "A4",
+    "landscape": false,
+    "margin": {
+     "top": 20,
+     "right": 20,
+     "bottom": 20,
+     "left": 20
+    }
+   },
+   "header": {
+    "first": [],
+    "rest": []
+   },
+   "footer": {
+    "first": [
+     {
+      "kind": "row",
+      "cells": [
+       {
+        "share": 0.5,
+        "blocks": []
+       },
+       {
+        "share": 0.5,
+        "blocks": [
+         {
+          "kind": "paragraph",
+          "runs": [
+           {
+            "text": "",
+            "page": "current"
+           },
+           {
+            "text": " / "
+           },
+           {
+            "text": "",
+            "page": "total"
+           }
+          ],
+          "align": "right"
+         }
+        ]
+       }
+      ]
+     }
+    ],
+    "rest": [
+     {
+      "kind": "row",
+      "cells": [
+       {
+        "share": 0.5,
+        "blocks": []
+       },
+       {
+        "share": 0.5,
+        "blocks": [
+         {
+          "kind": "paragraph",
+          "runs": [
+           {
+            "text": "",
+            "page": "current"
+           },
+           {
+            "text": " / "
+           },
+           {
+            "text": "",
+            "page": "total"
+           }
+          ],
+          "align": "right"
+         }
+        ]
+       }
+      ]
+     }
+    ]
+   },
+   "blocks": [
+    {
+     "kind": "table",
+     "columns": [
+      {
+       "label": "Town",
+       "numeric": false,
+       "weight": 12
+      },
+      {
+       "label": "Staff",
+       "numeric": true,
+       "weight": 8
+      },
+      {
+       "label": "Share",
+       "numeric": true,
+       "weight": 8
+      },
+      {
+       "label": "Opened",
+       "numeric": false,
+       "weight": 12
+      }
+     ],
+     "rows": [
+      [
+       {
+        "value": "St. Gallen",
+        "format": "text"
+       },
+       {
+        "value": 14,
+        "format": "number"
+       },
+       {
+        "value": 0.7,
+        "format": "percent"
+       },
+       {
+        "value": "2011-04-01",
+        "format": "date"
+       }
+      ],
+      [
+       {
+        "value": "Chur",
+        "format": "text"
+       },
+       {
+        "value": 6.5,
+        "format": "number"
+       },
+       {
+        "value": 0.3,
+        "format": "percent"
+       },
+       {
+        "value": "2019-09-15",
+        "format": "date"
+       }
+      ]
+     ],
+     "totals": [
+      null,
+      {
+       "value": 20.5,
+       "format": "number",
+       "sum": true
+      },
+      null,
+      null
+     ],
+     "totalLabel": "Total"
+    }
+   ]
+  },
+  "coreError": "body[1]: sum: the core computes no value, so the data must hold the total; name it in totals"
+ },
+ {
+  "name": "table-without-columns-and-empty-cells",
+  "definition": {
+   "title": "T",
+   "body": [
+    {
+     "table": "rows",
+     "sum": "N"
+    }
+   ],
+   "data": {
+    "rows": [
+     {
+      "name": "a",
+      "n": 1
+     },
+     {
+      "name": "b",
+      "n": null
+     }
+    ]
+   }
+  },
+  "core": false,
+  "model": {
+   "title": "T",
+   "theme": {
+    "font": "Arial",
+    "size": 10,
+    "color": "1F3A5F",
+    "locale": "en",
+    "currency": "EUR",
+    "total": "Total"
+   },
+   "page": {
+    "size": "A4",
+    "landscape": false,
+    "margin": {
+     "top": 20,
+     "right": 20,
+     "bottom": 20,
+     "left": 20
+    }
+   },
+   "header": {
+    "first": [],
+    "rest": []
+   },
+   "footer": {
+    "first": [
+     {
+      "kind": "row",
+      "cells": [
+       {
+        "share": 0.5,
+        "blocks": []
+       },
+       {
+        "share": 0.5,
+        "blocks": [
+         {
+          "kind": "paragraph",
+          "runs": [
+           {
+            "text": "",
+            "page": "current"
+           },
+           {
+            "text": " / "
+           },
+           {
+            "text": "",
+            "page": "total"
+           }
+          ],
+          "align": "right"
+         }
+        ]
+       }
+      ]
+     }
+    ],
+    "rest": [
+     {
+      "kind": "row",
+      "cells": [
+       {
+        "share": 0.5,
+        "blocks": []
+       },
+       {
+        "share": 0.5,
+        "blocks": [
+         {
+          "kind": "paragraph",
+          "runs": [
+           {
+            "text": "",
+            "page": "current"
+           },
+           {
+            "text": " / "
+           },
+           {
+            "text": "",
+            "page": "total"
+           }
+          ],
+          "align": "right"
+         }
+        ]
+       }
+      ]
+     }
+    ]
+   },
+   "blocks": [
+    {
+     "kind": "table",
+     "columns": [
+      {
+       "label": "Name",
+       "numeric": false,
+       "weight": 8
+      },
+      {
+       "label": "N",
+       "numeric": true,
+       "weight": 8
+      }
+     ],
+     "rows": [
+      [
+       {
+        "value": "a",
+        "format": "text"
+       },
+       {
+        "value": 1,
+        "format": "int"
+       }
+      ],
+      [
+       {
+        "value": "b",
+        "format": "text"
+       },
+       {
+        "value": null,
+        "format": "text"
+       }
+      ]
+     ],
+     "totals": [
+      null,
+      {
+       "value": 1,
+       "format": "int",
+       "sum": true
+      }
+     ],
+     "totalLabel": "Total"
+    }
+   ]
+  },
+  "coreError": "body[1]: sum: the core computes no value, so the data must hold the total; name it in totals"
+ },
+ {
+  "name": "table-totals-from-the-data",
+  "definition": {
+   "title": "T",
+   "body": [
+    {
+     "table": "lines",
+     "columns": {
+      "Service": "text",
+      "Amount": "amount | money"
+     },
+     "totals": {
+      "Amount": "total | money"
+     }
+    }
+   ],
+   "data": {
+    "total": 1.34,
+    "lines": [
+     {
+      "text": "a",
+      "amount": 1.01
+     },
+     {
+      "text": "b",
+      "amount": 0.33
+     }
+    ]
+   }
+  },
+  "core": true,
+  "model": {
+   "title": "T",
+   "theme": {
+    "font": "Arial",
+    "size": 10,
+    "color": "1F3A5F",
+    "locale": "en",
+    "currency": "EUR",
+    "total": "Total"
+   },
+   "page": {
+    "size": "A4",
+    "landscape": false,
+    "margin": {
+     "top": 20,
+     "right": 20,
+     "bottom": 20,
+     "left": 20
+    }
+   },
+   "header": {
+    "first": [],
+    "rest": []
+   },
+   "footer": {
+    "first": [
+     {
+      "kind": "row",
+      "cells": [
+       {
+        "share": 0.5,
+        "blocks": []
+       },
+       {
+        "share": 0.5,
+        "blocks": [
+         {
+          "kind": "paragraph",
+          "runs": [
+           {
+            "text": "",
+            "page": "current"
+           },
+           {
+            "text": " / "
+           },
+           {
+            "text": "",
+            "page": "total"
+           }
+          ],
+          "align": "right"
+         }
+        ]
+       }
+      ]
+     }
+    ],
+    "rest": [
+     {
+      "kind": "row",
+      "cells": [
+       {
+        "share": 0.5,
+        "blocks": []
+       },
+       {
+        "share": 0.5,
+        "blocks": [
+         {
+          "kind": "paragraph",
+          "runs": [
+           {
+            "text": "",
+            "page": "current"
+           },
+           {
+            "text": " / "
+           },
+           {
+            "text": "",
+            "page": "total"
+           }
+          ],
+          "align": "right"
+         }
+        ]
+       }
+      ]
+     }
+    ]
+   },
+   "blocks": [
+    {
+     "kind": "table",
+     "columns": [
+      {
+       "label": "Service",
+       "numeric": false,
+       "weight": 9
+      },
+      {
+       "label": "Amount",
+       "numeric": true,
+       "weight": 10
+      }
+     ],
+     "rows": [
+      [
+       {
+        "value": "a",
+        "format": "text"
+       },
+       {
+        "value": 1.01,
+        "format": "money"
+       }
+      ],
+      [
+       {
+        "value": "b",
+        "format": "text"
+       },
+       {
+        "value": 0.33,
+        "format": "money"
+       }
+      ]
+     ],
+     "totals": [
+      null,
+      {
+       "value": 1.34,
+       "format": "money"
+      }
+     ],
+     "totalLabel": "Total"
+    }
+   ]
+  }
+ },
+ {
+  "name": "sum-skips-empty-values",
+  "definition": {
+   "title": "T",
+   "body": "{sum(rows, n)} of {count(rows)}",
+   "data": {
+    "rows": [
+     {
+      "n": 1
+     },
+     {
+      "n": null
+     },
+     {
+      "n": 2.5
+     }
+    ]
+   }
+  },
+  "core": false,
+  "model": {
+   "title": "T",
+   "theme": {
+    "font": "Arial",
+    "size": 10,
+    "color": "1F3A5F",
+    "locale": "en",
+    "currency": "EUR",
+    "total": "Total"
+   },
+   "page": {
+    "size": "A4",
+    "landscape": false,
+    "margin": {
+     "top": 20,
+     "right": 20,
+     "bottom": 20,
+     "left": 20
+    }
+   },
+   "header": {
+    "first": [],
+    "rest": []
+   },
+   "footer": {
+    "first": [
+     {
+      "kind": "row",
+      "cells": [
+       {
+        "share": 0.5,
+        "blocks": []
+       },
+       {
+        "share": 0.5,
+        "blocks": [
+         {
+          "kind": "paragraph",
+          "runs": [
+           {
+            "text": "",
+            "page": "current"
+           },
+           {
+            "text": " / "
+           },
+           {
+            "text": "",
+            "page": "total"
+           }
+          ],
+          "align": "right"
+         }
+        ]
+       }
+      ]
+     }
+    ],
+    "rest": [
+     {
+      "kind": "row",
+      "cells": [
+       {
+        "share": 0.5,
+        "blocks": []
+       },
+       {
+        "share": 0.5,
+        "blocks": [
+         {
+          "kind": "paragraph",
+          "runs": [
+           {
+            "text": "",
+            "page": "current"
+           },
+           {
+            "text": " / "
+           },
+           {
+            "text": "",
+            "page": "total"
+           }
+          ],
+          "align": "right"
+         }
+        ]
+       }
+      ]
+     }
+    ]
+   },
+   "blocks": [
+    {
+     "kind": "paragraph",
+     "runs": [
+      {
+       "text": "3.50 of 3"
+      }
+     ]
+    }
+   ]
+  },
+  "coreError": "body[1]: expression \"sum(rows, n)\": the core computes no value, so the data must hold it"
+ },
+ {
+  "name": "fields-short-form-and-template",
+  "definition": {
+   "title": "T",
+   "body": [
+    {
+     "fields": [
+      "customer.name",
+      "due | date"
+     ]
+    },
+    {
+     "fields": {
+      "Both": "{customer.name}, due {due}"
+     }
+    }
+   ],
+   "data": {
+    "customer": {
+     "name": "Ada"
+    },
+    "due": "2027-01-20"
+   }
+  },
+  "core": true,
+  "model": {
+   "title": "T",
+   "theme": {
+    "font": "Arial",
+    "size": 10,
+    "color": "1F3A5F",
+    "locale": "en",
+    "currency": "EUR",
+    "total": "Total"
+   },
+   "page": {
+    "size": "A4",
+    "landscape": false,
+    "margin": {
+     "top": 20,
+     "right": 20,
+     "bottom": 20,
+     "left": 20
+    }
+   },
+   "header": {
+    "first": [],
+    "rest": []
+   },
+   "footer": {
+    "first": [
+     {
+      "kind": "row",
+      "cells": [
+       {
+        "share": 0.5,
+        "blocks": []
+       },
+       {
+        "share": 0.5,
+        "blocks": [
+         {
+          "kind": "paragraph",
+          "runs": [
+           {
+            "text": "",
+            "page": "current"
+           },
+           {
+            "text": " / "
+           },
+           {
+            "text": "",
+            "page": "total"
+           }
+          ],
+          "align": "right"
+         }
+        ]
+       }
+      ]
+     }
+    ],
+    "rest": [
+     {
+      "kind": "row",
+      "cells": [
+       {
+        "share": 0.5,
+        "blocks": []
+       },
+       {
+        "share": 0.5,
+        "blocks": [
+         {
+          "kind": "paragraph",
+          "runs": [
+           {
+            "text": "",
+            "page": "current"
+           },
+           {
+            "text": " / "
+           },
+           {
+            "text": "",
+            "page": "total"
+           }
+          ],
+          "align": "right"
+         }
+        ]
+       }
+      ]
+     }
+    ]
+   },
+   "blocks": [
+    {
+     "kind": "fields",
+     "rows": [
+      {
+       "label": "Name",
+       "cell": {
+        "value": "Ada",
+        "format": "text"
+       }
+      },
+      {
+       "label": "Due",
+       "cell": {
+        "value": "2027-01-20",
+        "format": "date"
+       }
+      }
+     ]
+    },
+    {
+     "kind": "fields",
+     "rows": [
+      {
+       "label": "Both",
+       "cell": {
+        "value": "Ada, due 01/20/2027",
+        "format": "text"
+       }
+      }
+     ]
+    }
+   ]
+  }
+ },
+ {
+  "name": "row-widths-and-nested-blocks",
+  "definition": {
+   "title": "T",
+   "body": [
+    {
+     "row": [
+      "Left",
+      [
+       {
+        "align": "right",
+        "text": "Right"
+       },
+       {
+        "fields": {
+         "K": "'v'"
+        }
+       }
+      ]
+     ],
+     "widths": [
+      3,
+      1
+     ]
+    }
+   ]
+  },
+  "core": true,
+  "model": {
+   "title": "T",
+   "theme": {
+    "font": "Arial",
+    "size": 10,
+    "color": "1F3A5F",
+    "locale": "en",
+    "currency": "EUR",
+    "total": "Total"
+   },
+   "page": {
+    "size": "A4",
+    "landscape": false,
+    "margin": {
+     "top": 20,
+     "right": 20,
+     "bottom": 20,
+     "left": 20
+    }
+   },
+   "header": {
+    "first": [],
+    "rest": []
+   },
+   "footer": {
+    "first": [
+     {
+      "kind": "row",
+      "cells": [
+       {
+        "share": 0.5,
+        "blocks": []
+       },
+       {
+        "share": 0.5,
+        "blocks": [
+         {
+          "kind": "paragraph",
+          "runs": [
+           {
+            "text": "",
+            "page": "current"
+           },
+           {
+            "text": " / "
+           },
+           {
+            "text": "",
+            "page": "total"
+           }
+          ],
+          "align": "right"
+         }
+        ]
+       }
+      ]
+     }
+    ],
+    "rest": [
+     {
+      "kind": "row",
+      "cells": [
+       {
+        "share": 0.5,
+        "blocks": []
+       },
+       {
+        "share": 0.5,
+        "blocks": [
+         {
+          "kind": "paragraph",
+          "runs": [
+           {
+            "text": "",
+            "page": "current"
+           },
+           {
+            "text": " / "
+           },
+           {
+            "text": "",
+            "page": "total"
+           }
+          ],
+          "align": "right"
+         }
+        ]
+       }
+      ]
+     }
+    ]
+   },
+   "blocks": [
+    {
+     "kind": "row",
+     "cells": [
+      {
+       "share": 0.75,
+       "blocks": [
+        {
+         "kind": "paragraph",
+         "runs": [
+          {
+           "text": "Left"
+          }
+         ]
+        }
+       ]
+      },
+      {
+       "share": 0.25,
+       "blocks": [
+        {
+         "kind": "paragraph",
+         "runs": [
+          {
+           "text": "Right"
+          }
+         ],
+         "align": "right"
+        },
+        {
+         "kind": "fields",
+         "rows": [
+          {
+           "label": "K",
+           "cell": {
+            "value": "v",
+            "format": "text"
+           }
+          }
+         ]
+        }
+       ]
+      }
+     ]
+    }
+   ]
+  }
+ },
+ {
+  "name": "each-if-body",
+  "definition": {
+   "title": "T",
+   "body": [
+    {
+     "each": "xs",
+     "if": "n > 1",
+     "body": [
+      "## {name}",
+      {
+       "if": "tags",
+       "text": "{count(tags)} tags"
+      }
+     ]
+    }
+   ],
+   "data": {
+    "xs": [
+     {
+      "n": 1,
+      "name": "a",
+      "tags": []
+     },
+     {
+      "n": 2,
+      "name": "b",
+      "tags": []
+     },
+     {
+      "n": 3,
+      "name": "c",
+      "tags": [
+       "x",
+       "y"
+      ]
+     }
+    ]
+   }
+  },
+  "core": false,
+  "model": {
+   "title": "T",
+   "theme": {
+    "font": "Arial",
+    "size": 10,
+    "color": "1F3A5F",
+    "locale": "en",
+    "currency": "EUR",
+    "total": "Total"
+   },
+   "page": {
+    "size": "A4",
+    "landscape": false,
+    "margin": {
+     "top": 20,
+     "right": 20,
+     "bottom": 20,
+     "left": 20
+    }
+   },
+   "header": {
+    "first": [],
+    "rest": []
+   },
+   "footer": {
+    "first": [
+     {
+      "kind": "row",
+      "cells": [
+       {
+        "share": 0.5,
+        "blocks": []
+       },
+       {
+        "share": 0.5,
+        "blocks": [
+         {
+          "kind": "paragraph",
+          "runs": [
+           {
+            "text": "",
+            "page": "current"
+           },
+           {
+            "text": " / "
+           },
+           {
+            "text": "",
+            "page": "total"
+           }
+          ],
+          "align": "right"
+         }
+        ]
+       }
+      ]
+     }
+    ],
+    "rest": [
+     {
+      "kind": "row",
+      "cells": [
+       {
+        "share": 0.5,
+        "blocks": []
+       },
+       {
+        "share": 0.5,
+        "blocks": [
+         {
+          "kind": "paragraph",
+          "runs": [
+           {
+            "text": "",
+            "page": "current"
+           },
+           {
+            "text": " / "
+           },
+           {
+            "text": "",
+            "page": "total"
+           }
+          ],
+          "align": "right"
+         }
+        ]
+       }
+      ]
+     }
+    ]
+   },
+   "blocks": [
+    {
+     "kind": "heading",
+     "level": 2,
+     "runs": [
+      {
+       "text": "b"
+      }
+     ]
+    },
+    {
+     "kind": "heading",
+     "level": 2,
+     "runs": [
+      {
+       "text": "c"
+      }
+     ]
+    },
+    {
+     "kind": "paragraph",
+     "runs": [
+      {
+       "text": "2 tags"
+      }
+     ]
+    }
+   ]
+  },
+  "coreError": "body[1].body[2]: expression \"count(tags)\": the core computes no value, so the data must hold it"
+ },
+ {
+  "name": "header-footer-bands",
+  "definition": {
+   "title": "Doc {n}",
+   "header": {
+    "first": [
+     "**Firm**"
+    ],
+    "rest": "{title} | Firm"
+   },
+   "footer": "{n | money} | b | Page {page} of {pages}",
+   "body": "x",
+   "data": {
+    "n": 1
+   }
+  },
+  "core": true,
+  "model": {
+   "title": "Doc 1",
+   "theme": {
+    "font": "Arial",
+    "size": 10,
+    "color": "1F3A5F",
+    "locale": "en",
+    "currency": "EUR",
+    "total": "Total"
+   },
+   "page": {
+    "size": "A4",
+    "landscape": false,
+    "margin": {
+     "top": 20,
+     "right": 20,
+     "bottom": 20,
+     "left": 20
+    }
+   },
+   "header": {
+    "first": [
+     {
+      "kind": "paragraph",
+      "runs": [
+       {
+        "text": "Firm",
+        "bold": true
+       }
+      ]
+     }
+    ],
+    "rest": [
+     {
+      "kind": "row",
+      "cells": [
+       {
+        "share": 0.5,
+        "blocks": [
+         {
+          "kind": "paragraph",
+          "runs": [
+           {
+            "text": "Doc 1"
+           }
+          ],
+          "align": "left"
+         }
+        ]
+       },
+       {
+        "share": 0.5,
+        "blocks": [
+         {
+          "kind": "paragraph",
+          "runs": [
+           {
+            "text": "Firm"
+           }
+          ],
+          "align": "right"
+         }
+        ]
+       }
+      ]
+     }
+    ]
+   },
+   "footer": {
+    "first": [
+     {
+      "kind": "row",
+      "cells": [
+       {
+        "share": 0.3333333333333333,
+        "blocks": [
+         {
+          "kind": "paragraph",
+          "runs": [
+           {
+            "text": "EUR 1.00"
+           }
+          ],
+          "align": "left"
+         }
+        ]
+       },
+       {
+        "share": 0.3333333333333333,
+        "blocks": [
+         {
+          "kind": "paragraph",
+          "runs": [
+           {
+            "text": "b"
+           }
+          ],
+          "align": "center"
+         }
+        ]
+       },
+       {
+        "share": 0.3333333333333333,
+        "blocks": [
+         {
+          "kind": "paragraph",
+          "runs": [
+           {
+            "text": "Page "
+           },
+           {
+            "text": "",
+            "page": "current"
+           },
+           {
+            "text": " of "
+           },
+           {
+            "text": "",
+            "page": "total"
+           }
+          ],
+          "align": "right"
+         }
+        ]
+       }
+      ]
+     }
+    ],
+    "rest": [
+     {
+      "kind": "row",
+      "cells": [
+       {
+        "share": 0.3333333333333333,
+        "blocks": [
+         {
+          "kind": "paragraph",
+          "runs": [
+           {
+            "text": "EUR 1.00"
+           }
+          ],
+          "align": "left"
+         }
+        ]
+       },
+       {
+        "share": 0.3333333333333333,
+        "blocks": [
+         {
+          "kind": "paragraph",
+          "runs": [
+           {
+            "text": "b"
+           }
+          ],
+          "align": "center"
+         }
+        ]
+       },
+       {
+        "share": 0.3333333333333333,
+        "blocks": [
+         {
+          "kind": "paragraph",
+          "runs": [
+           {
+            "text": "Page "
+           },
+           {
+            "text": "",
+            "page": "current"
+           },
+           {
+            "text": " of "
+           },
+           {
+            "text": "",
+            "page": "total"
+           }
+          ],
+          "align": "right"
+         }
+        ]
+       }
+      ]
+     }
+    ]
+   },
+   "blocks": [
+    {
+     "kind": "paragraph",
+     "runs": [
+      {
+       "text": "x"
+      }
+     ]
+    }
+   ]
+  }
+ },
+ {
+  "name": "theme-file-and-page",
+  "definition": {
+   "title": "T",
+   "header": "own",
+   "page": {
+    "margin": [
+     10,
+     15
+    ]
+   },
+   "body": "x"
+  },
+  "theme": {
+   "color": "0B5C5C",
+   "total": "Summe",
+   "header": "theme",
+   "footer": "",
+   "page": {
+    "size": "LETTER",
+    "landscape": true,
+    "margin": 30
+   }
+  },
+  "core": true,
+  "model": {
+   "title": "T",
+   "theme": {
+    "font": "Arial",
+    "size": 10,
+    "color": "0B5C5C",
+    "locale": "en",
+    "currency": "EUR",
+    "total": "Summe"
+   },
+   "page": {
+    "size": "LETTER",
+    "landscape": true,
+    "margin": {
+     "top": 10,
+     "right": 15,
+     "bottom": 10,
+     "left": 15
+    }
+   },
+   "header": {
+    "first": [
+     {
+      "kind": "paragraph",
+      "runs": [
+       {
+        "text": "own"
+       }
+      ]
+     }
+    ],
+    "rest": [
+     {
+      "kind": "paragraph",
+      "runs": [
+       {
+        "text": "own"
+       }
+      ]
+     }
+    ]
+   },
+   "footer": {
+    "first": [],
+    "rest": []
+   },
+   "blocks": [
+    {
+     "kind": "paragraph",
+     "runs": [
+      {
+       "text": "x"
+      }
+     ]
+    }
+   ]
+  }
+ },
+ {
+  "name": "data-argument-replaces-inline-data",
+  "definition": {
+   "title": "T",
+   "body": "{v}",
+   "data": {
+    "v": "inline"
+   }
+  },
+  "data": {
+   "v": "given"
+  },
+  "core": true,
+  "model": {
+   "title": "T",
+   "theme": {
+    "font": "Arial",
+    "size": 10,
+    "color": "1F3A5F",
+    "locale": "en",
+    "currency": "EUR",
+    "total": "Total"
+   },
+   "page": {
+    "size": "A4",
+    "landscape": false,
+    "margin": {
+     "top": 20,
+     "right": 20,
+     "bottom": 20,
+     "left": 20
+    }
+   },
+   "header": {
+    "first": [],
+    "rest": []
+   },
+   "footer": {
+    "first": [
+     {
+      "kind": "row",
+      "cells": [
+       {
+        "share": 0.5,
+        "blocks": []
+       },
+       {
+        "share": 0.5,
+        "blocks": [
+         {
+          "kind": "paragraph",
+          "runs": [
+           {
+            "text": "",
+            "page": "current"
+           },
+           {
+            "text": " / "
+           },
+           {
+            "text": "",
+            "page": "total"
+           }
+          ],
+          "align": "right"
+         }
+        ]
+       }
+      ]
+     }
+    ],
+    "rest": [
+     {
+      "kind": "row",
+      "cells": [
+       {
+        "share": 0.5,
+        "blocks": []
+       },
+       {
+        "share": 0.5,
+        "blocks": [
+         {
+          "kind": "paragraph",
+          "runs": [
+           {
+            "text": "",
+            "page": "current"
+           },
+           {
+            "text": " / "
+           },
+           {
+            "text": "",
+            "page": "total"
+           }
+          ],
+          "align": "right"
+         }
+        ]
+       }
+      ]
+     }
+    ]
+   },
+   "blocks": [
+    {
+     "kind": "paragraph",
+     "runs": [
+      {
+       "text": "given"
+      }
+     ]
+    }
+   ]
+  }
+ },
+ {
+  "name": "image",
+  "definition": {
+   "title": "T",
+   "body": [
+    "![10](dot.png)",
+    {
+     "align": "center",
+     "text": "![](dot.png)"
+    }
+   ]
+  },
+  "images": {
+   "dot.png": "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg=="
+  },
+  "core": true,
+  "model": {
+   "title": "T",
+   "theme": {
+    "font": "Arial",
+    "size": 10,
+    "color": "1F3A5F",
+    "locale": "en",
+    "currency": "EUR",
+    "total": "Total"
+   },
+   "page": {
+    "size": "A4",
+    "landscape": false,
+    "margin": {
+     "top": 20,
+     "right": 20,
+     "bottom": 20,
+     "left": 20
+    }
+   },
+   "header": {
+    "first": [],
+    "rest": []
+   },
+   "footer": {
+    "first": [
+     {
+      "kind": "row",
+      "cells": [
+       {
+        "share": 0.5,
+        "blocks": []
+       },
+       {
+        "share": 0.5,
+        "blocks": [
+         {
+          "kind": "paragraph",
+          "runs": [
+           {
+            "text": "",
+            "page": "current"
+           },
+           {
+            "text": " / "
+           },
+           {
+            "text": "",
+            "page": "total"
+           }
+          ],
+          "align": "right"
+         }
+        ]
+       }
+      ]
+     }
+    ],
+    "rest": [
+     {
+      "kind": "row",
+      "cells": [
+       {
+        "share": 0.5,
+        "blocks": []
+       },
+       {
+        "share": 0.5,
+        "blocks": [
+         {
+          "kind": "paragraph",
+          "runs": [
+           {
+            "text": "",
+            "page": "current"
+           },
+           {
+            "text": " / "
+           },
+           {
+            "text": "",
+            "page": "total"
+           }
+          ],
+          "align": "right"
+         }
+        ]
+       }
+      ]
+     }
+    ]
+   },
+   "blocks": [
+    {
+     "kind": "image",
+     "image": {
+      "type": "png",
+      "width": 1,
+      "height": 1,
+      "data": "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg=="
+     },
+     "mm": 10
+    },
+    {
+     "kind": "image",
+     "image": {
+      "type": "png",
+      "width": 1,
+      "height": 1,
+      "data": "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg=="
+     },
+     "mm": 0.26458333333333334,
+     "align": "center"
+    }
+   ]
+  }
+ },
+ {
+  "name": "refuses-a-missing-path",
+  "definition": {
+   "title": "T",
+   "body": "{a.b}",
+   "data": {
+    "a": {}
+   }
+  },
+  "core": true,
+  "error": "body[1]: \"a.b\" is not in the data"
+ },
+ {
+  "name": "refuses-an-unknown-block",
+  "definition": {
+   "title": "T",
+   "body": [
+    {
+     "tabel": "x"
+    }
+   ]
+  },
+  "core": true,
+  "error": "body[1]: exactly one of text, fields, table, row, body is needed, found: tabel"
+ },
+ {
+  "name": "refuses-an-unknown-key",
+  "definition": {
+   "title": "T",
+   "bodi": "x"
+  },
+  "core": true,
+  "error": "document: \"bodi\" is unknown, allowed: title, theme, data, body, page, header, footer"
+ },
+ {
+  "name": "refuses-a-sum-over-an-unknown-column",
+  "definition": {
+   "title": "T",
+   "body": [
+    {
+     "table": "x",
+     "sum": "Z"
+    }
+   ],
+   "data": {
+    "x": [
+     {
+      "a": 1
+     }
+    ]
+   }
+  },
+  "core": false,
+  "error": "body[1]: sum: there is no column \"Z\"",
+  "coreError": "body[1]: sum: the core computes no value, so the data must hold the total; name it in totals"
+ },
+ {
+  "name": "refuses-a-sum-over-texts",
+  "definition": {
+   "title": "T",
+   "body": "{sum(rows, n)}",
+   "data": {
+    "rows": [
+     {
+      "n": "1"
+     }
+    ]
+   }
+  },
+  "core": false,
+  "error": "body[1]: \"n\" is not a number: \"1\"",
+  "coreError": "body[1]: expression \"sum(rows, n)\": the core computes no value, so the data must hold it"
+ },
+ {
+  "name": "refuses-text-in-arithmetic",
+  "definition": {
+   "title": "T",
+   "body": "{a * 2}",
+   "data": {
+    "a": "1"
+   }
+  },
+  "core": false,
+  "error": "body[1]: \"a\" is not a number: \"1\"",
+  "coreError": "body[1]: expression \"a * 2\": the core computes no value, so the data must hold it"
+ },
+ {
+  "name": "refuses-a-division-by-zero",
+  "definition": {
+   "title": "T",
+   "body": [
+    "ok",
+    {
+     "row": [
+      "x",
+      "{1 / z}"
+     ]
+    }
+   ],
+   "data": {
+    "z": 0
+   }
+  },
+  "core": false,
+  "error": "body[2].row[2][1]: \"1 / z\" divides by 0",
+  "coreError": "body[2].row[2][1]: expression \"1 / z\": the core computes no value, so the data must hold it"
+ },
+ {
+  "name": "refuses-page-outside-a-band",
+  "definition": {
+   "title": "T",
+   "body": "{page}"
+  },
+  "core": true,
+  "error": "body[1]: \"page\" is not in the data"
+ },
+ {
+  "name": "refuses-a-page-break-in-a-row",
+  "definition": {
+   "title": "T",
+   "body": [
+    {
+     "row": [
+      "a",
+      "---"
+     ]
+    }
+   ]
+  },
+  "core": true,
+  "error": "body[1]: the page break --- is not allowed in: row"
+ },
+ {
+  "name": "refuses-four-header-parts",
+  "definition": {
+   "title": "T",
+   "header": "a | b | c | d",
+   "body": "x"
+  },
+  "core": true,
+  "error": "header: at most three parts: left | center | right"
+ },
+ {
+  "name": "refuses-an-unknown-format",
+  "definition": {
+   "title": "T",
+   "body": "{1 | euro}"
+  },
+  "core": true,
+  "error": "body[1]: expression \"1 | euro\": format \"euro\" is unknown, allowed: text, number, int, money, percent, date"
+ },
+ {
+  "name": "refuses-an-unknown-function",
+  "definition": {
+   "title": "T",
+   "body": "{avg(xs)}",
+   "data": {
+    "xs": []
+   }
+  },
+  "core": false,
+  "error": "body[1]: unknown: avg() with 1 argument(s), allowed: sum(list, expression), count(list), round(value, digits)",
+  "coreError": "body[1]: expression \"avg(xs)\": the core computes no value, so the data must hold it"
+ },
+ {
+  "name": "refuses-a-bad-margin",
+  "definition": {
+   "title": "T",
+   "page": {
+    "margin": [
+     1,
+     2,
+     3
+    ]
+   },
+   "body": "x"
+  },
+  "core": true,
+  "error": "page: margin: one number, [top/bottom, left/right] or [top, right, bottom, left] in mm"
+ },
+ {
+  "name": "refuses-an-object-as-a-value",
+  "definition": {
+   "title": "T",
+   "body": "{a}",
+   "data": {
+    "a": {
+     "b": 1
+    }
+   }
+  },
+  "core": true,
+  "error": "body[1]: an object or a list cannot be shown as a value"
+ },
+ {
+  "name": "refuses-totals-of-an-unknown-column",
+  "definition": {
+   "title": "T",
+   "body": [
+    {
+     "table": "x",
+     "totals": {
+      "Z": "t"
+     }
+    }
+   ],
+   "data": {
+    "t": 1,
+    "x": [
+     {
+      "a": 1
+     }
+    ]
+   }
+  },
+  "core": true,
+  "error": "body[1]: totals: there is no column \"Z\""
+ },
+ {
+  "name": "refuses-a-total-of-a-summed-column",
+  "definition": {
+   "title": "T",
+   "body": [
+    {
+     "table": "x",
+     "sum": "A",
+     "totals": {
+      "A": "t"
+     }
+    }
+   ],
+   "data": {
+    "t": 1,
+    "x": [
+     {
+      "a": 1
+     }
+    ]
+   }
+  },
+  "core": false,
+  "error": "body[1]: totals: column \"A\" is summed already",
+  "coreError": "body[1]: sum: the core computes no value, so the data must hold the total; name it in totals"
+ },
+ {
+  "name": "compares-a-negative-number",
+  "definition": {
+   "title": "T",
+   "body": [
+    {
+     "if": "n > -1",
+     "text": "shown"
+    },
+    {
+     "if": "n != 0",
+     "text": "hidden"
+    }
+   ],
+   "data": {
+    "n": 0
+   }
+  },
+  "core": true,
+  "model": {
+   "title": "T",
+   "theme": {
+    "font": "Arial",
+    "size": 10,
+    "color": "1F3A5F",
+    "locale": "en",
+    "currency": "EUR",
+    "total": "Total"
+   },
+   "page": {
+    "size": "A4",
+    "landscape": false,
+    "margin": {
+     "top": 20,
+     "right": 20,
+     "bottom": 20,
+     "left": 20
+    }
+   },
+   "header": {
+    "first": [],
+    "rest": []
+   },
+   "footer": {
+    "first": [
+     {
+      "kind": "row",
+      "cells": [
+       {
+        "share": 0.5,
+        "blocks": []
+       },
+       {
+        "share": 0.5,
+        "blocks": [
+         {
+          "kind": "paragraph",
+          "runs": [
+           {
+            "text": "",
+            "page": "current"
+           },
+           {
+            "text": " / "
+           },
+           {
+            "text": "",
+            "page": "total"
+           }
+          ],
+          "align": "right"
+         }
+        ]
+       }
+      ]
+     }
+    ],
+    "rest": [
+     {
+      "kind": "row",
+      "cells": [
+       {
+        "share": 0.5,
+        "blocks": []
+       },
+       {
+        "share": 0.5,
+        "blocks": [
+         {
+          "kind": "paragraph",
+          "runs": [
+           {
+            "text": "",
+            "page": "current"
+           },
+           {
+            "text": " / "
+           },
+           {
+            "text": "",
+            "page": "total"
+           }
+          ],
+          "align": "right"
+         }
+        ]
+       }
+      ]
+     }
+    ]
+   },
+   "blocks": [
+    {
+     "kind": "paragraph",
+     "runs": [
+      {
+       "text": "shown"
+      }
+     ]
+    }
+   ]
+  }
+ },
+ {
+  "name": "core-each-and-if",
+  "definition": {
+   "title": "T",
+   "body": [
+    {
+     "each": "xs",
+     "if": "n > 1",
+     "body": [
+      "## {name}",
+      {
+       "if": "tags",
+       "table": "tags"
+      },
+      {
+       "if": "name == 'c'",
+       "text": "last"
+      }
+     ]
+    }
+   ],
+   "data": {
+    "xs": [
+     {
+      "n": 1,
+      "name": "a",
+      "tags": []
+     },
+     {
+      "n": 2,
+      "name": "b",
+      "tags": []
+     },
+     {
+      "n": 3,
+      "name": "c",
+      "tags": [
+       {
+        "tag": "x"
+       },
+       {
+        "tag": "y"
+       }
+      ]
+     }
+    ]
+   }
+  },
+  "core": true,
+  "model": {
+   "title": "T",
+   "theme": {
+    "font": "Arial",
+    "size": 10,
+    "color": "1F3A5F",
+    "locale": "en",
+    "currency": "EUR",
+    "total": "Total"
+   },
+   "page": {
+    "size": "A4",
+    "landscape": false,
+    "margin": {
+     "top": 20,
+     "right": 20,
+     "bottom": 20,
+     "left": 20
+    }
+   },
+   "header": {
+    "first": [],
+    "rest": []
+   },
+   "footer": {
+    "first": [
+     {
+      "kind": "row",
+      "cells": [
+       {
+        "share": 0.5,
+        "blocks": []
+       },
+       {
+        "share": 0.5,
+        "blocks": [
+         {
+          "kind": "paragraph",
+          "runs": [
+           {
+            "text": "",
+            "page": "current"
+           },
+           {
+            "text": " / "
+           },
+           {
+            "text": "",
+            "page": "total"
+           }
+          ],
+          "align": "right"
+         }
+        ]
+       }
+      ]
+     }
+    ],
+    "rest": [
+     {
+      "kind": "row",
+      "cells": [
+       {
+        "share": 0.5,
+        "blocks": []
+       },
+       {
+        "share": 0.5,
+        "blocks": [
+         {
+          "kind": "paragraph",
+          "runs": [
+           {
+            "text": "",
+            "page": "current"
+           },
+           {
+            "text": " / "
+           },
+           {
+            "text": "",
+            "page": "total"
+           }
+          ],
+          "align": "right"
+         }
+        ]
+       }
+      ]
+     }
+    ]
+   },
+   "blocks": [
+    {
+     "kind": "heading",
+     "level": 2,
+     "runs": [
+      {
+       "text": "b"
+      }
+     ]
+    },
+    {
+     "kind": "heading",
+     "level": 2,
+     "runs": [
+      {
+       "text": "c"
+      }
+     ]
+    },
+    {
+     "kind": "table",
+     "columns": [
+      {
+       "label": "Tag",
+       "numeric": false,
+       "weight": 8
+      }
+     ],
+     "rows": [
+      [
+       {
+        "value": "x",
+        "format": "text"
+       }
+      ],
+      [
+       {
+        "value": "y",
+        "format": "text"
+       }
+      ]
+     ],
+     "totalLabel": "Total"
+    },
+    {
+     "kind": "paragraph",
+     "runs": [
+      {
+       "text": "last"
+      }
+     ]
+    }
+   ]
+  }
+ },
+ {
+  "name": "core-table-with-empty-cells",
+  "definition": {
+   "title": "T",
+   "body": [
+    {
+     "table": "rows"
+    }
+   ],
+   "data": {
+    "rows": [
+     {
+      "name": "a",
+      "n": 1,
+      "since": "2026-01-05"
+     },
+     {
+      "name": "b",
+      "n": null,
+      "since": null
+     },
+     {
+      "name": "c",
+      "n": 2.5,
+      "since": "2026-02-01"
+     }
+    ]
+   }
+  },
+  "core": true,
+  "model": {
+   "title": "T",
+   "theme": {
+    "font": "Arial",
+    "size": 10,
+    "color": "1F3A5F",
+    "locale": "en",
+    "currency": "EUR",
+    "total": "Total"
+   },
+   "page": {
+    "size": "A4",
+    "landscape": false,
+    "margin": {
+     "top": 20,
+     "right": 20,
+     "bottom": 20,
+     "left": 20
+    }
+   },
+   "header": {
+    "first": [],
+    "rest": []
+   },
+   "footer": {
+    "first": [
+     {
+      "kind": "row",
+      "cells": [
+       {
+        "share": 0.5,
+        "blocks": []
+       },
+       {
+        "share": 0.5,
+        "blocks": [
+         {
+          "kind": "paragraph",
+          "runs": [
+           {
+            "text": "",
+            "page": "current"
+           },
+           {
+            "text": " / "
+           },
+           {
+            "text": "",
+            "page": "total"
+           }
+          ],
+          "align": "right"
+         }
+        ]
+       }
+      ]
+     }
+    ],
+    "rest": [
+     {
+      "kind": "row",
+      "cells": [
+       {
+        "share": 0.5,
+        "blocks": []
+       },
+       {
+        "share": 0.5,
+        "blocks": [
+         {
+          "kind": "paragraph",
+          "runs": [
+           {
+            "text": "",
+            "page": "current"
+           },
+           {
+            "text": " / "
+           },
+           {
+            "text": "",
+            "page": "total"
+           }
+          ],
+          "align": "right"
+         }
+        ]
+       }
+      ]
+     }
+    ]
+   },
+   "blocks": [
+    {
+     "kind": "table",
+     "columns": [
+      {
+       "label": "Name",
+       "numeric": false,
+       "weight": 8
+      },
+      {
+       "label": "N",
+       "numeric": true,
+       "weight": 8
+      },
+      {
+       "label": "Since",
+       "numeric": false,
+       "weight": 12
+      }
+     ],
+     "rows": [
+      [
+       {
+        "value": "a",
+        "format": "text"
+       },
+       {
+        "value": 1,
+        "format": "number"
+       },
+       {
+        "value": "2026-01-05",
+        "format": "date"
+       }
+      ],
+      [
+       {
+        "value": "b",
+        "format": "text"
+       },
+       {
+        "value": null,
+        "format": "text"
+       },
+       {
+        "value": null,
+        "format": "text"
+       }
+      ],
+      [
+       {
+        "value": "c",
+        "format": "text"
+       },
+       {
+        "value": 2.5,
+        "format": "number"
+       },
+       {
+        "value": "2026-02-01",
+        "format": "date"
+       }
+      ]
+     ],
+     "totalLabel": "Total"
+    }
+   ]
+  }
+ },
+ {
+  "name": "core-invoice",
+  "theme": {
+   "color": "0B5C5C",
+   "currency": "CHF",
+   "locale": "de-CH",
+   "header": {
+    "first": [
+     "**Example Ltd**"
+    ],
+    "rest": "{title} | Example Ltd"
+   },
+   "footer": "Example Ltd | {title} | Page {page} of {pages}",
+   "group": "’",
+   "decimal": "."
+  },
+  "definition": {
+   "title": "Invoice {number}",
+   "body": [
+    {
+     "row": [
+      "{customer.name}\n{customer.address}",
+      {
+       "fields": {
+        "Date": "date",
+        "Due": "due"
+       }
+      }
+     ],
+     "widths": [
+      3,
+      2
+     ]
+    },
+    "# Invoice {number}",
+    "We invoice **{lineCount} items** as follows.",
+    {
+     "table": "lines",
+     "columns": {
+      "Service": "text",
+      "Quantity": "quantity",
+      "Price": "price | money",
+      "Amount": "amount | money"
+     },
+     "totals": {
+      "Amount": "net | money"
+     }
+    },
+    {
+     "fields": {
+      "VAT": "vat | percent",
+      "Amount due": "due_amount | money"
+     }
+    },
+    {
+     "if": "discount > 0",
+     "text": "Pay within 10 days and deduct *{discount | percent}*."
+    }
+   ]
+  },
+  "data": {
+   "number": "2026-0147",
+   "date": "2026-12-21",
+   "due": "2027-01-20",
+   "vat": 0.081,
+   "discount": 0.02,
+   "lineCount": 2,
+   "net": 9892.5,
+   "due_amount": 10693.79,
+   "customer": {
+    "name": "Sample Bakery & Sons",
+    "address": "12 Market Lane\n8001 Zurich"
+   },
+   "lines": [
+    {
+     "text": "On-site *process* consulting",
+     "quantity": 12,
+     "price": 185,
+     "amount": 2220
+    },
+    {
+     "text": "Order portal",
+     "quantity": 46.5,
+     "price": 165,
+     "amount": 7672.5
+    }
+   ]
+  },
+  "core": true,
+  "model": {
+   "title": "Invoice 2026-0147",
+   "theme": {
+    "font": "Arial",
+    "size": 10,
+    "color": "0B5C5C",
+    "locale": "de-CH",
+    "currency": "CHF",
+    "total": "Total",
+    "group": "’",
+    "decimal": "."
+   },
+   "page": {
+    "size": "A4",
+    "landscape": false,
+    "margin": {
+     "top": 20,
+     "right": 20,
+     "bottom": 20,
+     "left": 20
+    }
+   },
+   "header": {
+    "first": [
+     {
+      "kind": "paragraph",
+      "runs": [
+       {
+        "text": "Example Ltd",
+        "bold": true
+       }
+      ]
+     }
+    ],
+    "rest": [
+     {
+      "kind": "row",
+      "cells": [
+       {
+        "share": 0.5,
+        "blocks": [
+         {
+          "kind": "paragraph",
+          "runs": [
+           {
+            "text": "Invoice 2026-0147"
+           }
+          ],
+          "align": "left"
+         }
+        ]
+       },
+       {
+        "share": 0.5,
+        "blocks": [
+         {
+          "kind": "paragraph",
+          "runs": [
+           {
+            "text": "Example Ltd"
+           }
+          ],
+          "align": "right"
+         }
+        ]
+       }
+      ]
+     }
+    ]
+   },
+   "footer": {
+    "first": [
+     {
+      "kind": "row",
+      "cells": [
+       {
+        "share": 0.3333333333333333,
+        "blocks": [
+         {
+          "kind": "paragraph",
+          "runs": [
+           {
+            "text": "Example Ltd"
+           }
+          ],
+          "align": "left"
+         }
+        ]
+       },
+       {
+        "share": 0.3333333333333333,
+        "blocks": [
+         {
+          "kind": "paragraph",
+          "runs": [
+           {
+            "text": "Invoice 2026-0147"
+           }
+          ],
+          "align": "center"
+         }
+        ]
+       },
+       {
+        "share": 0.3333333333333333,
+        "blocks": [
+         {
+          "kind": "paragraph",
+          "runs": [
+           {
+            "text": "Page "
+           },
+           {
+            "text": "",
+            "page": "current"
+           },
+           {
+            "text": " of "
+           },
+           {
+            "text": "",
+            "page": "total"
+           }
+          ],
+          "align": "right"
+         }
+        ]
+       }
+      ]
+     }
+    ],
+    "rest": [
+     {
+      "kind": "row",
+      "cells": [
+       {
+        "share": 0.3333333333333333,
+        "blocks": [
+         {
+          "kind": "paragraph",
+          "runs": [
+           {
+            "text": "Example Ltd"
+           }
+          ],
+          "align": "left"
+         }
+        ]
+       },
+       {
+        "share": 0.3333333333333333,
+        "blocks": [
+         {
+          "kind": "paragraph",
+          "runs": [
+           {
+            "text": "Invoice 2026-0147"
+           }
+          ],
+          "align": "center"
+         }
+        ]
+       },
+       {
+        "share": 0.3333333333333333,
+        "blocks": [
+         {
+          "kind": "paragraph",
+          "runs": [
+           {
+            "text": "Page "
+           },
+           {
+            "text": "",
+            "page": "current"
+           },
+           {
+            "text": " of "
+           },
+           {
+            "text": "",
+            "page": "total"
+           }
+          ],
+          "align": "right"
+         }
+        ]
+       }
+      ]
+     }
+    ]
+   },
+   "blocks": [
+    {
+     "kind": "row",
+     "cells": [
+      {
+       "share": 0.6,
+       "blocks": [
+        {
+         "kind": "paragraph",
+         "runs": [
+          {
+           "text": "Sample Bakery & Sons\n12 Market Lane\n8001 Zurich"
+          }
+         ]
+        }
+       ]
+      },
+      {
+       "share": 0.4,
+       "blocks": [
+        {
+         "kind": "fields",
+         "rows": [
+          {
+           "label": "Date",
+           "cell": {
+            "value": "2026-12-21",
+            "format": "date"
+           }
+          },
+          {
+           "label": "Due",
+           "cell": {
+            "value": "2027-01-20",
+            "format": "date"
+           }
+          }
+         ]
+        }
+       ]
+      }
+     ]
+    },
+    {
+     "kind": "heading",
+     "level": 1,
+     "runs": [
+      {
+       "text": "Invoice 2026-0147"
+      }
+     ]
+    },
+    {
+     "kind": "paragraph",
+     "runs": [
+      {
+       "text": "We invoice "
+      },
+      {
+       "text": "2 items",
+       "bold": true
+      },
+      {
+       "text": " as follows."
+      }
+     ]
+    },
+    {
+     "kind": "table",
+     "columns": [
+      {
+       "label": "Service",
+       "numeric": false,
+       "weight": 30
+      },
+      {
+       "label": "Quantity",
+       "numeric": true,
+       "weight": 10
+      },
+      {
+       "label": "Price",
+       "numeric": true,
+       "weight": 12
+      },
+      {
+       "label": "Amount",
+       "numeric": true,
+       "weight": 14
+      }
+     ],
+     "rows": [
+      [
+       {
+        "value": "On-site *process* consulting",
+        "format": "text"
+       },
+       {
+        "value": 12,
+        "format": "number"
+       },
+       {
+        "value": 185,
+        "format": "money"
+       },
+       {
+        "value": 2220,
+        "format": "money"
+       }
+      ],
+      [
+       {
+        "value": "Order portal",
+        "format": "text"
+       },
+       {
+        "value": 46.5,
+        "format": "number"
+       },
+       {
+        "value": 165,
+        "format": "money"
+       },
+       {
+        "value": 7672.5,
+        "format": "money"
+       }
+      ]
+     ],
+     "totals": [
+      null,
+      null,
+      null,
+      {
+       "value": 9892.5,
+       "format": "money"
+      }
+     ],
+     "totalLabel": "Total"
+    },
+    {
+     "kind": "fields",
+     "rows": [
+      {
+       "label": "VAT",
+       "cell": {
+        "value": 0.081,
+        "format": "percent"
+       }
+      },
+      {
+       "label": "Amount due",
+       "cell": {
+        "value": 10693.79,
+        "format": "money"
+       }
+      }
+     ]
+    },
+    {
+     "kind": "paragraph",
+     "runs": [
+      {
+       "text": "Pay within 10 days and deduct "
+      },
+      {
+       "text": "2%",
+       "italic": true
+      },
+      {
+       "text": "."
+      }
+     ]
+    }
+   ]
+  }
+ },
+ {
+  "name": "refuses-a-sign-that-is-no-text",
+  "definition": {
+   "title": "T",
+   "theme": {
+    "group": 1
+   },
+   "body": "x"
+  },
+  "core": true,
+  "error": "theme: group must be a text"
+ },
+ {
+  "name": "core-comparisons",
+  "definition": {
+   "title": "T",
+   "body": [
+    {
+     "if": "n <= 2",
+     "text": "a"
+    },
+    {
+     "if": "n >= 2",
+     "text": "b"
+    },
+    {
+     "if": "n < 2",
+     "text": "c"
+    },
+    {
+     "if": "n > 2",
+     "text": "d"
+    },
+    {
+     "if": "n <= 1",
+     "text": "e"
+    },
+    {
+     "if": "n >= 3",
+     "text": "f"
+    },
+    {
+     "if": "name == 'x'",
+     "text": "g"
+    },
+    {
+     "if": "name != 'x'",
+     "text": "h"
+    },
+    {
+     "if": "name < 'y'",
+     "text": "i"
+    },
+    {
+     "if": "name >= 'y'",
+     "text": "j"
+    },
+    {
+     "if": "n == 2",
+     "text": "k"
+    },
+    {
+     "if": "n != 2",
+     "text": "l"
+    },
+    {
+     "if": "flag",
+     "text": "m"
+    },
+    {
+     "if": "zero",
+     "text": "n"
+    },
+    {
+     "if": "empty",
+     "text": "o"
+    },
+    {
+     "if": "none",
+     "text": "p"
+    },
+    {
+     "if": "name == n",
+     "text": "q"
+    }
+   ],
+   "data": {
+    "n": 2,
+    "name": "x",
+    "flag": true,
+    "zero": 0,
+    "empty": "",
+    "none": null
+   }
+  },
+  "core": true,
+  "model": {
+   "title": "T",
+   "theme": {
+    "font": "Arial",
+    "size": 10,
+    "color": "1F3A5F",
+    "locale": "en",
+    "currency": "EUR",
+    "total": "Total"
+   },
+   "page": {
+    "size": "A4",
+    "landscape": false,
+    "margin": {
+     "top": 20,
+     "right": 20,
+     "bottom": 20,
+     "left": 20
+    }
+   },
+   "header": {
+    "first": [],
+    "rest": []
+   },
+   "footer": {
+    "first": [
+     {
+      "kind": "row",
+      "cells": [
+       {
+        "share": 0.5,
+        "blocks": []
+       },
+       {
+        "share": 0.5,
+        "blocks": [
+         {
+          "kind": "paragraph",
+          "runs": [
+           {
+            "text": "",
+            "page": "current"
+           },
+           {
+            "text": " / "
+           },
+           {
+            "text": "",
+            "page": "total"
+           }
+          ],
+          "align": "right"
+         }
+        ]
+       }
+      ]
+     }
+    ],
+    "rest": [
+     {
+      "kind": "row",
+      "cells": [
+       {
+        "share": 0.5,
+        "blocks": []
+       },
+       {
+        "share": 0.5,
+        "blocks": [
+         {
+          "kind": "paragraph",
+          "runs": [
+           {
+            "text": "",
+            "page": "current"
+           },
+           {
+            "text": " / "
+           },
+           {
+            "text": "",
+            "page": "total"
+           }
+          ],
+          "align": "right"
+         }
+        ]
+       }
+      ]
+     }
+    ]
+   },
+   "blocks": [
+    {
+     "kind": "paragraph",
+     "runs": [
+      {
+       "text": "a"
+      }
+     ]
+    },
+    {
+     "kind": "paragraph",
+     "runs": [
+      {
+       "text": "b"
+      }
+     ]
+    },
+    {
+     "kind": "paragraph",
+     "runs": [
+      {
+       "text": "g"
+      }
+     ]
+    },
+    {
+     "kind": "paragraph",
+     "runs": [
+      {
+       "text": "i"
+      }
+     ]
+    },
+    {
+     "kind": "paragraph",
+     "runs": [
+      {
+       "text": "k"
+      }
+     ]
+    },
+    {
+     "kind": "paragraph",
+     "runs": [
+      {
+       "text": "m"
+      }
+     ]
+    }
+   ]
+  }
+ },
+ {
+  "name": "refuses-to-order-a-text-and-a-number",
+  "definition": {
+   "title": "T",
+   "body": [
+    {
+     "if": "name < 2",
+     "text": "x"
+    }
+   ],
+   "data": {
+    "name": "x"
+   }
+  },
+  "core": true,
+  "error": "body[1]: \"name\" is not a number: \"x\""
+ },
+ {
+  "name": "refuses-a-computation-that-the-data-does-not-reach",
+  "definition": {
+   "title": "T",
+   "body": [
+    {
+     "if": "a == 2",
+     "text": "{b * 2}"
+    },
+    {
+     "each": "l",
+     "text": "{v + 1}"
+    }
+   ]
+  },
+  "data": {
+   "a": 1,
+   "b": 2,
+   "l": []
+  },
+  "core": false,
+  "model": {
+   "title": "T",
+   "theme": {
+    "font": "Arial",
+    "size": 10,
+    "color": "1F3A5F",
+    "locale": "en",
+    "currency": "EUR",
+    "total": "Total"
+   },
+   "page": {
+    "size": "A4",
+    "landscape": false,
+    "margin": {
+     "top": 20,
+     "right": 20,
+     "bottom": 20,
+     "left": 20
+    }
+   },
+   "header": {
+    "first": [],
+    "rest": []
+   },
+   "footer": {
+    "first": [
+     {
+      "kind": "row",
+      "cells": [
+       {
+        "share": 0.5,
+        "blocks": []
+       },
+       {
+        "share": 0.5,
+        "blocks": [
+         {
+          "kind": "paragraph",
+          "runs": [
+           {
+            "text": "",
+            "page": "current"
+           },
+           {
+            "text": " / "
+           },
+           {
+            "text": "",
+            "page": "total"
+           }
+          ],
+          "align": "right"
+         }
+        ]
+       }
+      ]
+     }
+    ],
+    "rest": [
+     {
+      "kind": "row",
+      "cells": [
+       {
+        "share": 0.5,
+        "blocks": []
+       },
+       {
+        "share": 0.5,
+        "blocks": [
+         {
+          "kind": "paragraph",
+          "runs": [
+           {
+            "text": "",
+            "page": "current"
+           },
+           {
+            "text": " / "
+           },
+           {
+            "text": "",
+            "page": "total"
+           }
+          ],
+          "align": "right"
+         }
+        ]
+       }
+      ]
+     }
+    ]
+   },
+   "blocks": []
+  },
+  "coreError": "body[1]: expression \"b * 2\": the core computes no value, so the data must hold it"
+ },
+ {
+  "name": "refuses-a-computation-in-a-footer",
+  "definition": {
+   "title": "T",
+   "footer": "{count(l)} | {page}",
+   "body": [
+    "x"
+   ]
+  },
+  "data": {
+   "l": []
+  },
+  "core": false,
+  "model": {
+   "title": "T",
+   "theme": {
+    "font": "Arial",
+    "size": 10,
+    "color": "1F3A5F",
+    "locale": "en",
+    "currency": "EUR",
+    "total": "Total"
+   },
+   "page": {
+    "size": "A4",
+    "landscape": false,
+    "margin": {
+     "top": 20,
+     "right": 20,
+     "bottom": 20,
+     "left": 20
+    }
+   },
+   "header": {
+    "first": [],
+    "rest": []
+   },
+   "footer": {
+    "first": [
+     {
+      "kind": "row",
+      "cells": [
+       {
+        "share": 0.5,
+        "blocks": [
+         {
+          "kind": "paragraph",
+          "runs": [
+           {
+            "text": "0"
+           }
+          ],
+          "align": "left"
+         }
+        ]
+       },
+       {
+        "share": 0.5,
+        "blocks": [
+         {
+          "kind": "paragraph",
+          "runs": [
+           {
+            "text": "",
+            "page": "current"
+           }
+          ],
+          "align": "right"
+         }
+        ]
+       }
+      ]
+     }
+    ],
+    "rest": [
+     {
+      "kind": "row",
+      "cells": [
+       {
+        "share": 0.5,
+        "blocks": [
+         {
+          "kind": "paragraph",
+          "runs": [
+           {
+            "text": "0"
+           }
+          ],
+          "align": "left"
+         }
+        ]
+       },
+       {
+        "share": 0.5,
+        "blocks": [
+         {
+          "kind": "paragraph",
+          "runs": [
+           {
+            "text": "",
+            "page": "current"
+           }
+          ],
+          "align": "right"
+         }
+        ]
+       }
+      ]
+     }
+    ]
+   },
+   "blocks": [
+    {
+     "kind": "paragraph",
+     "runs": [
+      {
+       "text": "x"
+      }
+     ]
+    }
+   ]
+  },
+  "coreError": "footer: expression \"count(l)\": the core computes no value, so the data must hold it"
+ },
+ {
+  "name": "refuses-a-computation-in-a-header-block",
+  "definition": {
+   "title": "T",
+   "header": [
+    "{a + 1}"
+   ],
+   "body": [
+    "x"
+   ]
+  },
+  "data": {
+   "a": 1
+  },
+  "core": false,
+  "model": {
+   "title": "T",
+   "theme": {
+    "font": "Arial",
+    "size": 10,
+    "color": "1F3A5F",
+    "locale": "en",
+    "currency": "EUR",
+    "total": "Total"
+   },
+   "page": {
+    "size": "A4",
+    "landscape": false,
+    "margin": {
+     "top": 20,
+     "right": 20,
+     "bottom": 20,
+     "left": 20
+    }
+   },
+   "header": {
+    "first": [
+     {
+      "kind": "paragraph",
+      "runs": [
+       {
+        "text": "2"
+       }
+      ]
+     }
+    ],
+    "rest": [
+     {
+      "kind": "paragraph",
+      "runs": [
+       {
+        "text": "2"
+       }
+      ]
+     }
+    ]
+   },
+   "footer": {
+    "first": [
+     {
+      "kind": "row",
+      "cells": [
+       {
+        "share": 0.5,
+        "blocks": []
+       },
+       {
+        "share": 0.5,
+        "blocks": [
+         {
+          "kind": "paragraph",
+          "runs": [
+           {
+            "text": "",
+            "page": "current"
+           },
+           {
+            "text": " / "
+           },
+           {
+            "text": "",
+            "page": "total"
+           }
+          ],
+          "align": "right"
+         }
+        ]
+       }
+      ]
+     }
+    ],
+    "rest": [
+     {
+      "kind": "row",
+      "cells": [
+       {
+        "share": 0.5,
+        "blocks": []
+       },
+       {
+        "share": 0.5,
+        "blocks": [
+         {
+          "kind": "paragraph",
+          "runs": [
+           {
+            "text": "",
+            "page": "current"
+           },
+           {
+            "text": " / "
+           },
+           {
+            "text": "",
+            "page": "total"
+           }
+          ],
+          "align": "right"
+         }
+        ]
+       }
+      ]
+     }
+    ]
+   },
+   "blocks": [
+    {
+     "kind": "paragraph",
+     "runs": [
+      {
+       "text": "x"
+      }
+     ]
+    }
+   ]
+  },
+  "coreError": "header[1]: expression \"a + 1\": the core computes no value, so the data must hold it"
+ },
+ {
+  "name": "refuses-a-day-that-no-calendar-holds",
+  "definition": {
+   "title": "T",
+   "body": [
+    {
+     "fields": {
+      "Day": "d"
+     }
+    }
+   ]
+  },
+  "data": {
+   "d": "2026-02-30"
+  },
+  "core": true,
+  "error": "body[1]: \"2026-02-30\" is not a date"
+ },
+ {
+  "name": "refuses-a-leap-day-outside-a-leap-year",
+  "definition": {
+   "title": "T",
+   "body": [
+    {
+     "fields": {
+      "Day": "d | date"
+     }
+    }
+   ]
+  },
+  "data": {
+   "d": "2026-02-29"
+  },
+  "core": true,
+  "error": "body[1]: \"2026-02-29\" is not a date"
+ },
+ {
+  "name": "core-day-with-a-time-keeps-its-day",
+  "definition": {
+   "title": "T",
+   "body": [
+    {
+     "fields": {
+      "Late": "a | date",
+      "Early": "b | date",
+      "Leap": "c"
+     }
+    }
+   ]
+  },
+  "data": {
+   "a": "2026-12-21T00:30:00+01:00",
+   "b": "2026-12-21T23:59:59-11:00",
+   "c": "2028-02-29"
+  },
+  "core": true,
+  "model": {
+   "title": "T",
+   "theme": {
+    "font": "Arial",
+    "size": 10,
+    "color": "1F3A5F",
+    "locale": "en",
+    "currency": "EUR",
+    "total": "Total"
+   },
+   "page": {
+    "size": "A4",
+    "landscape": false,
+    "margin": {
+     "top": 20,
+     "right": 20,
+     "bottom": 20,
+     "left": 20
+    }
+   },
+   "header": {
+    "first": [],
+    "rest": []
+   },
+   "footer": {
+    "first": [
+     {
+      "kind": "row",
+      "cells": [
+       {
+        "share": 0.5,
+        "blocks": []
+       },
+       {
+        "share": 0.5,
+        "blocks": [
+         {
+          "kind": "paragraph",
+          "runs": [
+           {
+            "text": "",
+            "page": "current"
+           },
+           {
+            "text": " / "
+           },
+           {
+            "text": "",
+            "page": "total"
+           }
+          ],
+          "align": "right"
+         }
+        ]
+       }
+      ]
+     }
+    ],
+    "rest": [
+     {
+      "kind": "row",
+      "cells": [
+       {
+        "share": 0.5,
+        "blocks": []
+       },
+       {
+        "share": 0.5,
+        "blocks": [
+         {
+          "kind": "paragraph",
+          "runs": [
+           {
+            "text": "",
+            "page": "current"
+           },
+           {
+            "text": " / "
+           },
+           {
+            "text": "",
+            "page": "total"
+           }
+          ],
+          "align": "right"
+         }
+        ]
+       }
+      ]
+     }
+    ]
+   },
+   "blocks": [
+    {
+     "kind": "fields",
+     "rows": [
+      {
+       "label": "Late",
+       "cell": {
+        "value": "2026-12-21",
+        "format": "date"
+       }
+      },
+      {
+       "label": "Early",
+       "cell": {
+        "value": "2026-12-21",
+        "format": "date"
+       }
+      },
+      {
+       "label": "Leap",
+       "cell": {
+        "value": "2028-02-29",
+        "format": "date"
+       }
+      }
+     ]
+    }
+   ]
+  }
+ },
+ {
+  "name": "refuses-a-number-as-a-date",
+  "definition": {
+   "title": "T",
+   "body": [
+    {
+     "fields": {
+      "Day": "d | date"
+     }
+    }
+   ]
+  },
+  "data": {
+   "d": 45000
+  },
+  "core": true,
+  "error": "body[1]: format \"date\" needs a day as YYYY-MM-DD, not 45000"
+ },
+ {
+  "name": "refuses-a-text-as-a-date",
+  "definition": {
+   "title": "T",
+   "body": [
+    {
+     "fields": {
+      "Day": "d | date"
+     }
+    }
+   ]
+  },
+  "data": {
+   "d": "21.12.2026"
+  },
+  "core": true,
+  "error": "body[1]: \"21.12.2026\" is not a date"
+ },
+ {
+  "name": "core-money-near-zero-and-large",
+  "definition": {
+   "title": "T",
+   "body": [
+    {
+     "fields": {
+      "Below": "a | money",
+      "Above": "b | money",
+      "Half": "c | money",
+      "Large": "d | money",
+      "Tiny": "e | money"
+     }
+    }
+   ]
+  },
+  "data": {
+   "a": -0.004,
+   "b": 0.004,
+   "c": -1.005,
+   "d": 123456789012.345,
+   "e": 1e-9
+  },
+  "core": true,
+  "model": {
+   "title": "T",
+   "theme": {
+    "font": "Arial",
+    "size": 10,
+    "color": "1F3A5F",
+    "locale": "en",
+    "currency": "EUR",
+    "total": "Total"
+   },
+   "page": {
+    "size": "A4",
+    "landscape": false,
+    "margin": {
+     "top": 20,
+     "right": 20,
+     "bottom": 20,
+     "left": 20
+    }
+   },
+   "header": {
+    "first": [],
+    "rest": []
+   },
+   "footer": {
+    "first": [
+     {
+      "kind": "row",
+      "cells": [
+       {
+        "share": 0.5,
+        "blocks": []
+       },
+       {
+        "share": 0.5,
+        "blocks": [
+         {
+          "kind": "paragraph",
+          "runs": [
+           {
+            "text": "",
+            "page": "current"
+           },
+           {
+            "text": " / "
+           },
+           {
+            "text": "",
+            "page": "total"
+           }
+          ],
+          "align": "right"
+         }
+        ]
+       }
+      ]
+     }
+    ],
+    "rest": [
+     {
+      "kind": "row",
+      "cells": [
+       {
+        "share": 0.5,
+        "blocks": []
+       },
+       {
+        "share": 0.5,
+        "blocks": [
+         {
+          "kind": "paragraph",
+          "runs": [
+           {
+            "text": "",
+            "page": "current"
+           },
+           {
+            "text": " / "
+           },
+           {
+            "text": "",
+            "page": "total"
+           }
+          ],
+          "align": "right"
+         }
+        ]
+       }
+      ]
+     }
+    ]
+   },
+   "blocks": [
+    {
+     "kind": "fields",
+     "rows": [
+      {
+       "label": "Below",
+       "cell": {
+        "value": 0,
+        "format": "money"
+       }
+      },
+      {
+       "label": "Above",
+       "cell": {
+        "value": 0,
+        "format": "money"
+       }
+      },
+      {
+       "label": "Half",
+       "cell": {
+        "value": -1.01,
+        "format": "money"
+       }
+      },
+      {
+       "label": "Large",
+       "cell": {
+        "value": 123456789012.35,
+        "format": "money"
+       }
+      },
+      {
+       "label": "Tiny",
+       "cell": {
+        "value": 0,
+        "format": "money"
+       }
+      }
+     ]
+    }
+   ]
+  }
+ },
+ {
+  "name": "table-computes-from-the-shown-amounts",
+  "definition": {
+   "title": "T",
+   "body": [
+    {
+     "table": "l",
+     "columns": {
+      "Qty": "q",
+      "Price": "p | money",
+      "Amount": "q * p | money"
+     },
+     "sum": "Amount"
+    }
+   ]
+  },
+  "data": {
+   "l": [
+    {
+     "q": 100,
+     "p": 1.005
+    },
+    {
+     "q": 3,
+     "p": 0.335
+    }
+   ]
+  },
+  "core": false,
+  "model": {
+   "title": "T",
+   "theme": {
+    "font": "Arial",
+    "size": 10,
+    "color": "1F3A5F",
+    "locale": "en",
+    "currency": "EUR",
+    "total": "Total"
+   },
+   "page": {
+    "size": "A4",
+    "landscape": false,
+    "margin": {
+     "top": 20,
+     "right": 20,
+     "bottom": 20,
+     "left": 20
+    }
+   },
+   "header": {
+    "first": [],
+    "rest": []
+   },
+   "footer": {
+    "first": [
+     {
+      "kind": "row",
+      "cells": [
+       {
+        "share": 0.5,
+        "blocks": []
+       },
+       {
+        "share": 0.5,
+        "blocks": [
+         {
+          "kind": "paragraph",
+          "runs": [
+           {
+            "text": "",
+            "page": "current"
+           },
+           {
+            "text": " / "
+           },
+           {
+            "text": "",
+            "page": "total"
+           }
+          ],
+          "align": "right"
+         }
+        ]
+       }
+      ]
+     }
+    ],
+    "rest": [
+     {
+      "kind": "row",
+      "cells": [
+       {
+        "share": 0.5,
+        "blocks": []
+       },
+       {
+        "share": 0.5,
+        "blocks": [
+         {
+          "kind": "paragraph",
+          "runs": [
+           {
+            "text": "",
+            "page": "current"
+           },
+           {
+            "text": " / "
+           },
+           {
+            "text": "",
+            "page": "total"
+           }
+          ],
+          "align": "right"
+         }
+        ]
+       }
+      ]
+     }
+    ]
+   },
+   "blocks": [
+    {
+     "kind": "table",
+     "columns": [
+      {
+       "label": "Qty",
+       "numeric": true,
+       "weight": 8
+      },
+      {
+       "label": "Price",
+       "numeric": true,
+       "weight": 10
+      },
+      {
+       "label": "Amount",
+       "numeric": true,
+       "weight": 12
+      }
+     ],
+     "rows": [
+      [
+       {
+        "value": 100,
+        "format": "int"
+       },
+       {
+        "value": 1.01,
+        "format": "money"
+       },
+       {
+        "value": 101,
+        "format": "money",
+        "formula": [
+         "ROUND(",
+         {
+          "col": 0
+         },
+         "*",
+         {
+          "col": 1
+         },
+         ",2)"
+        ]
+       }
+      ],
+      [
+       {
+        "value": 3,
+        "format": "int"
+       },
+       {
+        "value": 0.34,
+        "format": "money"
+       },
+       {
+        "value": 1.02,
+        "format": "money",
+        "formula": [
+         "ROUND(",
+         {
+          "col": 0
+         },
+         "*",
+         {
+          "col": 1
+         },
+         ",2)"
+        ]
+       }
+      ]
+     ],
+     "totals": [
+      null,
+      null,
+      {
+       "value": 102.02,
+       "format": "money",
+       "sum": true
+      }
+     ],
+     "totalLabel": "Total"
+    }
+   ]
+  },
+  "coreError": "body[1]: expression \"q * p | money\": the core computes no value, so the data must hold it"
+ },
+ {
+  "name": "table-total-takes-the-format-of-the-first-filled-cell",
+  "definition": {
+   "title": "T",
+   "body": [
+    {
+     "table": "l",
+     "columns": {
+      "A": "a"
+     },
+     "sum": "A"
+    }
+   ]
+  },
+  "data": {
+   "l": [
+    {
+     "a": null
+    },
+    {
+     "a": 1.1
+    },
+    {
+     "a": 2.2
+    }
+   ]
+  },
+  "core": false,
+  "model": {
+   "title": "T",
+   "theme": {
+    "font": "Arial",
+    "size": 10,
+    "color": "1F3A5F",
+    "locale": "en",
+    "currency": "EUR",
+    "total": "Total"
+   },
+   "page": {
+    "size": "A4",
+    "landscape": false,
+    "margin": {
+     "top": 20,
+     "right": 20,
+     "bottom": 20,
+     "left": 20
+    }
+   },
+   "header": {
+    "first": [],
+    "rest": []
+   },
+   "footer": {
+    "first": [
+     {
+      "kind": "row",
+      "cells": [
+       {
+        "share": 0.5,
+        "blocks": []
+       },
+       {
+        "share": 0.5,
+        "blocks": [
+         {
+          "kind": "paragraph",
+          "runs": [
+           {
+            "text": "",
+            "page": "current"
+           },
+           {
+            "text": " / "
+           },
+           {
+            "text": "",
+            "page": "total"
+           }
+          ],
+          "align": "right"
+         }
+        ]
+       }
+      ]
+     }
+    ],
+    "rest": [
+     {
+      "kind": "row",
+      "cells": [
+       {
+        "share": 0.5,
+        "blocks": []
+       },
+       {
+        "share": 0.5,
+        "blocks": [
+         {
+          "kind": "paragraph",
+          "runs": [
+           {
+            "text": "",
+            "page": "current"
+           },
+           {
+            "text": " / "
+           },
+           {
+            "text": "",
+            "page": "total"
+           }
+          ],
+          "align": "right"
+         }
+        ]
+       }
+      ]
+     }
+    ]
+   },
+   "blocks": [
+    {
+     "kind": "table",
+     "columns": [
+      {
+       "label": "A",
+       "numeric": true,
+       "weight": 8
+      }
+     ],
+     "rows": [
+      [
+       {
+        "value": null,
+        "format": "text"
+       }
+      ],
+      [
+       {
+        "value": 1.1,
+        "format": "number"
+       }
+      ],
+      [
+       {
+        "value": 2.2,
+        "format": "number"
+       }
+      ]
+     ],
+     "totals": [
+      {
+       "value": 3.3000000000000003,
+       "format": "number",
+       "sum": true
+      }
+     ],
+     "totalLabel": "Total"
+    }
+   ]
+  },
+  "coreError": "body[1]: sum: the core computes no value, so the data must hold the total; name it in totals"
+ },
+ {
+  "name": "core-empty-table-without-columns-is-no-block",
+  "definition": {
+   "title": "T",
+   "body": [
+    "before",
+    {
+     "table": "l"
+    },
+    "after"
+   ]
+  },
+  "data": {
+   "l": []
+  },
+  "core": true,
+  "model": {
+   "title": "T",
+   "theme": {
+    "font": "Arial",
+    "size": 10,
+    "color": "1F3A5F",
+    "locale": "en",
+    "currency": "EUR",
+    "total": "Total"
+   },
+   "page": {
+    "size": "A4",
+    "landscape": false,
+    "margin": {
+     "top": 20,
+     "right": 20,
+     "bottom": 20,
+     "left": 20
+    }
+   },
+   "header": {
+    "first": [],
+    "rest": []
+   },
+   "footer": {
+    "first": [
+     {
+      "kind": "row",
+      "cells": [
+       {
+        "share": 0.5,
+        "blocks": []
+       },
+       {
+        "share": 0.5,
+        "blocks": [
+         {
+          "kind": "paragraph",
+          "runs": [
+           {
+            "text": "",
+            "page": "current"
+           },
+           {
+            "text": " / "
+           },
+           {
+            "text": "",
+            "page": "total"
+           }
+          ],
+          "align": "right"
+         }
+        ]
+       }
+      ]
+     }
+    ],
+    "rest": [
+     {
+      "kind": "row",
+      "cells": [
+       {
+        "share": 0.5,
+        "blocks": []
+       },
+       {
+        "share": 0.5,
+        "blocks": [
+         {
+          "kind": "paragraph",
+          "runs": [
+           {
+            "text": "",
+            "page": "current"
+           },
+           {
+            "text": " / "
+           },
+           {
+            "text": "",
+            "page": "total"
+           }
+          ],
+          "align": "right"
+         }
+        ]
+       }
+      ]
+     }
+    ]
+   },
+   "blocks": [
+    {
+     "kind": "paragraph",
+     "runs": [
+      {
+       "text": "before"
+      }
+     ]
+    },
+    {
+     "kind": "paragraph",
+     "runs": [
+      {
+       "text": "after"
+      }
+     ]
+    }
+   ]
+  }
+ },
+ {
+  "name": "refuses-a-theme-size-that-is-a-text",
+  "definition": {
+   "title": "T",
+   "body": [
+    "x"
+   ]
+  },
+  "theme": {
+   "size": "big"
+  },
+  "core": true,
+  "error": "theme: size must be a number from 4 to 72"
+ },
+ {
+  "name": "refuses-a-theme-size-out-of-range",
+  "definition": {
+   "title": "T",
+   "body": [
+    "x"
+   ]
+  },
+  "theme": {
+   "size": 300
+  },
+  "core": true,
+  "error": "theme: size must be a number from 4 to 72"
+ },
+ {
+  "name": "refuses-a-theme-font-that-is-a-number",
+  "definition": {
+   "title": "T",
+   "body": [
+    "x"
+   ]
+  },
+  "theme": {
+   "font": 5
+  },
+  "core": true,
+  "error": "theme: font must be a text"
+ },
+ {
+  "name": "refuses-margins-that-leave-no-room",
+  "definition": {
+   "title": "T",
+   "page": {
+    "margin": 200
+   },
+   "body": [
+    "x"
+   ]
+  },
+  "core": true,
+  "error": "page: margin: the margins leave no room on the page"
+ },
+ {
+  "name": "refuses-an-image-width-that-is-no-number",
+  "definition": {
+   "title": "T",
+   "body": [
+    "![1.2.3](logo.png)"
+   ]
+  },
+  "images": {
+   "logo.png": "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg=="
+  },
+  "core": true,
+  "error": "body[1]: the width of the image logo.png must be a number of mm above 0"
+ },
+ {
+  "name": "refuses-an-image-width-of-zero",
+  "definition": {
+   "title": "T",
+   "body": [
+    "![0](logo.png)"
+   ]
+  },
+  "images": {
+   "logo.png": "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg=="
+  },
+  "core": true,
+  "error": "body[1]: the width of the image logo.png must be a number of mm above 0"
+ },
+ {
+  "name": "core-number-as-text",
+  "definition": {
+   "title": "T",
+   "body": [
+    "{a | text} {b | text} {c | text} {d | text} {e | text} {f | text}"
+   ]
+  },
+  "data": {
+   "a": 0.0005,
+   "b": 1e-7,
+   "c": 1e+21,
+   "d": 2,
+   "e": 123456.789,
+   "f": 0
+  },
+  "core": true,
+  "model": {
+   "title": "T",
+   "theme": {
+    "font": "Arial",
+    "size": 10,
+    "color": "1F3A5F",
+    "locale": "en",
+    "currency": "EUR",
+    "total": "Total"
+   },
+   "page": {
+    "size": "A4",
+    "landscape": false,
+    "margin": {
+     "top": 20,
+     "right": 20,
+     "bottom": 20,
+     "left": 20
+    }
+   },
+   "header": {
+    "first": [],
+    "rest": []
+   },
+   "footer": {
+    "first": [
+     {
+      "kind": "row",
+      "cells": [
+       {
+        "share": 0.5,
+        "blocks": []
+       },
+       {
+        "share": 0.5,
+        "blocks": [
+         {
+          "kind": "paragraph",
+          "runs": [
+           {
+            "text": "",
+            "page": "current"
+           },
+           {
+            "text": " / "
+           },
+           {
+            "text": "",
+            "page": "total"
+           }
+          ],
+          "align": "right"
+         }
+        ]
+       }
+      ]
+     }
+    ],
+    "rest": [
+     {
+      "kind": "row",
+      "cells": [
+       {
+        "share": 0.5,
+        "blocks": []
+       },
+       {
+        "share": 0.5,
+        "blocks": [
+         {
+          "kind": "paragraph",
+          "runs": [
+           {
+            "text": "",
+            "page": "current"
+           },
+           {
+            "text": " / "
+           },
+           {
+            "text": "",
+            "page": "total"
+           }
+          ],
+          "align": "right"
+         }
+        ]
+       }
+      ]
+     }
+    ]
+   },
+   "blocks": [
+    {
+     "kind": "paragraph",
+     "runs": [
+      {
+       "text": "0.0005 1e-7 1e+21 2 123456.789 0"
+      }
+     ]
+    }
+   ]
+  }
+ },
+ {
+  "name": "core-empty-value-keeps-its-run",
+  "definition": {
+   "title": "T",
+   "body": [
+    "{x}",
+    "a*{x}*b",
+    "**{y}** c"
+   ]
+  },
+  "data": {
+   "x": null,
+   "y": ""
+  },
+  "core": true,
+  "model": {
+   "title": "T",
+   "theme": {
+    "font": "Arial",
+    "size": 10,
+    "color": "1F3A5F",
+    "locale": "en",
+    "currency": "EUR",
+    "total": "Total"
+   },
+   "page": {
+    "size": "A4",
+    "landscape": false,
+    "margin": {
+     "top": 20,
+     "right": 20,
+     "bottom": 20,
+     "left": 20
+    }
+   },
+   "header": {
+    "first": [],
+    "rest": []
+   },
+   "footer": {
+    "first": [
+     {
+      "kind": "row",
+      "cells": [
+       {
+        "share": 0.5,
+        "blocks": []
+       },
+       {
+        "share": 0.5,
+        "blocks": [
+         {
+          "kind": "paragraph",
+          "runs": [
+           {
+            "text": "",
+            "page": "current"
+           },
+           {
+            "text": " / "
+           },
+           {
+            "text": "",
+            "page": "total"
+           }
+          ],
+          "align": "right"
+         }
+        ]
+       }
+      ]
+     }
+    ],
+    "rest": [
+     {
+      "kind": "row",
+      "cells": [
+       {
+        "share": 0.5,
+        "blocks": []
+       },
+       {
+        "share": 0.5,
+        "blocks": [
+         {
+          "kind": "paragraph",
+          "runs": [
+           {
+            "text": "",
+            "page": "current"
+           },
+           {
+            "text": " / "
+           },
+           {
+            "text": "",
+            "page": "total"
+           }
+          ],
+          "align": "right"
+         }
+        ]
+       }
+      ]
+     }
+    ]
+   },
+   "blocks": [
+    {
+     "kind": "paragraph",
+     "runs": [
+      {
+       "text": ""
+      }
+     ]
+    },
+    {
+     "kind": "paragraph",
+     "runs": [
+      {
+       "text": "a"
+      },
+      {
+       "text": "",
+       "italic": true
+      },
+      {
+       "text": "b"
+      }
+     ]
+    },
+    {
+     "kind": "paragraph",
+     "runs": [
+      {
+       "text": "",
+       "bold": true
+      },
+      {
+       "text": " c"
+      }
+     ]
+    }
+   ]
+  }
+ },
+ {
+  "name": "core-signs-of-any-length",
+  "definition": {
+   "title": "T",
+   "body": [
+    "{n | money} {n | number}"
+   ]
+  },
+  "data": {
+   "n": 1234567.5
+  },
+  "theme": {
+   "group": "",
+   "decimal": ",,"
+  },
+  "core": true,
+  "model": {
+   "title": "T",
+   "theme": {
+    "font": "Arial",
+    "size": 10,
+    "color": "1F3A5F",
+    "locale": "en",
+    "currency": "EUR",
+    "total": "Total",
+    "group": "",
+    "decimal": ",,"
+   },
+   "page": {
+    "size": "A4",
+    "landscape": false,
+    "margin": {
+     "top": 20,
+     "right": 20,
+     "bottom": 20,
+     "left": 20
+    }
+   },
+   "header": {
+    "first": [],
+    "rest": []
+   },
+   "footer": {
+    "first": [
+     {
+      "kind": "row",
+      "cells": [
+       {
+        "share": 0.5,
+        "blocks": []
+       },
+       {
+        "share": 0.5,
+        "blocks": [
+         {
+          "kind": "paragraph",
+          "runs": [
+           {
+            "text": "",
+            "page": "current"
+           },
+           {
+            "text": " / "
+           },
+           {
+            "text": "",
+            "page": "total"
+           }
+          ],
+          "align": "right"
+         }
+        ]
+       }
+      ]
+     }
+    ],
+    "rest": [
+     {
+      "kind": "row",
+      "cells": [
+       {
+        "share": 0.5,
+        "blocks": []
+       },
+       {
+        "share": 0.5,
+        "blocks": [
+         {
+          "kind": "paragraph",
+          "runs": [
+           {
+            "text": "",
+            "page": "current"
+           },
+           {
+            "text": " / "
+           },
+           {
+            "text": "",
+            "page": "total"
+           }
+          ],
+          "align": "right"
+         }
+        ]
+       }
+      ]
+     }
+    ]
+   },
+   "blocks": [
+    {
+     "kind": "paragraph",
+     "runs": [
+      {
+       "text": "EUR 1234567,,50 1234567,,50"
+      }
+     ]
+    }
+   ]
+  }
+ },
+ {
+  "name": "core-row-shares",
+  "definition": {
+   "title": "T",
+   "body": [
+    {
+     "row": [
+      "a",
+      "b",
+      "c"
+     ],
+     "widths": [
+      0.1,
+      0.2,
+      0.3
+     ]
+    }
+   ]
+  },
+  "core": true,
+  "model": {
+   "title": "T",
+   "theme": {
+    "font": "Arial",
+    "size": 10,
+    "color": "1F3A5F",
+    "locale": "en",
+    "currency": "EUR",
+    "total": "Total"
+   },
+   "page": {
+    "size": "A4",
+    "landscape": false,
+    "margin": {
+     "top": 20,
+     "right": 20,
+     "bottom": 20,
+     "left": 20
+    }
+   },
+   "header": {
+    "first": [],
+    "rest": []
+   },
+   "footer": {
+    "first": [
+     {
+      "kind": "row",
+      "cells": [
+       {
+        "share": 0.5,
+        "blocks": []
+       },
+       {
+        "share": 0.5,
+        "blocks": [
+         {
+          "kind": "paragraph",
+          "runs": [
+           {
+            "text": "",
+            "page": "current"
+           },
+           {
+            "text": " / "
+           },
+           {
+            "text": "",
+            "page": "total"
+           }
+          ],
+          "align": "right"
+         }
+        ]
+       }
+      ]
+     }
+    ],
+    "rest": [
+     {
+      "kind": "row",
+      "cells": [
+       {
+        "share": 0.5,
+        "blocks": []
+       },
+       {
+        "share": 0.5,
+        "blocks": [
+         {
+          "kind": "paragraph",
+          "runs": [
+           {
+            "text": "",
+            "page": "current"
+           },
+           {
+            "text": " / "
+           },
+           {
+            "text": "",
+            "page": "total"
+           }
+          ],
+          "align": "right"
+         }
+        ]
+       }
+      ]
+     }
+    ]
+   },
+   "blocks": [
+    {
+     "kind": "row",
+     "cells": [
+      {
+       "share": 0.16666666666666666,
+       "blocks": [
+        {
+         "kind": "paragraph",
+         "runs": [
+          {
+           "text": "a"
+          }
+         ]
+        }
+       ]
+      },
+      {
+       "share": 0.3333333333333333,
+       "blocks": [
+        {
+         "kind": "paragraph",
+         "runs": [
+          {
+           "text": "b"
+          }
+         ]
+        }
+       ]
+      },
+      {
+       "share": 0.4999999999999999,
+       "blocks": [
+        {
+         "kind": "paragraph",
+         "runs": [
+          {
+           "text": "c"
+          }
+         ]
+        }
+       ]
+      }
+     ]
+    }
+   ]
+  }
+ },
+ {
+  "name": "core-long-footer-line",
+  "definition": {
+   "title": "T",
+   "footer": "word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word | {page}",
+   "body": [
+    "x"
+   ]
+  },
+  "core": true,
+  "model": {
+   "title": "T",
+   "theme": {
+    "font": "Arial",
+    "size": 10,
+    "color": "1F3A5F",
+    "locale": "en",
+    "currency": "EUR",
+    "total": "Total"
+   },
+   "page": {
+    "size": "A4",
+    "landscape": false,
+    "margin": {
+     "top": 20,
+     "right": 20,
+     "bottom": 20,
+     "left": 20
+    }
+   },
+   "header": {
+    "first": [],
+    "rest": []
+   },
+   "footer": {
+    "first": [
+     {
+      "kind": "row",
+      "cells": [
+       {
+        "share": 0.5,
+        "blocks": [
+         {
+          "kind": "paragraph",
+          "runs": [
+           {
+            "text": "word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word"
+           }
+          ],
+          "align": "left"
+         }
+        ]
+       },
+       {
+        "share": 0.5,
+        "blocks": [
+         {
+          "kind": "paragraph",
+          "runs": [
+           {
+            "text": "",
+            "page": "current"
+           }
+          ],
+          "align": "right"
+         }
+        ]
+       }
+      ]
+     }
+    ],
+    "rest": [
+     {
+      "kind": "row",
+      "cells": [
+       {
+        "share": 0.5,
+        "blocks": [
+         {
+          "kind": "paragraph",
+          "runs": [
+           {
+            "text": "word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word"
+           }
+          ],
+          "align": "left"
+         }
+        ]
+       },
+       {
+        "share": 0.5,
+        "blocks": [
+         {
+          "kind": "paragraph",
+          "runs": [
+           {
+            "text": "",
+            "page": "current"
+           }
+          ],
+          "align": "right"
+         }
+        ]
+       }
+      ]
+     }
+    ]
+   },
+   "blocks": [
+    {
+     "kind": "paragraph",
+     "runs": [
+      {
+       "text": "x"
+      }
+     ]
+    }
+   ]
+  }
+ },
+ {
+  "name": "core-labels-from-paths",
+  "definition": {
+   "title": "T",
+   "body": [
+    {
+     "fields": [
+      "invoice",
+      "customer.name",
+      "élan"
+     ]
+    }
+   ]
+  },
+  "data": {
+   "invoice": 1,
+   "customer": {
+    "name": "A"
+   },
+   "élan": 2
+  },
+  "core": true,
+  "model": {
+   "title": "T",
+   "theme": {
+    "font": "Arial",
+    "size": 10,
+    "color": "1F3A5F",
+    "locale": "en",
+    "currency": "EUR",
+    "total": "Total"
+   },
+   "page": {
+    "size": "A4",
+    "landscape": false,
+    "margin": {
+     "top": 20,
+     "right": 20,
+     "bottom": 20,
+     "left": 20
+    }
+   },
+   "header": {
+    "first": [],
+    "rest": []
+   },
+   "footer": {
+    "first": [
+     {
+      "kind": "row",
+      "cells": [
+       {
+        "share": 0.5,
+        "blocks": []
+       },
+       {
+        "share": 0.5,
+        "blocks": [
+         {
+          "kind": "paragraph",
+          "runs": [
+           {
+            "text": "",
+            "page": "current"
+           },
+           {
+            "text": " / "
+           },
+           {
+            "text": "",
+            "page": "total"
+           }
+          ],
+          "align": "right"
+         }
+        ]
+       }
+      ]
+     }
+    ],
+    "rest": [
+     {
+      "kind": "row",
+      "cells": [
+       {
+        "share": 0.5,
+        "blocks": []
+       },
+       {
+        "share": 0.5,
+        "blocks": [
+         {
+          "kind": "paragraph",
+          "runs": [
+           {
+            "text": "",
+            "page": "current"
+           },
+           {
+            "text": " / "
+           },
+           {
+            "text": "",
+            "page": "total"
+           }
+          ],
+          "align": "right"
+         }
+        ]
+       }
+      ]
+     }
+    ]
+   },
+   "blocks": [
+    {
+     "kind": "fields",
+     "rows": [
+      {
+       "label": "Invoice",
+       "cell": {
+        "value": 1,
+        "format": "int"
+       }
+      },
+      {
+       "label": "Name",
+       "cell": {
+        "value": "A",
+        "format": "text"
+       }
+      },
+      {
+       "label": "Élan",
+       "cell": {
+        "value": 2,
+        "format": "int"
+       }
+      }
+     ]
+    }
+   ]
+  }
+ },
+ {
+  "name": "core-labels-as-a-list-keep-their-place",
+  "definition": {
+   "title": "T",
+   "body": [
+    {
+     "table": "l",
+     "columns": [
+      {
+       "Name": "n"
+      },
+      {
+       "2025": "b"
+      },
+      {
+       "2024": "a"
+      }
+     ]
+    }
+   ]
+  },
+  "data": {
+   "l": [
+    {
+     "n": "x",
+     "a": 1,
+     "b": 2
+    }
+   ]
+  },
+  "core": true,
+  "model": {
+   "title": "T",
+   "theme": {
+    "font": "Arial",
+    "size": 10,
+    "color": "1F3A5F",
+    "locale": "en",
+    "currency": "EUR",
+    "total": "Total"
+   },
+   "page": {
+    "size": "A4",
+    "landscape": false,
+    "margin": {
+     "top": 20,
+     "right": 20,
+     "bottom": 20,
+     "left": 20
+    }
+   },
+   "header": {
+    "first": [],
+    "rest": []
+   },
+   "footer": {
+    "first": [
+     {
+      "kind": "row",
+      "cells": [
+       {
+        "share": 0.5,
+        "blocks": []
+       },
+       {
+        "share": 0.5,
+        "blocks": [
+         {
+          "kind": "paragraph",
+          "runs": [
+           {
+            "text": "",
+            "page": "current"
+           },
+           {
+            "text": " / "
+           },
+           {
+            "text": "",
+            "page": "total"
+           }
+          ],
+          "align": "right"
+         }
+        ]
+       }
+      ]
+     }
+    ],
+    "rest": [
+     {
+      "kind": "row",
+      "cells": [
+       {
+        "share": 0.5,
+        "blocks": []
+       },
+       {
+        "share": 0.5,
+        "blocks": [
+         {
+          "kind": "paragraph",
+          "runs": [
+           {
+            "text": "",
+            "page": "current"
+           },
+           {
+            "text": " / "
+           },
+           {
+            "text": "",
+            "page": "total"
+           }
+          ],
+          "align": "right"
+         }
+        ]
+       }
+      ]
+     }
+    ]
+   },
+   "blocks": [
+    {
+     "kind": "table",
+     "columns": [
+      {
+       "label": "Name",
+       "numeric": false,
+       "weight": 8
+      },
+      {
+       "label": "2025",
+       "numeric": true,
+       "weight": 8
+      },
+      {
+       "label": "2024",
+       "numeric": true,
+       "weight": 8
+      }
+     ],
+     "rows": [
+      [
+       {
+        "value": "x",
+        "format": "text"
+       },
+       {
+        "value": 2,
+        "format": "int"
+       },
+       {
+        "value": 1,
+        "format": "int"
+       }
+      ]
+     ],
+     "totalLabel": "Total"
+    }
+   ]
+  }
+ },
+ {
+  "name": "refuses-a-label-that-is-a-whole-number",
+  "definition": {
+   "title": "T",
+   "body": [
+    {
+     "table": "l",
+     "columns": {
+      "2025": "b",
+      "Name": "n"
+     }
+    }
+   ]
+  },
+  "data": {
+   "l": [
+    {
+     "n": "x",
+     "b": 2
+    }
+   ]
+  },
+  "core": true,
+  "error": "body[1]: the label \"2025\" is a whole number, which a map does not keep in its place; write a list of {Label: expression}"
+ },
+ {
+  "name": "refuses-rows-whose-key-is-a-whole-number",
+  "definition": {
+   "title": "T",
+   "body": [
+    {
+     "table": "l"
+    }
+   ]
+  },
+  "data": {
+   "l": [
+    {
+     "2025": 2,
+     "n": "x"
+    }
+   ]
+  },
+  "core": true,
+  "error": "body[1]: table: a key of the rows is a whole number, which does not keep its place; name the columns"
+ },
+ {
+  "name": "refuses-a-digit-of-another-script",
+  "definition": {
+   "title": "T",
+   "body": [
+    "{٣}"
+   ]
+  },
+  "core": true,
+  "error": "body[1]: expression \"٣\": unexpected ٣"
+ },
+ {
+  "name": "core-theme-null-is-the-default",
+  "definition": {
+   "title": "T",
+   "theme": null,
+   "body": [
+    "x"
+   ]
+  },
+  "core": true,
+  "model": {
+   "title": "T",
+   "theme": {
+    "font": "Arial",
+    "size": 10,
+    "color": "1F3A5F",
+    "locale": "en",
+    "currency": "EUR",
+    "total": "Total"
+   },
+   "page": {
+    "size": "A4",
+    "landscape": false,
+    "margin": {
+     "top": 20,
+     "right": 20,
+     "bottom": 20,
+     "left": 20
+    }
+   },
+   "header": {
+    "first": [],
+    "rest": []
+   },
+   "footer": {
+    "first": [
+     {
+      "kind": "row",
+      "cells": [
+       {
+        "share": 0.5,
+        "blocks": []
+       },
+       {
+        "share": 0.5,
+        "blocks": [
+         {
+          "kind": "paragraph",
+          "runs": [
+           {
+            "text": "",
+            "page": "current"
+           },
+           {
+            "text": " / "
+           },
+           {
+            "text": "",
+            "page": "total"
+           }
+          ],
+          "align": "right"
+         }
+        ]
+       }
+      ]
+     }
+    ],
+    "rest": [
+     {
+      "kind": "row",
+      "cells": [
+       {
+        "share": 0.5,
+        "blocks": []
+       },
+       {
+        "share": 0.5,
+        "blocks": [
+         {
+          "kind": "paragraph",
+          "runs": [
+           {
+            "text": "",
+            "page": "current"
+           },
+           {
+            "text": " / "
+           },
+           {
+            "text": "",
+            "page": "total"
+           }
+          ],
+          "align": "right"
+         }
+        ]
+       }
+      ]
+     }
+    ]
+   },
+   "blocks": [
+    {
+     "kind": "paragraph",
+     "runs": [
+      {
+       "text": "x"
+      }
+     ]
+    }
+   ]
+  }
+ },
+ {
+  "name": "refuses-a-sign-that-is-null",
+  "definition": {
+   "title": "T",
+   "body": [
+    "x"
+   ]
+  },
+  "theme": {
+   "group": null
+  },
+  "core": true,
+  "error": "theme: group must be a text"
+ },
+ {
+  "name": "refuses-if-null",
+  "definition": {
+   "title": "T",
+   "body": [
+    {
+     "if": null,
+     "text": "x"
+    }
+   ]
+  },
+  "core": true,
+  "error": "body[1]: \"null\" is not in the data"
+ },
+ {
+  "name": "refuses-each-null",
+  "definition": {
+   "title": "T",
+   "body": [
+    {
+     "each": null,
+     "text": "x"
+    }
+   ]
+  },
+  "core": true,
+  "error": "body[1]: \"null\" is not in the data"
+ },
+ {
+  "name": "refuses-align-null",
+  "definition": {
+   "title": "T",
+   "body": [
+    {
+     "align": null,
+     "text": "x"
+    }
+   ]
+  },
+  "core": true,
+  "error": "body[1]: align: left, center or right"
+ },
+ {
+  "name": "refuses-totals-null",
+  "definition": {
+   "title": "T",
+   "body": [
+    {
+     "table": "l",
+     "totals": null
+    }
+   ]
+  },
+  "data": {
+   "l": [
+    {
+     "a": 1
+    }
+   ]
+  },
+  "core": true,
+  "error": "body[1]: totals: expected {Column: expression}"
+ },
+ {
+  "name": "core-sum-of-no-column",
+  "definition": {
+   "title": "T",
+   "body": [
+    {
+     "table": "l",
+     "sum": []
+    }
+   ]
+  },
+  "data": {
+   "l": [
+    {
+     "a": 1
+    }
+   ]
+  },
+  "core": true,
+  "model": {
+   "title": "T",
+   "theme": {
+    "font": "Arial",
+    "size": 10,
+    "color": "1F3A5F",
+    "locale": "en",
+    "currency": "EUR",
+    "total": "Total"
+   },
+   "page": {
+    "size": "A4",
+    "landscape": false,
+    "margin": {
+     "top": 20,
+     "right": 20,
+     "bottom": 20,
+     "left": 20
+    }
+   },
+   "header": {
+    "first": [],
+    "rest": []
+   },
+   "footer": {
+    "first": [
+     {
+      "kind": "row",
+      "cells": [
+       {
+        "share": 0.5,
+        "blocks": []
+       },
+       {
+        "share": 0.5,
+        "blocks": [
+         {
+          "kind": "paragraph",
+          "runs": [
+           {
+            "text": "",
+            "page": "current"
+           },
+           {
+            "text": " / "
+           },
+           {
+            "text": "",
+            "page": "total"
+           }
+          ],
+          "align": "right"
+         }
+        ]
+       }
+      ]
+     }
+    ],
+    "rest": [
+     {
+      "kind": "row",
+      "cells": [
+       {
+        "share": 0.5,
+        "blocks": []
+       },
+       {
+        "share": 0.5,
+        "blocks": [
+         {
+          "kind": "paragraph",
+          "runs": [
+           {
+            "text": "",
+            "page": "current"
+           },
+           {
+            "text": " / "
+           },
+           {
+            "text": "",
+            "page": "total"
+           }
+          ],
+          "align": "right"
+         }
+        ]
+       }
+      ]
+     }
+    ]
+   },
+   "blocks": [
+    {
+     "kind": "table",
+     "columns": [
+      {
+       "label": "A",
+       "numeric": true,
+       "weight": 8
+      }
+     ],
+     "rows": [
+      [
+       {
+        "value": 1,
+        "format": "int"
+       }
+      ]
+     ],
+     "totalLabel": "Total"
+    }
+   ]
+  }
+ },
+ {
+  "name": "refuses-a-field-that-is-null",
+  "definition": {
+   "title": "T",
+   "body": [
+    {
+     "fields": {
+      "A": null
+     }
+    }
+   ]
+  },
+  "core": true,
+  "error": "body[1]: \"null\" is not in the data"
+ },
+ {
+  "name": "refuses-a-list-as-a-number",
+  "definition": {
+   "title": "T",
+   "body": [
+    {
+     "if": "l > 0",
+     "text": "x"
+    }
+   ]
+  },
+  "data": {
+   "l": [
+    1,
+    "a\tb",
+    {
+     "k": null
+    }
+   ]
+  },
+  "core": true,
+  "error": "body[1]: \"l\" is not a number: [1,\"a\\tb\",{\"k\":null}]"
+ },
+ {
+  "name": "refuses-a-map-as-a-number",
+  "definition": {
+   "title": "T",
+   "body": [
+    {
+     "if": "m > 0",
+     "text": "x"
+    }
+   ]
+  },
+  "data": {
+   "m": {
+    "a": 1,
+    "b": [
+     true
+    ]
+   }
+  },
+  "core": true,
+  "error": "body[1]: \"m\" is not a number: {\"a\":1,\"b\":[true]}"
+ },
+ {
+  "name": "refuses-a-locale-that-is-no-tag",
+  "definition": {
+   "title": "T",
+   "body": [
+    "x"
+   ]
+  },
+  "theme": {
+   "locale": "de_DE"
+  },
+  "core": true,
+  "error": "theme: locale \"de_DE\" is not a language tag"
+ },
+ {
+  "name": "refuses-an-empty-locale",
+  "definition": {
+   "title": "T",
+   "body": [
+    "x"
+   ]
+  },
+  "theme": {
+   "locale": ""
+  },
+  "core": true,
+  "error": "theme: locale \"\" is not a language tag"
+ },
+ {
+  "name": "core-white-space-of-unicode",
+  "definition": {
+   "title": "T",
+   "body": [
+    "- a ",
+    "# ab",
+    "{n | money}"
+   ]
+  },
+  "data": {
+   "n": 1
+  },
+  "core": true,
+  "model": {
+   "title": "T",
+   "theme": {
+    "font": "Arial",
+    "size": 10,
+    "color": "1F3A5F",
+    "locale": "en",
+    "currency": "EUR",
+    "total": "Total"
+   },
+   "page": {
+    "size": "A4",
+    "landscape": false,
+    "margin": {
+     "top": 20,
+     "right": 20,
+     "bottom": 20,
+     "left": 20
+    }
+   },
+   "header": {
+    "first": [],
+    "rest": []
+   },
+   "footer": {
+    "first": [
+     {
+      "kind": "row",
+      "cells": [
+       {
+        "share": 0.5,
+        "blocks": []
+       },
+       {
+        "share": 0.5,
+        "blocks": [
+         {
+          "kind": "paragraph",
+          "runs": [
+           {
+            "text": "",
+            "page": "current"
+           },
+           {
+            "text": " / "
+           },
+           {
+            "text": "",
+            "page": "total"
+           }
+          ],
+          "align": "right"
+         }
+        ]
+       }
+      ]
+     }
+    ],
+    "rest": [
+     {
+      "kind": "row",
+      "cells": [
+       {
+        "share": 0.5,
+        "blocks": []
+       },
+       {
+        "share": 0.5,
+        "blocks": [
+         {
+          "kind": "paragraph",
+          "runs": [
+           {
+            "text": "",
+            "page": "current"
+           },
+           {
+            "text": " / "
+           },
+           {
+            "text": "",
+            "page": "total"
+           }
+          ],
+          "align": "right"
+         }
+        ]
+       }
+      ]
+     }
+    ]
+   },
+   "blocks": [
+    {
+     "kind": "list",
+     "ordered": false,
+     "items": [
+      [
+       {
+        "text": "a"
+       }
+      ]
+     ]
+    },
+    {
+     "kind": "heading",
+     "level": 1,
+     "runs": [
+      {
+       "text": "ab"
+      }
+     ]
+    },
+    {
+     "kind": "paragraph",
+     "runs": [
+      {
+       "text": "EUR 1.00"
+      }
+     ]
+    }
+   ]
+  }
+ },
+ {
+  "name": "core-header-trims-white-space",
+  "definition": {
+   "title": "T",
+   "header": " a | b　",
+   "body": [
+    "x"
+   ]
+  },
+  "core": true,
+  "model": {
+   "title": "T",
+   "theme": {
+    "font": "Arial",
+    "size": 10,
+    "color": "1F3A5F",
+    "locale": "en",
+    "currency": "EUR",
+    "total": "Total"
+   },
+   "page": {
+    "size": "A4",
+    "landscape": false,
+    "margin": {
+     "top": 20,
+     "right": 20,
+     "bottom": 20,
+     "left": 20
+    }
+   },
+   "header": {
+    "first": [
+     {
+      "kind": "row",
+      "cells": [
+       {
+        "share": 0.5,
+        "blocks": [
+         {
+          "kind": "paragraph",
+          "runs": [
+           {
+            "text": "a"
+           }
+          ],
+          "align": "left"
+         }
+        ]
+       },
+       {
+        "share": 0.5,
+        "blocks": [
+         {
+          "kind": "paragraph",
+          "runs": [
+           {
+            "text": "b"
+           }
+          ],
+          "align": "right"
+         }
+        ]
+       }
+      ]
+     }
+    ],
+    "rest": [
+     {
+      "kind": "row",
+      "cells": [
+       {
+        "share": 0.5,
+        "blocks": [
+         {
+          "kind": "paragraph",
+          "runs": [
+           {
+            "text": "a"
+           }
+          ],
+          "align": "left"
+         }
+        ]
+       },
+       {
+        "share": 0.5,
+        "blocks": [
+         {
+          "kind": "paragraph",
+          "runs": [
+           {
+            "text": "b"
+           }
+          ],
+          "align": "right"
+         }
+        ]
+       }
+      ]
+     }
+    ]
+   },
+   "footer": {
+    "first": [
+     {
+      "kind": "row",
+      "cells": [
+       {
+        "share": 0.5,
+        "blocks": []
+       },
+       {
+        "share": 0.5,
+        "blocks": [
+         {
+          "kind": "paragraph",
+          "runs": [
+           {
+            "text": "",
+            "page": "current"
+           },
+           {
+            "text": " / "
+           },
+           {
+            "text": "",
+            "page": "total"
+           }
+          ],
+          "align": "right"
+         }
+        ]
+       }
+      ]
+     }
+    ],
+    "rest": [
+     {
+      "kind": "row",
+      "cells": [
+       {
+        "share": 0.5,
+        "blocks": []
+       },
+       {
+        "share": 0.5,
+        "blocks": [
+         {
+          "kind": "paragraph",
+          "runs": [
+           {
+            "text": "",
+            "page": "current"
+           },
+           {
+            "text": " / "
+           },
+           {
+            "text": "",
+            "page": "total"
+           }
+          ],
+          "align": "right"
+         }
+        ]
+       }
+      ]
+     }
+    ]
+   },
+   "blocks": [
+    {
+     "kind": "paragraph",
+     "runs": [
+      {
+       "text": "x"
+      }
+     ]
+    }
+   ]
+  }
+ },
+ {
+  "name": "core-negative-zero",
+  "definition": {
+   "title": "T",
+   "body": [
+    "{z < 0} {z == 0} {z} {-0 < 0}",
+    {
+     "fields": {
+      "Z": "z",
+      "M": "z | money"
+     }
+    }
+   ]
+  },
+  "data": {
+   "z": 0
+  },
+  "core": true,
+  "model": {
+   "title": "T",
+   "theme": {
+    "font": "Arial",
+    "size": 10,
+    "color": "1F3A5F",
+    "locale": "en",
+    "currency": "EUR",
+    "total": "Total"
+   },
+   "page": {
+    "size": "A4",
+    "landscape": false,
+    "margin": {
+     "top": 20,
+     "right": 20,
+     "bottom": 20,
+     "left": 20
+    }
+   },
+   "header": {
+    "first": [],
+    "rest": []
+   },
+   "footer": {
+    "first": [
+     {
+      "kind": "row",
+      "cells": [
+       {
+        "share": 0.5,
+        "blocks": []
+       },
+       {
+        "share": 0.5,
+        "blocks": [
+         {
+          "kind": "paragraph",
+          "runs": [
+           {
+            "text": "",
+            "page": "current"
+           },
+           {
+            "text": " / "
+           },
+           {
+            "text": "",
+            "page": "total"
+           }
+          ],
+          "align": "right"
+         }
+        ]
+       }
+      ]
+     }
+    ],
+    "rest": [
+     {
+      "kind": "row",
+      "cells": [
+       {
+        "share": 0.5,
+        "blocks": []
+       },
+       {
+        "share": 0.5,
+        "blocks": [
+         {
+          "kind": "paragraph",
+          "runs": [
+           {
+            "text": "",
+            "page": "current"
+           },
+           {
+            "text": " / "
+           },
+           {
+            "text": "",
+            "page": "total"
+           }
+          ],
+          "align": "right"
+         }
+        ]
+       }
+      ]
+     }
+    ]
+   },
+   "blocks": [
+    {
+     "kind": "paragraph",
+     "runs": [
+      {
+       "text": "– ✓ 0 –"
+      }
+     ]
+    },
+    {
+     "kind": "fields",
+     "rows": [
+      {
+       "label": "Z",
+       "cell": {
+        "value": 0,
+        "format": "int"
+       }
+      },
+      {
+       "label": "M",
+       "cell": {
+        "value": 0,
+        "format": "money"
+       }
+      }
+     ]
+    }
+   ]
+  }
+ },
+ {
+  "name": "refuses-a-path-into-a-list",
+  "definition": {
+   "title": "T",
+   "body": [
+    "{l.length}"
+   ]
+  },
+  "data": {
+   "l": [
+    1,
+    2
+   ]
+  },
+  "core": true,
+  "error": "body[1]: \"l.length\" is not in the data"
+ },
+ {
+  "name": "refuses-an-index-into-a-list",
+  "definition": {
+   "title": "T",
+   "body": [
+    "{l.0}"
+   ]
+  },
+  "data": {
+   "l": [
+    1,
+    2
+   ]
+  },
+  "core": true,
+  "error": "body[1]: \"l.0\" is not in the data"
+ },
+ {
+  "name": "refuses-to-show-a-row-that-is-a-list",
+  "definition": {
+   "title": "T",
+   "body": [
+    {
+     "each": "l",
+     "text": "{value}"
+    }
+   ]
+  },
+  "data": {
+   "l": [
+    [
+     1,
+     2
+    ]
+   ]
+  },
+  "core": true,
+  "error": "body[1]: an object or a list cannot be shown as a value"
+ },
+ {
+  "name": "core-unclosed-brace-is-text",
+  "definition": {
+   "title": "T",
+   "body": [
+    "{s",
+    "a {s b",
+    "} {t}"
+   ]
+  },
+  "data": {
+   "t": 1
+  },
+  "core": true,
+  "model": {
+   "title": "T",
+   "theme": {
+    "font": "Arial",
+    "size": 10,
+    "color": "1F3A5F",
+    "locale": "en",
+    "currency": "EUR",
+    "total": "Total"
+   },
+   "page": {
+    "size": "A4",
+    "landscape": false,
+    "margin": {
+     "top": 20,
+     "right": 20,
+     "bottom": 20,
+     "left": 20
+    }
+   },
+   "header": {
+    "first": [],
+    "rest": []
+   },
+   "footer": {
+    "first": [
+     {
+      "kind": "row",
+      "cells": [
+       {
+        "share": 0.5,
+        "blocks": []
+       },
+       {
+        "share": 0.5,
+        "blocks": [
+         {
+          "kind": "paragraph",
+          "runs": [
+           {
+            "text": "",
+            "page": "current"
+           },
+           {
+            "text": " / "
+           },
+           {
+            "text": "",
+            "page": "total"
+           }
+          ],
+          "align": "right"
+         }
+        ]
+       }
+      ]
+     }
+    ],
+    "rest": [
+     {
+      "kind": "row",
+      "cells": [
+       {
+        "share": 0.5,
+        "blocks": []
+       },
+       {
+        "share": 0.5,
+        "blocks": [
+         {
+          "kind": "paragraph",
+          "runs": [
+           {
+            "text": "",
+            "page": "current"
+           },
+           {
+            "text": " / "
+           },
+           {
+            "text": "",
+            "page": "total"
+           }
+          ],
+          "align": "right"
+         }
+        ]
+       }
+      ]
+     }
+    ]
+   },
+   "blocks": [
+    {
+     "kind": "paragraph",
+     "runs": [
+      {
+       "text": "{s"
+      }
+     ]
+    },
+    {
+     "kind": "paragraph",
+     "runs": [
+      {
+       "text": "a {s b"
+      }
+     ]
+    },
+    {
+     "kind": "paragraph",
+     "runs": [
+      {
+       "text": "} 1"
+      }
+     ]
+    }
+   ]
+  }
+ },
+ {
+  "name": "core-negative-literal-is-no-formula",
+  "definition": {
+   "title": "T",
+   "body": [
+    {
+     "table": "l",
+     "columns": {
+      "A": "-5",
+      "B": "a"
+     }
+    }
+   ]
+  },
+  "data": {
+   "l": [
+    {
+     "a": 1
+    }
+   ]
+  },
+  "core": true,
+  "model": {
+   "title": "T",
+   "theme": {
+    "font": "Arial",
+    "size": 10,
+    "color": "1F3A5F",
+    "locale": "en",
+    "currency": "EUR",
+    "total": "Total"
+   },
+   "page": {
+    "size": "A4",
+    "landscape": false,
+    "margin": {
+     "top": 20,
+     "right": 20,
+     "bottom": 20,
+     "left": 20
+    }
+   },
+   "header": {
+    "first": [],
+    "rest": []
+   },
+   "footer": {
+    "first": [
+     {
+      "kind": "row",
+      "cells": [
+       {
+        "share": 0.5,
+        "blocks": []
+       },
+       {
+        "share": 0.5,
+        "blocks": [
+         {
+          "kind": "paragraph",
+          "runs": [
+           {
+            "text": "",
+            "page": "current"
+           },
+           {
+            "text": " / "
+           },
+           {
+            "text": "",
+            "page": "total"
+           }
+          ],
+          "align": "right"
+         }
+        ]
+       }
+      ]
+     }
+    ],
+    "rest": [
+     {
+      "kind": "row",
+      "cells": [
+       {
+        "share": 0.5,
+        "blocks": []
+       },
+       {
+        "share": 0.5,
+        "blocks": [
+         {
+          "kind": "paragraph",
+          "runs": [
+           {
+            "text": "",
+            "page": "current"
+           },
+           {
+            "text": " / "
+           },
+           {
+            "text": "",
+            "page": "total"
+           }
+          ],
+          "align": "right"
+         }
+        ]
+       }
+      ]
+     }
+    ]
+   },
+   "blocks": [
+    {
+     "kind": "table",
+     "columns": [
+      {
+       "label": "A",
+       "numeric": true,
+       "weight": 8
+      },
+      {
+       "label": "B",
+       "numeric": true,
+       "weight": 8
+      }
+     ],
+     "rows": [
+      [
+       {
+        "value": -5,
+        "format": "int"
+       },
+       {
+        "value": 1,
+        "format": "int"
+       }
+      ]
+     ],
+     "totalLabel": "Total"
+    }
+   ]
+  }
+ },
+ {
+  "name": "refuses-a-name-of-the-language-as-an-operator",
+  "definition": {
+   "title": "T",
+   "body": [
+    "{a toString b}"
+   ]
+  },
+  "data": {
+   "a": 1,
+   "b": 2
+  },
+  "core": true,
+  "error": "body[1]: expression \"a toString b\": unexpected toString"
+ },
+ {
+  "name": "core-whole-number-as-scalar",
+  "definition": {
+   "title": 2,
+   "body": [
+    {
+     "text": 1
+    },
+    {
+     "fields": {
+      "A": 3
+     }
+    }
+   ]
+  },
+  "core": true,
+  "model": {
+   "title": "2",
+   "theme": {
+    "font": "Arial",
+    "size": 10,
+    "color": "1F3A5F",
+    "locale": "en",
+    "currency": "EUR",
+    "total": "Total"
+   },
+   "page": {
+    "size": "A4",
+    "landscape": false,
+    "margin": {
+     "top": 20,
+     "right": 20,
+     "bottom": 20,
+     "left": 20
+    }
+   },
+   "header": {
+    "first": [],
+    "rest": []
+   },
+   "footer": {
+    "first": [
+     {
+      "kind": "row",
+      "cells": [
+       {
+        "share": 0.5,
+        "blocks": []
+       },
+       {
+        "share": 0.5,
+        "blocks": [
+         {
+          "kind": "paragraph",
+          "runs": [
+           {
+            "text": "",
+            "page": "current"
+           },
+           {
+            "text": " / "
+           },
+           {
+            "text": "",
+            "page": "total"
+           }
+          ],
+          "align": "right"
+         }
+        ]
+       }
+      ]
+     }
+    ],
+    "rest": [
+     {
+      "kind": "row",
+      "cells": [
+       {
+        "share": 0.5,
+        "blocks": []
+       },
+       {
+        "share": 0.5,
+        "blocks": [
+         {
+          "kind": "paragraph",
+          "runs": [
+           {
+            "text": "",
+            "page": "current"
+           },
+           {
+            "text": " / "
+           },
+           {
+            "text": "",
+            "page": "total"
+           }
+          ],
+          "align": "right"
+         }
+        ]
+       }
+      ]
+     }
+    ]
+   },
+   "blocks": [
+    {
+     "kind": "paragraph",
+     "runs": [
+      {
+       "text": "1"
+      }
+     ]
+    },
+    {
+     "kind": "fields",
+     "rows": [
+      {
+       "label": "A",
+       "cell": {
+        "value": 3,
+        "format": "int"
+       }
+      }
+     ]
+    }
+   ]
+  }
+ },
+ {
+  "name": "refuses-a-page-that-is-no-map",
+  "definition": {
+   "title": "T",
+   "page": "A4",
+   "body": [
+    "x"
+   ]
+  },
+  "core": true,
+  "error": "page: expected {size, landscape, margin}"
+ },
+ {
+  "name": "core-page-null-is-the-default",
+  "definition": {
+   "title": "T",
+   "page": null,
+   "body": [
+    "x"
+   ]
+  },
+  "theme": {
+   "page": null
+  },
+  "core": true,
+  "model": {
+   "title": "T",
+   "theme": {
+    "font": "Arial",
+    "size": 10,
+    "color": "1F3A5F",
+    "locale": "en",
+    "currency": "EUR",
+    "total": "Total"
+   },
+   "page": {
+    "size": "A4",
+    "landscape": false,
+    "margin": {
+     "top": 20,
+     "right": 20,
+     "bottom": 20,
+     "left": 20
+    }
+   },
+   "header": {
+    "first": [],
+    "rest": []
+   },
+   "footer": {
+    "first": [
+     {
+      "kind": "row",
+      "cells": [
+       {
+        "share": 0.5,
+        "blocks": []
+       },
+       {
+        "share": 0.5,
+        "blocks": [
+         {
+          "kind": "paragraph",
+          "runs": [
+           {
+            "text": "",
+            "page": "current"
+           },
+           {
+            "text": " / "
+           },
+           {
+            "text": "",
+            "page": "total"
+           }
+          ],
+          "align": "right"
+         }
+        ]
+       }
+      ]
+     }
+    ],
+    "rest": [
+     {
+      "kind": "row",
+      "cells": [
+       {
+        "share": 0.5,
+        "blocks": []
+       },
+       {
+        "share": 0.5,
+        "blocks": [
+         {
+          "kind": "paragraph",
+          "runs": [
+           {
+            "text": "",
+            "page": "current"
+           },
+           {
+            "text": " / "
+           },
+           {
+            "text": "",
+            "page": "total"
+           }
+          ],
+          "align": "right"
+         }
+        ]
+       }
+      ]
+     }
+    ]
+   },
+   "blocks": [
+    {
+     "kind": "paragraph",
+     "runs": [
+      {
+       "text": "x"
+      }
+     ]
+    }
+   ]
+  }
+ },
+ {
+  "name": "example-invoice",
+  "definition": {
+   "title": "Invoice {number}",
+   "theme": "company.theme.yaml",
+   "data": "invoice.data.yaml",
+   "body": [
+    {
+     "row": [
+      "{customer.name}\n{customer.address}\n",
+      {
+       "fields": {
+        "Date": "date",
+        "Due": "due"
+       }
+      }
+     ],
+     "widths": [
+      3,
+      2
+     ]
+    },
+    "# Invoice {number}",
+    "Thank you for your order. We invoice **{count(lines)} items** as follows.",
+    {
+     "table": "lines",
+     "columns": {
+      "Service": "text",
+      "Quantity": "quantity",
+      "Price": "price | money",
+      "Amount": "quantity * price | money"
+     },
+     "sum": "Amount"
+    },
+    {
+     "fields": {
+      "VAT": "vat | percent",
+      "Amount due": "sum(lines, round(quantity * price, 2)) * (1 + vat) | money"
+     }
+    },
+    {
+     "if": "discount > 0",
+     "text": "Pay within 10 days and deduct *{discount | percent}*."
+    }
+   ]
+  },
+  "data": {
+   "number": "2026-0147",
+   "date": "2026-12-21",
+   "due": "2027-01-20",
+   "vat": 0.081,
+   "discount": 0.02,
+   "customer": {
+    "name": "Sample Bakery & Sons",
+    "address": "12 Market Lane\n8001 Zurich"
+   },
+   "lines": [
+    {
+     "text": "On-site *process* consulting",
+     "quantity": 12,
+     "price": 185
+    },
+    {
+     "text": "Order portal including the connection to the existing stock system",
+     "quantity": 46.5,
+     "price": 165
+    },
+    {
+     "text": "Training",
+     "quantity": 2,
+     "price": 480.5
+    }
+   ]
+  },
+  "theme": {
+   "color": "0B5C5C",
+   "currency": "CHF",
+   "locale": "de-CH",
+   "group": "’",
+   "decimal": ".",
+   "page": {
+    "margin": [
+     25,
+     20
+    ]
+   },
+   "header": {
+    "first": [
+     {
+      "row": [
+       "![45](logo.png)",
+       {
+        "align": "right",
+        "text": "**Example Ltd**\n1 Lake Street, 8002 Zurich\ncompany.example\n"
+       }
+      ]
+     }
+    ],
+    "rest": "{title} | Example Ltd"
+   },
+   "footer": "Example Ltd | {title} | Page {page} of {pages}"
+  },
+  "images": {
+   "logo.png": "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg=="
+  },
+  "core": false,
+  "model": {
+   "title": "Invoice 2026-0147",
+   "theme": {
+    "font": "Arial",
+    "size": 10,
+    "color": "0B5C5C",
+    "locale": "de-CH",
+    "currency": "CHF",
+    "total": "Total",
+    "group": "’",
+    "decimal": "."
+   },
+   "page": {
+    "size": "A4",
+    "landscape": false,
+    "margin": {
+     "top": 25,
+     "right": 20,
+     "bottom": 25,
+     "left": 20
+    }
+   },
+   "header": {
+    "first": [
+     {
+      "kind": "row",
+      "cells": [
+       {
+        "share": 0.5,
+        "blocks": [
+         {
+          "kind": "image",
+          "image": {
+           "type": "png",
+           "width": 1,
+           "height": 1,
+           "data": "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg=="
+          },
+          "mm": 45
+         }
+        ]
+       },
+       {
+        "share": 0.5,
+        "blocks": [
+         {
+          "kind": "paragraph",
+          "runs": [
+           {
+            "text": "Example Ltd",
+            "bold": true
+           },
+           {
+            "text": "\n1 Lake Street, 8002 Zurich\ncompany.example"
+           }
+          ],
+          "align": "right"
+         }
+        ]
+       }
+      ]
+     }
+    ],
+    "rest": [
+     {
+      "kind": "row",
+      "cells": [
+       {
+        "share": 0.5,
+        "blocks": [
+         {
+          "kind": "paragraph",
+          "runs": [
+           {
+            "text": "Invoice 2026-0147"
+           }
+          ],
+          "align": "left"
+         }
+        ]
+       },
+       {
+        "share": 0.5,
+        "blocks": [
+         {
+          "kind": "paragraph",
+          "runs": [
+           {
+            "text": "Example Ltd"
+           }
+          ],
+          "align": "right"
+         }
+        ]
+       }
+      ]
+     }
+    ]
+   },
+   "footer": {
+    "first": [
+     {
+      "kind": "row",
+      "cells": [
+       {
+        "share": 0.3333333333333333,
+        "blocks": [
+         {
+          "kind": "paragraph",
+          "runs": [
+           {
+            "text": "Example Ltd"
+           }
+          ],
+          "align": "left"
+         }
+        ]
+       },
+       {
+        "share": 0.3333333333333333,
+        "blocks": [
+         {
+          "kind": "paragraph",
+          "runs": [
+           {
+            "text": "Invoice 2026-0147"
+           }
+          ],
+          "align": "center"
+         }
+        ]
+       },
+       {
+        "share": 0.3333333333333333,
+        "blocks": [
+         {
+          "kind": "paragraph",
+          "runs": [
+           {
+            "text": "Page "
+           },
+           {
+            "text": "",
+            "page": "current"
+           },
+           {
+            "text": " of "
+           },
+           {
+            "text": "",
+            "page": "total"
+           }
+          ],
+          "align": "right"
+         }
+        ]
+       }
+      ]
+     }
+    ],
+    "rest": [
+     {
+      "kind": "row",
+      "cells": [
+       {
+        "share": 0.3333333333333333,
+        "blocks": [
+         {
+          "kind": "paragraph",
+          "runs": [
+           {
+            "text": "Example Ltd"
+           }
+          ],
+          "align": "left"
+         }
+        ]
+       },
+       {
+        "share": 0.3333333333333333,
+        "blocks": [
+         {
+          "kind": "paragraph",
+          "runs": [
+           {
+            "text": "Invoice 2026-0147"
+           }
+          ],
+          "align": "center"
+         }
+        ]
+       },
+       {
+        "share": 0.3333333333333333,
+        "blocks": [
+         {
+          "kind": "paragraph",
+          "runs": [
+           {
+            "text": "Page "
+           },
+           {
+            "text": "",
+            "page": "current"
+           },
+           {
+            "text": " of "
+           },
+           {
+            "text": "",
+            "page": "total"
+           }
+          ],
+          "align": "right"
+         }
+        ]
+       }
+      ]
+     }
+    ]
+   },
+   "blocks": [
+    {
+     "kind": "row",
+     "cells": [
+      {
+       "share": 0.6,
+       "blocks": [
+        {
+         "kind": "paragraph",
+         "runs": [
+          {
+           "text": "Sample Bakery & Sons\n12 Market Lane\n8001 Zurich"
+          }
+         ]
+        }
+       ]
+      },
+      {
+       "share": 0.4,
+       "blocks": [
+        {
+         "kind": "fields",
+         "rows": [
+          {
+           "label": "Date",
+           "cell": {
+            "value": "2026-12-21",
+            "format": "date"
+           }
+          },
+          {
+           "label": "Due",
+           "cell": {
+            "value": "2027-01-20",
+            "format": "date"
+           }
+          }
+         ]
+        }
+       ]
+      }
+     ]
+    },
+    {
+     "kind": "heading",
+     "level": 1,
+     "runs": [
+      {
+       "text": "Invoice 2026-0147"
+      }
+     ]
+    },
+    {
+     "kind": "paragraph",
+     "runs": [
+      {
+       "text": "Thank you for your order. We invoice "
+      },
+      {
+       "text": "3 items",
+       "bold": true
+      },
+      {
+       "text": " as follows."
+      }
+     ]
+    },
+    {
+     "kind": "table",
+     "columns": [
+      {
+       "label": "Service",
+       "numeric": false,
+       "weight": 40
+      },
+      {
+       "label": "Quantity",
+       "numeric": true,
+       "weight": 10
+      },
+      {
+       "label": "Price",
+       "numeric": true,
+       "weight": 12
+      },
+      {
+       "label": "Amount",
+       "numeric": true,
+       "weight": 15
+      }
+     ],
+     "rows": [
+      [
+       {
+        "value": "On-site *process* consulting",
+        "format": "text"
+       },
+       {
+        "value": 12,
+        "format": "number"
+       },
+       {
+        "value": 185,
+        "format": "money"
+       },
+       {
+        "value": 2220,
+        "format": "money",
+        "formula": [
+         "ROUND(",
+         {
+          "col": 1
+         },
+         "*",
+         {
+          "col": 2
+         },
+         ",2)"
+        ]
+       }
+      ],
+      [
+       {
+        "value": "Order portal including the connection to the existing stock system",
+        "format": "text"
+       },
+       {
+        "value": 46.5,
+        "format": "number"
+       },
+       {
+        "value": 165,
+        "format": "money"
+       },
+       {
+        "value": 7672.5,
+        "format": "money",
+        "formula": [
+         "ROUND(",
+         {
+          "col": 1
+         },
+         "*",
+         {
+          "col": 2
+         },
+         ",2)"
+        ]
+       }
+      ],
+      [
+       {
+        "value": "Training",
+        "format": "text"
+       },
+       {
+        "value": 2,
+        "format": "number"
+       },
+       {
+        "value": 480.5,
+        "format": "money"
+       },
+       {
+        "value": 961,
+        "format": "money",
+        "formula": [
+         "ROUND(",
+         {
+          "col": 1
+         },
+         "*",
+         {
+          "col": 2
+         },
+         ",2)"
+        ]
+       }
+      ]
+     ],
+     "totals": [
+      null,
+      null,
+      null,
+      {
+       "value": 10853.5,
+       "format": "money",
+       "sum": true
+      }
+     ],
+     "totalLabel": "Total"
+    },
+    {
+     "kind": "fields",
+     "rows": [
+      {
+       "label": "VAT",
+       "cell": {
+        "value": 0.081,
+        "format": "percent"
+       }
+      },
+      {
+       "label": "Amount due",
+       "cell": {
+        "value": 11732.63,
+        "format": "money"
+       }
+      }
+     ]
+    },
+    {
+     "kind": "paragraph",
+     "runs": [
+      {
+       "text": "Pay within 10 days and deduct "
+      },
+      {
+       "text": "2%",
+       "italic": true
+      },
+      {
+       "text": "."
+      }
+     ]
+    }
+   ]
+  },
+  "coreError": "body[3]: expression \"count(lines)\": the core computes no value, so the data must hold it"
+ },
+ {
+  "name": "example-report",
+  "definition": {
+   "title": "Quarterly report {quarter}",
+   "page": {
+    "landscape": true
+   },
+   "body": [
+    "# Overview\nTotal revenue: **{sum(regions, revenue) | money}**\n\n- {count(regions)} regions\n- As of {asOf}\n",
+    {
+     "row": [
+      {
+       "table": "regions",
+       "columns": [
+        "name",
+        "revenue | money"
+       ],
+       "sum": "Revenue"
+      },
+      {
+       "table": "regions",
+       "columns": {
+        "Region": "name",
+        "Deviation": "revenue - budget | money"
+       }
+      }
+     ]
+    },
+    {
+     "each": "regions",
+     "body": [
+      "---\n# {name}\n",
+      {
+       "table": "branches"
+      }
+     ]
+    }
+   ],
+   "data": {
+    "quarter": "Q4 2026",
+    "asOf": "2026-12-21",
+    "regions": [
+     {
+      "name": "East",
+      "revenue": 1250000,
+      "budget": 1200000,
+      "branches": [
+       {
+        "town": "St. Gallen",
+        "staff": 14,
+        "opened": "2011-04-01"
+       },
+       {
+        "town": "Chur",
+        "staff": 6,
+        "opened": "2019-09-15"
+       }
+      ]
+     },
+     {
+      "name": "West",
+      "revenue": 980000.5,
+      "budget": 1050000,
+      "branches": [
+       {
+        "town": "Geneva",
+        "staff": 21,
+        "opened": "2008-01-07"
+       }
+      ]
+     }
+    ]
+   }
+  },
+  "core": false,
+  "model": {
+   "title": "Quarterly report Q4 2026",
+   "theme": {
+    "font": "Arial",
+    "size": 10,
+    "color": "1F3A5F",
+    "locale": "en",
+    "currency": "EUR",
+    "total": "Total"
+   },
+   "page": {
+    "size": "A4",
+    "landscape": true,
+    "margin": {
+     "top": 20,
+     "right": 20,
+     "bottom": 20,
+     "left": 20
+    }
+   },
+   "header": {
+    "first": [],
+    "rest": []
+   },
+   "footer": {
+    "first": [
+     {
+      "kind": "row",
+      "cells": [
+       {
+        "share": 0.5,
+        "blocks": []
+       },
+       {
+        "share": 0.5,
+        "blocks": [
+         {
+          "kind": "paragraph",
+          "runs": [
+           {
+            "text": "",
+            "page": "current"
+           },
+           {
+            "text": " / "
+           },
+           {
+            "text": "",
+            "page": "total"
+           }
+          ],
+          "align": "right"
+         }
+        ]
+       }
+      ]
+     }
+    ],
+    "rest": [
+     {
+      "kind": "row",
+      "cells": [
+       {
+        "share": 0.5,
+        "blocks": []
+       },
+       {
+        "share": 0.5,
+        "blocks": [
+         {
+          "kind": "paragraph",
+          "runs": [
+           {
+            "text": "",
+            "page": "current"
+           },
+           {
+            "text": " / "
+           },
+           {
+            "text": "",
+            "page": "total"
+           }
+          ],
+          "align": "right"
+         }
+        ]
+       }
+      ]
+     }
+    ]
+   },
+   "blocks": [
+    {
+     "kind": "heading",
+     "level": 1,
+     "runs": [
+      {
+       "text": "Overview"
+      }
+     ]
+    },
+    {
+     "kind": "paragraph",
+     "runs": [
+      {
+       "text": "Total revenue: "
+      },
+      {
+       "text": "EUR 2,230,000.50",
+       "bold": true
+      }
+     ]
+    },
+    {
+     "kind": "list",
+     "ordered": false,
+     "items": [
+      [
+       {
+        "text": "2 regions"
+       }
+      ],
+      [
+       {
+        "text": "As of 12/21/2026"
+       }
+      ]
+     ]
+    },
+    {
+     "kind": "row",
+     "cells": [
+      {
+       "share": 0.5,
+       "blocks": [
+        {
+         "kind": "table",
+         "columns": [
+          {
+           "label": "Name",
+           "numeric": false,
+           "weight": 8
+          },
+          {
+           "label": "Revenue",
+           "numeric": true,
+           "weight": 18
+          }
+         ],
+         "rows": [
+          [
+           {
+            "value": "East",
+            "format": "text"
+           },
+           {
+            "value": 1250000,
+            "format": "money"
+           }
+          ],
+          [
+           {
+            "value": "West",
+            "format": "text"
+           },
+           {
+            "value": 980000.5,
+            "format": "money"
+           }
+          ]
+         ],
+         "totals": [
+          null,
+          {
+           "value": 2230000.5,
+           "format": "money",
+           "sum": true
+          }
+         ],
+         "totalLabel": "Total"
+        }
+       ]
+      },
+      {
+       "share": 0.5,
+       "blocks": [
+        {
+         "kind": "table",
+         "columns": [
+          {
+           "label": "Region",
+           "numeric": false,
+           "weight": 8
+          },
+          {
+           "label": "Deviation",
+           "numeric": true,
+           "weight": 16
+          }
+         ],
+         "rows": [
+          [
+           {
+            "value": "East",
+            "format": "text"
+           },
+           {
+            "value": 50000,
+            "format": "money",
+            "formula": [
+             "ROUND(",
+             "1250000",
+             "-",
+             "1200000",
+             ",2)"
+            ]
+           }
+          ],
+          [
+           {
+            "value": "West",
+            "format": "text"
+           },
+           {
+            "value": -69999.5,
+            "format": "money",
+            "formula": [
+             "ROUND(",
+             "980000.5",
+             "-",
+             "1050000",
+             ",2)"
+            ]
+           }
+          ]
+         ],
+         "totalLabel": "Total"
+        }
+       ]
+      }
+     ]
+    },
+    {
+     "kind": "pagebreak"
+    },
+    {
+     "kind": "heading",
+     "level": 1,
+     "runs": [
+      {
+       "text": "East"
+      }
+     ]
+    },
+    {
+     "kind": "table",
+     "columns": [
+      {
+       "label": "Town",
+       "numeric": false,
+       "weight": 12
+      },
+      {
+       "label": "Staff",
+       "numeric": true,
+       "weight": 8
+      },
+      {
+       "label": "Opened",
+       "numeric": false,
+       "weight": 12
+      }
+     ],
+     "rows": [
+      [
+       {
+        "value": "St. Gallen",
+        "format": "text"
+       },
+       {
+        "value": 14,
+        "format": "int"
+       },
+       {
+        "value": "2011-04-01",
+        "format": "date"
+       }
+      ],
+      [
+       {
+        "value": "Chur",
+        "format": "text"
+       },
+       {
+        "value": 6,
+        "format": "int"
+       },
+       {
+        "value": "2019-09-15",
+        "format": "date"
+       }
+      ]
+     ],
+     "totalLabel": "Total"
+    },
+    {
+     "kind": "pagebreak"
+    },
+    {
+     "kind": "heading",
+     "level": 1,
+     "runs": [
+      {
+       "text": "West"
+      }
+     ]
+    },
+    {
+     "kind": "table",
+     "columns": [
+      {
+       "label": "Town",
+       "numeric": false,
+       "weight": 8
+      },
+      {
+       "label": "Staff",
+       "numeric": true,
+       "weight": 8
+      },
+      {
+       "label": "Opened",
+       "numeric": false,
+       "weight": 12
+      }
+     ],
+     "rows": [
+      [
+       {
+        "value": "Geneva",
+        "format": "text"
+       },
+       {
+        "value": 21,
+        "format": "int"
+       },
+       {
+        "value": "2008-01-07",
+        "format": "date"
+       }
+      ]
+     ],
+     "totalLabel": "Total"
+    }
+   ]
+  },
+  "coreError": "body[1]: expression \"sum(regions, revenue) | money\": the core computes no value, so the data must hold it"
+ }
+]
