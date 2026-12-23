@@ -85,13 +85,24 @@ export function coerceSchemaValue(
   if (typeof value === 'object' && !Array.isArray(value) && schema.properties) {
     const out: Record<string, unknown> = {};
     for (const [key, entry] of Object.entries(value as Record<string, unknown>)) {
+      const propSchema = schema.properties[key];
+      const resolvedProp =
+        propSchema && openApi ? resolveSchema(openApi, propSchema).schema ?? propSchema : propSchema;
+      const keepEmptyString =
+        entry === '' &&
+        resolvedProp?.type === 'string' &&
+        !resolvedProp.enum &&
+        !resolvedProp.format &&
+        !resolvedProp.pattern &&
+        !(resolvedProp.minLength && resolvedProp.minLength > 0) &&
+        resolvedProp.default === '';
       if (
         (entry === '' || entry === null || entry === undefined) &&
-        !schema.required?.includes(key)
+        !schema.required?.includes(key) &&
+        !keepEmptyString
       ) {
         continue;
       }
-      const propSchema = schema.properties[key];
       out[key] = propSchema ? coerceSchemaValue(entry, propSchema, openApi) : entry;
     }
     return out;

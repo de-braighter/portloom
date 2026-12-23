@@ -417,11 +417,17 @@ export async function listenFetchServer(
   };
 }
 
+export interface DispatchNodeRequestOptions {
+  readonly maxBodyBytes?: number;
+}
+
 export async function dispatchNodeRequest(
   fetchHandler: (req: Request) => Promise<Response>,
   nodeReq: IncomingMessage,
   nodeRes: ServerResponse,
+  options?: DispatchNodeRequestOptions,
 ): Promise<void> {
+  const maxBodyBytes = options?.maxBodyBytes ?? MAX_REQUEST_BODY_BYTES;
   try {
     const method = (nodeReq.method ?? "GET").toUpperCase();
     const hostHeader = nodeReq.headers.host ?? "127.0.0.1";
@@ -439,16 +445,27 @@ export async function dispatchNodeRequest(
 
     const init: RequestInit = { method, headers };
     if (method !== "GET" && method !== "HEAD") {
-      enforceContentLengthHeader(headers.get("content-length"));
+      const contentLengthLimitExceeded = checkContentLengthExceeds(
+        headers.get("content-length"),
+        maxBodyBytes,
+      );
       const chunks: Buffer[] = [];
       let totalBytes = 0;
+      let exceededBodyCap = contentLengthLimitExceeded;
       for await (const chunk of nodeReq) {
         const buf = typeof chunk === "string" ? Buffer.from(chunk) : chunk;
         totalBytes += buf.length;
         if (totalBytes > MAX_REQUEST_BODY_BYTES) {
-          throw createPayloadTooLargeError(MAX_REQUEST_BODY_BYTES);
+          throw createPayloadTooLargeError(maxBodyBytes);
         }
-        chunks.push(buf);
+        if (totalBytes > maxBodyBytes) {
+          exceededBodyCap = true;
+        } else if (!exceededBodyCap) {
+          chunks.push(buf);
+        }
+      }
+      if (exceededBodyCap) {
+        throw createPayloadTooLargeError(maxBodyBytes);
       }
       if (chunks.length > 0) {
         init.body = Buffer.concat(chunks);
@@ -540,8 +557,8 @@ function parseSearchRequest(
   return { filters, page, size, sort };
 }
 
-function enforceContentLengthHeader(rawHeader: string | null): void {
-  if (rawHeader === null || rawHeader.trim() === "") return;
+function checkContentLengthExceeds(rawHeader: string | null, limitBytes: number): boolean {
+  if (rawHeader === null || rawHeader.trim() === "") return false;
   const trimmed = rawHeader.trim();
   if (!/^\d+$/.test(trimmed)) {
     throw createFieldValidationError("request", "Content-Length", "must be a valid non-negative integer");
@@ -551,6 +568,13 @@ function enforceContentLengthHeader(rawHeader: string | null): void {
     throw createFieldValidationError("request", "Content-Length", "must be a valid non-negative integer");
   }
   if (len > MAX_REQUEST_BODY_BYTES) {
+    throw createPayloadTooLargeError(limitBytes);
+  }
+  return len > limitBytes;
+}
+
+function enforceContentLengthHeader(rawHeader: string | null): void {
+  if (checkContentLengthExceeds(rawHeader, MAX_REQUEST_BODY_BYTES)) {
     throw createPayloadTooLargeError(MAX_REQUEST_BODY_BYTES);
   }
 }
@@ -587,6 +611,9 @@ function splitPathSegments(pathname: string): string[] {
 }
 
 function buildCorsHeaders(request: Request, corsOrigin: string): Record<string, string> {
+  if (corsOrigin === "none" || corsOrigin === "same-origin") {
+    return {};
+  }
   const origin = request.headers.get("origin") ?? "";
   let allowOrigin = "";
   if (corsOrigin === "*") {

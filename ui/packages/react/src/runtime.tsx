@@ -146,7 +146,15 @@ export function PortloomProvider({
   children,
 }: PortloomProviderProps) {
   const manifest = client.manifest;
-  const useMemory = memoryRouting || initialUrl !== undefined || typeof globalThis.window === 'undefined';
+  const isNonHttpOrigin =
+    typeof globalThis.window !== 'undefined' &&
+    globalThis.window.location?.protocol !== 'http:' &&
+    globalThis.window.location?.protocol !== 'https:';
+  const useMemory =
+    memoryRouting ||
+    initialUrl !== undefined ||
+    typeof globalThis.window === 'undefined' ||
+    isNonHttpOrigin;
 
   const [session, setSession] = useState<SessionState>(() => client.getSession());
   useEffect(() => {
@@ -214,9 +222,16 @@ export function PortloomProvider({
     [client, session],
   );
 
-  const [currentUrl, setCurrentUrl] = useState<string>(() =>
-    initialUrl ?? (useMemory ? manifest.defaultRoute || '/' : readBrowserUrl()),
-  );
+  const [currentUrl, setCurrentUrl] = useState<string>(() => {
+    if (initialUrl !== undefined) {
+      return initialUrl;
+    }
+    if (isNonHttpOrigin) {
+      const searchSuffix = globalThis.window?.location?.search ?? '';
+      return `${manifest.defaultRoute || '/'}${searchSuffix}`;
+    }
+    return useMemory ? manifest.defaultRoute || '/' : readBrowserUrl();
+  });
 
   const navigate = useCallback(
     (to: string, options?: { replace?: boolean }) => {
@@ -224,10 +239,14 @@ export function PortloomProvider({
       if (!useMemory && typeof globalThis.window !== 'undefined') {
         const current = readBrowserUrl();
         if (current !== normalized) {
-          if (options?.replace) {
-            globalThis.window.history.replaceState(null, '', normalized);
-          } else {
-            globalThis.window.history.pushState(null, '', normalized);
+          try {
+            if (options?.replace) {
+              globalThis.window.history.replaceState(null, '', normalized);
+            } else {
+              globalThis.window.history.pushState(null, '', normalized);
+            }
+          } catch {
+            // Non-HTTP origins or sandboxed frames may forbid History API mutations.
           }
         }
       }
@@ -258,11 +277,12 @@ export function PortloomProvider({
 
   const guardRedirect = useMemo(() => {
     if (!match) {
-      return manifest.defaultRoute || '/';
+      const fallbackBase = manifest.defaultRoute || '/';
+      return `${fallbackBase}${parsed.search}`;
     }
     const guard = evaluateRouteGuard(manifest, match.page, session, fullPath);
     return guard.allow ? undefined : guard.redirectTo;
-  }, [manifest, match, session, fullPath]);
+  }, [manifest, match, session, fullPath, parsed.search]);
 
   useEffect(() => {
     if (guardRedirect && guardRedirect !== fullPath) {
