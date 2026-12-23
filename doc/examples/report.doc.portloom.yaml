@@ -1,0 +1,27 @@
+title: Quarterly report {quarter}
+page: { landscape: true }
+body:
+  - |
+    # Overview
+    Total revenue: **{sum(regions, revenue) | money}**
+
+    - {count(regions)} regions
+    - As of {asOf}
+  - row:
+      - table: regions
+        columns: [name, revenue | money]
+        sum: Revenue
+      - table: regions
+        columns: { Region: name, Deviation: revenue - budget | money }
+  - each: regions
+    body:
+      - |
+        ---
+        # {name}
+      - table: branches
+data:
+  quarter: Q4 2026
+  asOf: 2026-12-21
+  regions:
+    - { name: East, revenue: 1250000, budget: 1200000, branches: [{ town: St. Gallen, staff: 14, opened: 2011-04-01 }, { town: Chur, staff: 6, opened: 2019-09-15 }] }
+    - { name: West, revenue: 980000.5, budget: 1050000, branches: [{ town: Geneva, staff: 21, opened: 2008-01-07 }] }

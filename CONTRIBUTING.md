@@ -7,7 +7,7 @@ Thank you for your interest in contributing to **Portloom**!
 Every change to Portloom is evaluated against five non-negotiable architectural invariants:
 
 1. **Schema-First & Language-Neutral Contracts:** `schemas/v1/*.schema.json` (JSON Schema Draft 2020-12) are the normative truth. Never introduce language-specific class names, SQL driver syntax, HTML tags, or CSS utility classes into `x-portloom`, `ui.portloom.yaml`, `e2e.portloom.yaml`, or `ui-e2e.portloom.yaml`.
-2. **4 Core Primitives per Layer — Resist Feature Creep:** Prefer deterministic macro desugaring (`templates`, `workspaces`) or pure typed `HookId` deltas over adding ad-hoc keywords or expression languages inside YAML.
+2. **4 Core Primitives per Layer — Resist Feature Creep:** Prefer deterministic macro desugaring (`templates`, `workspaces`) or pure typed `HookId` deltas over adding ad-hoc keywords or expression languages inside YAML. The one exception is `doc.portloom.yaml`: its closed set of expressions (paths, arithmetic, comparisons, `sum`, `count`) computes displayed values and becomes live Excel formulas.
 3. **Hexagonal Purity for Delta Hooks:** Guards, deciders, mutators, converters, and custom UI widgets must remain pure, framework-free in their domain logic, and unit-testable without containers, routers, or DOM globals.
 4. **Black-Box Wire Parity:** Every backend runtime must pass the unchanged 21-test `orders.e2e.portloom.yaml` suite (RFC 9457 Problem Details, server-owned field protection, `ETag`/`If-Match`, `_allowedFlows`/`_blockedFlows`, transactional outbox, and state timers). Every UI/Agent runtime must pass the unchanged `orders.ui-e2e.portloom.yaml` suite.
 5. **Dogfooding:** Keep `@portloom/site` (`ui/site/contracts/site.ui.portloom.yaml`) valid against the exact same schemas and runtimes shipped to users.
@@ -26,6 +26,7 @@ Before opening a pull request:
   - Win32 Native (Windows): `cd win32 && go test ./...`
   - Terminal TUI: `cd tui && go test ./...`
   - MCP Client: `cd mcp-client && npm run build && npm run typecheck && npm test`
+  - Document Renderer: `cd doc && npm run build && npm test`
   - Full `5 × 21` Polyglot Black-Box E2E: `mvn -s .mvn/settings.xml test`
   - Full `5 × 7` Cross-Matrix Relay: `cd relay && npm run relay`
 

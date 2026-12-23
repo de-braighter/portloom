@@ -85,7 +85,7 @@ Portloom resists DSL bloat. Syntactic sugar (`templates: [crud.read, crud.search
 
 | Path | Description |
 | :--- | :--- |
-| [`schemas/v1/`](schemas/v1) | Canonical Draft 2020-12 JSON Schemas (`x-portloom`, `ui-portloom`, `e2e-portloom`, `ui-e2e-portloom`). |
+| [`schemas/v1/`](schemas/v1) | Canonical Draft 2020-12 JSON Schemas (`x-portloom`, `ui-portloom`, `e2e-portloom`, `ui-e2e-portloom`, `doc-portloom`). |
 | [`portloom-*`](pom.xml) | **Java 21 / Spring Boot 3** reference engine (`portloom-core`, `portloom-spec`, `portloom-codegen`, `portloom-maven-plugin`, `portloom-runtime`, `portloom-testkit-inmemory`, `portloom-spring-boot-starter`, `portloom-e2e`, `portloom-example-orders`). |
 | [`go/`](go) | **Go 1.26** CGo-free runtime, codegen, Postgres/SQLite adapter, and `orders-go` example. |
 | [`rust/`](rust) | **Rust** (`axum` + `tokio`) native runtime and `orders-rust` example. |
@@ -95,6 +95,7 @@ Portloom resists DSL bloat. Syntactic sugar (`templates: [crud.read, crud.search
 | [`win32/`](win32) | **Windows Native Win32 (`HWND`)** desktop client (`user32.dll`/`gdi32.dll`/`dwmapi.dll`, 0 WebView/HTML) + `win32e2e` runner. |
 | [`tui/`](tui) | **Terminal UI (TUI)** 24-bit ANSI/Unicode console & SSH workbench + `tuie2e` 2D `ScreenBuffer` E2E runner. |
 | [`mcp-client/`](mcp-client) | **Headless MCP AI-Agent Adapter** exposing any `ui.portloom.yaml` + `openapi.yaml` pair as stateful JSON-RPC 2.0 MCP tools. |
+| [`doc/`](doc) | **Document renderer** (`@portloom/doc`): one `*.doc.portloom.yaml` with data and theme becomes Word, PDF and Excel. |
 | [`relay/`](relay) | **`5 × 7` Cross-Matrix & Olympic Polyglot Relay** orchestrator generating [`relay/MATRIX-REPORT.md`](relay/MATRIX-REPORT.md). |
 
 ---

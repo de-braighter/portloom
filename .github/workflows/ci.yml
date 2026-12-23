@@ -90,6 +90,21 @@ jobs:
           npm run typecheck
           npm test
 
+  doc-renderer:
+    name: Document Renderer (Word, PDF, Excel)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+      - name: Build & test the document renderer
+        working-directory: doc
+        run: |
+          npm ci
+          npm run build
+          npm test
+
   web-ui-and-showroom:
     name: Web UIs (Angular 19, React 19, Vue 3, Showroom) & Chromium WCAG 1.4.3 E2E
     runs-on: ubuntu-latest
