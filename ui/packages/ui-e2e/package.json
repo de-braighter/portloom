@@ -23,7 +23,7 @@
     "typecheck": "tsc -p tsconfig.json --noEmit"
   },
   "dependencies": {
-    "@portloom/client-core": "1.0.0",
+    "@portloom/client-core": "^1.0.0",
     "ajv": "^8.17.1",
     "yaml": "^2.7.0"
   },

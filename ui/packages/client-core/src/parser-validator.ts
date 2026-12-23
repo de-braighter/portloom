@@ -22,7 +22,7 @@ const HOOK_ID_REGEX = /^[a-z][a-z0-9]*(-[a-z0-9]+)*$/;
 const ROUTE_REGEX = /^\/[a-zA-Z0-9_:/-]*$/;
 const SHORTCUT_REGEX = /^((Mod|Ctrl|Alt|Shift)\+)+([A-Za-z0-9]|Enter|Escape)$/;
 const VALID_CONTENT_VARIANTS = new Set(['hero', 'prose', 'callout', 'faq', 'links']);
-const VALID_VIEW_VARIANTS = new Set(['table', 'list', 'detail', 'kpi']);
+const VALID_VIEW_VARIANTS = new Set(['table', 'list', 'cards', 'detail', 'kpi']);
 const VALID_ACT_VARIANTS = new Set(['inline', 'button', 'modal', 'drawer', 'flow-bar']);
 
 export function parseUiManifestYaml(yamlText: string): UiPortloomManifest {
@@ -710,6 +710,16 @@ export function validateUiManifest(
           path: `${pagePath}.states.initial`,
           message: `Initial state '${page.states.initial}' is not listed in states.values.`,
         });
+      }
+      for (const metaState of Object.keys(page.states.meta ?? {})) {
+        if (!uniqueStates.has(metaState)) {
+          diagnostics.push({
+            severity: 'error',
+            code: 'UNKNOWN_LOCAL_STATE',
+            path: `${pagePath}.states.meta.${metaState}`,
+            message: `State '${metaState}' in states.meta is not listed in states.values.`,
+          });
+        }
       }
     }
 

@@ -60,6 +60,7 @@ export interface FlowResult {
   allowedFlows: string[];
   blockedFlows: Record<string, string>;
   events: EventEnvelope[];
+  outOverrideValue?: unknown;
 }
 
 interface OutcomeResolution {
@@ -286,7 +287,7 @@ export class Engine {
     const aggregate = mapWireToDomain(this.document, sl, this.hooks, input, defaults);
     const loadedSlots = await this.executeLoadsConcurrently(sl, aggregate, flow, execCtx);
     this.runGuards(flow.when.guards, aggregate);
-    const resolved = this.resolveOutcome(flow, aggregate, loadedSlots);
+    const resolved = await this.resolveOutcome(flow, aggregate, input, loadedSlots);
     for (const [k, v] of Object.entries(defaults)) {
       resolved.aggregate[k] = deepClone(v);
     }
@@ -305,6 +306,7 @@ export class Engine {
       }
       const events = await this.stageEmits(saved.value, resolved.emits, execCtx);
       const availability = this.evaluateFlowAvailability(sl, saved.value);
+      const outOverrideValue = await this.evaluateOutOverride(flow, saved.value, input, loadedSlots);
       return {
         value: saved.value,
         searchPage: null,
@@ -312,6 +314,7 @@ export class Engine {
         allowedFlows: availability.allowed,
         blockedFlows: availability.blocked,
         events,
+        ...(outOverrideValue !== undefined ? { outOverrideValue } : {}),
       };
     });
   }
@@ -367,7 +370,7 @@ export class Engine {
     // Parallel outbound HTTP loads execute OUTSIDE the database transaction.
     const loadedSlots = await this.executeLoadsConcurrently(sl, current, flow, execCtx);
     this.runGuards(flow.when.guards, current);
-    const resolved = this.resolveOutcome(flow, current, loadedSlots);
+    const resolved = await this.resolveOutcome(flow, current, input, loadedSlots);
     if (loaded) {
       for (const ownedKey of serverOwnedFields(sl)) {
         if (ownedKey in loaded.value) {
@@ -393,6 +396,7 @@ export class Engine {
       }
       const events = await this.stageEmits(saved.value, resolved.emits, execCtx);
       const availability = this.evaluateFlowAvailability(sl, saved.value);
+      const outOverrideValue = await this.evaluateOutOverride(flow, saved.value, input, loadedSlots);
       return {
         value: saved.value,
         searchPage: null,
@@ -400,15 +404,33 @@ export class Engine {
         allowedFlows: availability.allowed,
         blockedFlows: availability.blocked,
         events,
+        ...(outOverrideValue !== undefined ? { outOverrideValue } : {}),
       };
     });
   }
 
-  private resolveOutcome(
+  private async evaluateOutOverride(
+    flow: FlowDefinition,
+    aggregate: JsonRecord,
+    input: JsonRecord | null,
+    loadedSlots: Record<string, JsonRecord>,
+  ): Promise<unknown> {
+    if (!flow.outOverrideHook) {
+      return undefined;
+    }
+    const hook = this.hooks.getOutOverride(flow.outOverrideHook);
+    if (!hook) {
+      throw new Error(`outOverride hook '${flow.outOverrideHook}' is not registered`);
+    }
+    return hook(cloneRecord(aggregate), input ? cloneRecord(input) : null, loadedSlots);
+  }
+
+  private async resolveOutcome(
     flow: FlowDefinition,
     current: JsonRecord,
+    input: JsonRecord | null,
     loadedSlots: Record<string, JsonRecord>,
-  ): OutcomeResolution {
+  ): Promise<OutcomeResolution> {
     let next = cloneRecord(current);
     if (isDecisionFlow(flow)) {
       const decider = this.hooks.getDecider(flow.decide);
@@ -425,7 +447,7 @@ export class Engine {
         if (!mutator) {
           throw new Error(`mutator hook '${branch.mutator}' is not registered`);
         }
-        next = mutator(next);
+        next = await mutator(next, input, loadedSlots);
       }
       return {
         aggregate: next,
@@ -441,7 +463,7 @@ export class Engine {
       if (!mutator) {
         throw new Error(`mutator hook '${oc.mutator}' is not registered`);
       }
-      next = mutator(next);
+      next = await mutator(next, input, loadedSlots);
     }
     return {
       aggregate: next,
@@ -769,6 +791,7 @@ function isPureReadFlow(flow: FlowDefinition): boolean {
     !isDecisionFlow(flow) &&
     !hasStateIn(flow) &&
     flow.load.size === 0 &&
+    flow.outOverrideHook === "" &&
     oc.commit === "none" &&
     oc.mutator === "" &&
     oc.toState === ""

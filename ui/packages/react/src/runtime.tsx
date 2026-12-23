@@ -108,6 +108,7 @@ interface PortloomRuntimeContextValue {
   contentLoader: MarkdownContentLoader;
   customHooks: CustomHookRegistry;
   brandLabel: string;
+  initialLoadedSlots?: Record<string, Record<string, unknown>>;
 }
 
 const PortloomRuntimeContext = createContext<PortloomRuntimeContextValue | null>(null);
@@ -120,6 +121,8 @@ export interface PortloomProviderProps extends PortloomRuntimeConfig {
   initialUrl?: string;
   /** Forces memory routing instead of syncing with `window.history`. */
   memoryRouting?: boolean;
+  /** Optional pre-resolved page load slots keyed by `pageKey` for synchronous SSR hydration. */
+  initialLoadedSlots?: Record<string, Record<string, unknown>>;
   children: ReactNode;
 }
 
@@ -139,6 +142,7 @@ export function PortloomProvider({
   widgetKit = bootstrapWidgetKit,
   initialUrl,
   memoryRouting = false,
+  initialLoadedSlots,
   children,
 }: PortloomProviderProps) {
   const manifest = client.manifest;
@@ -288,8 +292,9 @@ export function PortloomProvider({
       contentLoader: contentLoader ?? defaultContentLoader,
       customHooks: customHooks ?? {},
       brandLabel,
+      initialLoadedSlots,
     }),
-    [client, manifest, i18n, contentLoader, customHooks, brandLabel],
+    [client, manifest, i18n, contentLoader, customHooks, brandLabel, initialLoadedSlots],
   );
 
   return (

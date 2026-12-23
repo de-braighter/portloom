@@ -10,7 +10,17 @@ export type DeciderFn = (
   loadedSlots: Record<string, JsonRecord>,
 ) => string;
 
-export type MutatorFn = (aggregate: JsonRecord) => JsonRecord;
+export type MutatorFn = (
+  aggregate: JsonRecord,
+  input?: JsonRecord | null,
+  loadedSlots?: Record<string, JsonRecord>,
+) => JsonRecord | Promise<JsonRecord>;
+
+export type OutOverrideFn = (
+  aggregate: JsonRecord,
+  input: JsonRecord | null,
+  loadedSlots: Record<string, JsonRecord>,
+) => unknown | Promise<unknown>;
 
 export interface ConverterFn {
   toRight(fields: JsonRecord): JsonRecord;
@@ -26,6 +36,7 @@ export class HookRegistry {
   private readonly deciderOutcomes = new Map<string, string[]>();
   private readonly mutators = new Map<string, MutatorFn>();
   private readonly converters = new Map<string, ConverterFn>();
+  private readonly outOverrides = new Map<string, OutOverrideFn>();
 
   public registerGuard(id: string, fn: GuardFn): void {
     this.guards.set(id, fn);
@@ -44,6 +55,10 @@ export class HookRegistry {
     this.converters.set(id, converter);
   }
 
+  public registerOutOverride(id: string, fn: OutOverrideFn): void {
+    this.outOverrides.set(id, fn);
+  }
+
   public getGuard(id: string): GuardFn | undefined {
     return this.guards.get(id);
   }
@@ -58,6 +73,10 @@ export class HookRegistry {
 
   public getConverter(id: string): ConverterFn | undefined {
     return this.converters.get(id);
+  }
+
+  public getOutOverride(id: string): OutOverrideFn | undefined {
+    return this.outOverrides.get(id);
   }
 
   public validateAgainst(doc: SpecDocument): void {
@@ -93,6 +112,9 @@ export class HookRegistry {
           if (branch.mutator && !this.mutators.has(branch.mutator)) {
             missing.push(`mutator:${branch.mutator}`);
           }
+        }
+        if (flow.outOverrideHook && !this.outOverrides.has(flow.outOverrideHook)) {
+          missing.push(`outOverride:${flow.outOverrideHook}`);
         }
       }
     }

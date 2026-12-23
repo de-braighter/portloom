@@ -12,8 +12,8 @@
     "typecheck": "tsc -p tsconfig.json --noEmit"
   },
   "dependencies": {
-    "@portloom/client-core": "1.0.0",
-    "@portloom/react": "1.0.0",
+    "@portloom/client-core": "^1.0.0",
+    "@portloom/react": "^1.0.0",
     "bootstrap": "^5.3.3",
     "react": "^19.0.0",
     "react-dom": "^19.0.0"
