@@ -1,0 +1,15 @@
+color: 0B5C5C
+currency: CHF
+locale: de-CH
+page: { margin: [25, 20] }
+header:
+  first:
+    - row:
+        - "![45](logo.png)"
+        - align: right
+          text: |
+            **Example Ltd**
+            1 Lake Street, 8002 Zurich
+            company.example
+  rest: "{title} | Example Ltd"
+footer: "Example Ltd | {title} | Page {page} of {pages}"

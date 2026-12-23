@@ -1,12 +1,65 @@
-# Portloom
+# Portloom — Home of *The Declarative Hexagon*
 
-> **Declare topology. Write only the delta.**  
-> One OpenAPI 3.1 contract · 4 core backend primitives · 4 core UI primitives · Zero generated controller/repository boilerplate.  
-> **Showroom & Live YAML Playground:** [portloom.de-braighter.cloud](https://portloom.de-braighter.cloud) · **Repository:** [github.com/de-braighter/portloom](https://github.com/de-braighter/portloom) · **License:** [Apache-2.0](LICENSE)
+> **Pure Hexagonal Boundaries. Zero Glue Code. Statically Proven Execution.**  
+> One OpenAPI 3.1 contract spine · `1:1 + Δ` boundary projectors · Zero-I/O `SkeletonMachine` microkernel · Swappable enterprise adapters · `0` lines of imperative glue.  
+> **Architecture Manifesto:** [**The Declarative Hexagon (`docs/DECLARATIVE-HEXAGON.md`)**](docs/DECLARATIVE-HEXAGON.md) · **Showroom & Live YAML Playground:** [portloom.de-braighter.cloud](https://portloom.de-braighter.cloud) · **License:** [Apache-2.0](LICENSE)
 
-Portloom is a language-, framework-, and design-system-neutral **Declarative Hexagonal Flow, State-Machine & UI Engine** built directly on **OpenAPI 3.1** and **JSON Schema Draft 2020-12**.
+Portloom pioneers **The Declarative Hexagon** — a configurable-abstraction architecture built directly on **OpenAPI 3.1** and **JSON Schema Draft 2020-12**.
 
-Instead of using AI or code generators to inflate repositories with thousands of lines of duplicated controllers, DTOs, mappers, entities, services, forms, and brittle CSS-selector E2E tests, Portloom separates **structural topology** (declared once in schema-verified YAML) from **pure domain deltas** (small, framework-free functions and bespoke presentation widgets).
+Instead of choosing between **60,000-line imperative Hexagonal boilerplate** (DTOs, mappers, controllers, repositories, Kafka consumers, UI forms, boot scripts, and brittle CSS-selector tests — only inflated faster by AI codegen) and **fragile Low-Code lock-in**, Portloom keeps strict **Ports & Adapters** boundary isolation while making **both the domain core and the standard capability adapters 100 % declarative and compile-time proven**.
+
+---
+
+## Featured Architecture: The Declarative Hexagon (`usm/` & `doc/`)
+
+👉 **[Read the full Architectural Guide & Benchmark: `docs/DECLARATIVE-HEXAGON.md`](docs/DECLARATIVE-HEXAGON.md)**
+
+In Portloom's **Unified System Metamodel (`@portloom/usm-runtime` + `@portloom/doc`)**, an entire production enterprise platform — REST & SSE APIs, Harel/FSM statecharts, `= ...` functional formulas & DMN decision tables, PostgreSQL 17 JSONB + Row-Level Security, Kafka master-data replicas, S3 Object Lock WORM vaults, PDF/DOCX & macro-preserving `.xlsm` roundtrips, multi-locale Stone Web UI, container host bootstrap, and full-stack E2E suites — is statically compiled from **six declarative YAML manifest kinds** with **`0` lines of imperative `.ts` / `.js` / `.html` / `.css` glue**:
+
+```mermaid
+flowchart LR
+  Spine["OpenAPI 3.1 + RuleLibrary ('= ...' DSL)<br/>+ I18nCatalog"] ==>|"5-Pass Static Compiler<br/>& Rule Self-Tests"| Kernel["Zero-I/O SkeletonMachine<br/>(Model · Statechart · Rules · HATEOAS _actions)"]
+  In["Standard Driving Adapters<br/>(HTTP/SSE · Kafka In · .xlsm Import · Stone UI · MCP)"] ==>|"1:1 + Δ"| Kernel
+  Kernel ==>|"1:1 + Δ"| Out["Standard Driven Adapters<br/>(Postgres/SQLite RLS · Outbox/Kafka · S3 WORM · PDF/DOCX/.xlsm)"]
+  Host["HostManifest ('usm host') & VerificationSuite ('usm verify')"] -.->|"Zero-Code Boot & Black-Box Proof"| In
+  Host -.-> Out
+```
+
+### Why Engineering Teams Adopt the Declarative Hexagon
+
+1. **Execute, Never Generate:** An invariant zero-I/O microkernel (`SkeletonMachine`) executes immutable skeletons directly — zero generated controller, DTO, repository, or UI component debt in Git.
+2. **True Boundary Isolation via `1:1 + Δ` Projection:** Every port keeps a dedicated `DeltaProjector`; `Δ = 0` is automatic 1:1 mapping, and manifests specify *only* the architectural delta (`include`, `exclude`, `extend`, `rename`, `flatten`, `semantics`).
+3. **Readable `= ...` Formulas & Mandatory Compile-Time Proofs:** Concise functional expressions (`= let cap = ... in min(raw, cap)`) and DMN tables compile to pure JsonLogic ASTs (`usm compact`), while the **5-pass `SkeletonCompiler`** (`usm check`) proves types, state reachability, embedded rule unit tests, multi-locale `i18n` coverage, and host bindings before boot.
+4. **Zero-Code Infrastructure & Verification:** `usm host <app.host.yaml> --profile dev|production` boots SQLite workbenches or multi-pod PostgreSQL 17 + S3 WORM + Kafka + OIDC RS256 clusters without custom `.js`/`.ts` bootstrap files; `usm verify` proves multi-actor HTTP, JWT, Excel/PDF, and MCP journeys without CSS selectors.
+5. **Measured Production Footprint (`~1/3` Total Lines, `0` Imperative Code):** Across a real-world 17-organization regulatory & cost-accounting platform (43 financial/audit rules, 4-eyes workflows, S3 WORM, `.xlsm` + PDF/DOCX, Kafka master data, trilingual `DE/FR/IT` UI, 334 E2E verification steps), the Declarative Hexagon eliminated **100 % of imperative code** and cut total repository lines by **~67 %** (`~19k` lines across `23` YAML files vs. `~55k–62k` lines across `650+` files).
+
+### Zero-Code Quickstart (`@portloom/usm-runtime`)
+
+```bash
+cd usm
+npm install && npm test
+
+# 1. Run 5-pass static verification across rules, backend, frontend, i18n & host manifests
+npm run usm -- check ../docs/usm-architecture/examples/*.rules.yaml ../docs/usm-architecture/examples/*.backend.yaml ../docs/usm-architecture/examples/*.frontend.yaml
+
+# 2. Execute selector-free black-box E2E verification suites (HTTP + JWT + MCP Agent)
+npm run usm -- verify ../docs/usm-architecture/examples/orders.e2e.usm.yaml \
+  --backend ../docs/usm-architecture/examples/customer.backend.yaml \
+  --backend ../docs/usm-architecture/examples/order.backend.yaml \
+  --frontend ../docs/usm-architecture/examples/order-cockpit.frontend.yaml
+
+# 3. Launch live Workbench + Serverless In-Browser Studio (http://127.0.0.1:4321 & /studio)
+npm run usm -- serve --mission
+
+# 4. Boot any zero-code multi-profile application container directly from its HostManifest
+npx usm host path/to/app.host.yaml --profile dev
+```
+
+---
+
+## Cross-Language Foundation: Portloom Polyglot Engine (`5 × 7` Proof Matrix)
+
+Alongside the unified TypeScript USM execution engine in [`usm/`](usm), Portloom also provides a polyglot contract & witness testbed proving that one OpenAPI 3.1 contract drives native runtimes across 5 backend languages and 7 client surfaces:
 
 ```mermaid
 flowchart LR
@@ -85,7 +138,11 @@ Portloom resists DSL bloat. Syntactic sugar (`templates: [crud.read, crud.search
 
 | Path | Description |
 | :--- | :--- |
-| [`schemas/v1/`](schemas/v1) | Canonical Draft 2020-12 JSON Schemas (`x-portloom`, `ui-portloom`, `e2e-portloom`, `ui-e2e-portloom`). |
+| [`docs/DECLARATIVE-HEXAGON.md`](docs/DECLARATIVE-HEXAGON.md) | **Flagship Architecture Guide:** The 7 Laws of *The Declarative Hexagon*, 6-manifest lifecycle, and measured enterprise benchmark. |
+| [`usm/`](usm) | **`@portloom/usm-runtime` (USM v1.0 Executable Skeleton Engine):** 5-pass static compiler, `= ...` Formula DSL (`usm compact`), zero-I/O `SkeletonMachine`, Stone UI renderer, Serverless `/studio`, OpenXML `.xlsx`/`.xlsm` roundtrip, `usm verify`, and zero-code `HostManifest` (`usm host`) for SQLite & PostgreSQL 17 / Kafka / S3 WORM / OIDC. |
+| [`doc/`](doc) | **`@portloom/doc`:** Single-source declarative document engine (`*.doc.portloom.yaml` → **PDF**, **DOCX**, **XLSX**, **HTML**, **Markdown**). |
+| [`docs/usm-architecture/`](docs/usm-architecture) | Formal USM v1.0 metamodel specifications, Draft 2020-12 `usm-v1.schema.json`, and Golden Reference Mission examples. |
+| [`schemas/v1/`](schemas/v1) | Canonical Draft 2020-12 JSON Schemas (`x-portloom`, `ui-portloom`, `e2e-portloom`, `ui-e2e-portloom`, `doc-portloom`). |
 | [`portloom-*`](pom.xml) | **Java 21 / Spring Boot 3** reference engine (`portloom-core`, `portloom-spec`, `portloom-codegen`, `portloom-maven-plugin`, `portloom-runtime`, `portloom-testkit-inmemory`, `portloom-spring-boot-starter`, `portloom-e2e`, `portloom-example-orders`). |
 | [`go/`](go) | **Go 1.26** CGo-free runtime, codegen, Postgres/SQLite adapter, and `orders-go` example. |
 | [`rust/`](rust) | **Rust** (`axum` + `tokio`) native runtime and `orders-rust` example. |

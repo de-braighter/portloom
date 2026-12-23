@@ -1,0 +1,396 @@
+$schema: "../../usm-v1.schema.json"
+usmVersion: "1.0"
+kind: BackendModule
+module: customs-mission-service
+
+ruleLibraries:
+  gov:
+    source: ./customs-governance.rules.yaml
+    version: "1.0.0"
+
+contracts:
+  customsEvents:
+    openapi: ./customs-events.openapi.yaml
+  customsApi:
+    openapi: ./customs-api.openapi.yaml
+    affordanceField: _actions
+    versionField: _version
+
+referenceModels:
+  OrgUnit:
+    $fromSchema: customsEvents#/components/schemas/OrgUnitMasterMessage
+    hierarchy:
+      parentField: parentOrgId
+    kafkaReplica:
+      topic: mdm.orgunits.v1
+      table: ref_org_units
+      versionField: sourceVersion
+      indexes: [regionCode]
+      readinessGate: true
+
+  Team:
+    $fromSchema: customsEvents#/components/schemas/TeamMasterMessage
+    relations:
+      orgUnit:
+        localField: orgUnitId
+        targetModel: OrgUnit
+    kafkaReplica:
+      topic: mdm.teams.v1
+      table: ref_teams
+      versionField: sourceVersion
+      readinessGate: true
+
+  Officer:
+    $fromSchema: customsEvents#/components/schemas/OfficerMasterMessage
+    relations:
+      team:
+        localField: teamId
+        targetModel: Team
+    kafkaReplica:
+      topic: mdm.officers.v1
+      table: ref_officers
+      versionField: sourceVersion
+      indexes: [displayName]
+      readinessGate: true
+
+  Tariff:
+    $fromSchema: customsEvents#/components/schemas/TariffMasterMessage
+    temporal:
+      keyField: tariffCode
+      validFromField: validFrom
+      validToField: validTo
+    kafkaReplica:
+      topic: mdm.tariffs.v1
+      table: ref_tariffs
+      versionField: sourceVersion
+      readinessGate: true
+
+domain:
+  aggregates:
+    Dossier:
+      schema:
+        $fromSchema: customsApi#/components/schemas/CustomsDossier
+        delta:
+          exclude: [_actions, _version]
+
+      relations:
+        officer:
+          localField: officerId
+          targetModel: Officer
+          hydrateFields:
+            displayName: officerName
+            "team.name": teamName
+            "team.orgUnit.name": orgUnitName
+        tariff:
+          localField: tariffCode
+          targetModel: Tariff
+          effectiveAtField: declaredDate
+          hydrateFields:
+            dutyRatePct: liveDutyRatePct
+
+      commands:
+        CreateDossier: { $fromOperation: customsApi.createDossier }
+        ApproveClearance: { $fromOperation: customsApi.approveClearance }
+        RejectDossier: { $fromOperation: customsApi.rejectDossier }
+        RecordScan:
+          schema:
+            type: object
+            required: [blobId, scanStatus]
+            properties:
+              dossierId: { type: string }
+              blobId: { type: string }
+              scanStatus: { type: string, enum: [CLEAN, QUARANTINED] }
+              extractedMeta: { type: object }
+
+      stateMachine:
+        stateField: status
+        initial: AWAITING_SCAN
+        createCommand:
+          command: CreateDossier
+          loadContext:
+            officer:
+              model: Officer
+              idFrom: command.officerId
+            tariff:
+              model: Tariff
+              idFrom: command.tariffCode
+              asOfFrom: command.declaredDate
+          invariants: [officerMustBeActive]
+          computed:
+            dossierNumber:
+              cat: ["ZOL-", { substr: [{ var: "entity.id" }, -6] }]
+
+        states:
+          AWAITING_SCAN:
+            invariants: [atLeastOneDeclaration]
+            always:
+              - when:
+                  and:
+                    - ">": [{ len: [{ var: "entity.declarations" }] }, 0]
+                    - all:
+                        - { var: "entity.declarations" }
+                        - "==": [{ var: "item.scanStatus" }, "CLEAN"]
+                target: READY_FOR_RISK_ROUTING
+            on:
+              RECORD_SCAN:
+                command: RecordScan
+                target: AWAITING_SCAN
+                patchDelta:
+                  exclude: [dossierId, blobId, scanStatus, extractedMeta]
+                computed:
+                  declarations:
+                    updateByKey:
+                      - { var: "entity.declarations" }
+                      - "blobId"
+                      - { var: "command.blobId" }
+                      - scanStatus: { var: "command.scanStatus" }
+                        extractedMeta: { var: "command.extractedMeta" }
+
+          READY_FOR_RISK_ROUTING:
+            invariants: [allDeclarationsClean]
+            on:
+              EVALUATE_RISK:
+                decide:
+                  $useDecision: gov.customsClearanceRouting
+                  with:
+                    hazardClass: { var: "entity.hazardClass" }
+                    declaredValueChf: { var: "entity.declaredValueChf" }
+                  outcomeField: routingDecision
+                  traceField: matchedRoutingRules
+                  branches:
+                    FAST_TRACK_CLEARANCE:
+                      target: FAST_TRACK_CLEARANCE
+                    ESCALATED_AUDIT:
+                      target: ESCALATED_AUDIT
+
+          FAST_TRACK_CLEARANCE:
+            on:
+              APPROVE_CLEARANCE:
+                command: ApproveClearance
+                target: CLEARED
+                accessPolicy: isTeamLeadOrAuditor
+                loadContext:
+                  officer:
+                    model: Officer
+                    idFrom: entity.officerId
+                  tariff:
+                    model: Tariff
+                    idFrom: entity.tariffCode
+                    asOfFrom: entity.declaredDate
+                captureSnapshot:
+                  approvedOfficerBadge: officer.badgeCode
+                  lockedDutyRatePct: tariff.dutyRatePct
+                generateDocuments:
+                  clearanceCertificate: CustomsClearanceCertificatePdf
+                emitEvent: DossierCleared
+
+              REJECT:
+                command: RejectDossier
+                target: REJECTED
+                accessPolicy: isTeamLeadOrAuditor
+                invariants: [detailedReasonForHighValue]
+                patchDelta:
+                  rename: { reason: rejectionReason }
+
+          ESCALATED_AUDIT:
+            on:
+              APPROVE_CLEARANCE:
+                command: ApproveClearance
+                target: CLEARED
+                accessPolicy: isAuditorOnly
+                loadContext:
+                  officer:
+                    model: Officer
+                    idFrom: entity.officerId
+                  tariff:
+                    model: Tariff
+                    idFrom: entity.tariffCode
+                    asOfFrom: entity.declaredDate
+                captureSnapshot:
+                  approvedOfficerBadge: officer.badgeCode
+                  lockedDutyRatePct: tariff.dutyRatePct
+                generateDocuments:
+                  clearanceCertificate: CustomsClearanceCertificatePdf
+                emitEvent: DossierCleared
+
+              REJECT:
+                command: RejectDossier
+                target: REJECTED
+                accessPolicy: isAuditorOnly
+                invariants: [detailedReasonForHighValue]
+                patchDelta:
+                  rename: { reason: rejectionReason }
+
+          CLEARED:
+            final: true
+            frozenFields:
+              - declarations
+              - clearanceCertificate
+              - approvedOfficerBadge
+              - lockedDutyRatePct
+            invariants: [clearanceCertificatePresent]
+
+          REJECTED:
+            final: true
+
+rules:
+  accessPolicies:
+    isTeamLeadOrAuditor:
+      or:
+        - $useRule: gov.hasRole
+          with:
+            requiredRole: "TEAM_LEAD"
+            assignedRoles: { var: "principal.roles" }
+        - $useRule: gov.hasRole
+          with:
+            requiredRole: "AUDITOR"
+            assignedRoles: { var: "principal.roles" }
+
+    isAuditorOnly:
+      $useRule: gov.hasRole
+      with:
+        requiredRole: "AUDITOR"
+        assignedRoles: { var: "principal.roles" }
+
+  invariants:
+    officerMustBeActive:
+      field: officerId
+      errorKey: "customs.officer.inactive"
+      assert:
+        "==": [{ var: "context.officer.active" }, true]
+
+    atLeastOneDeclaration:
+      field: declarations
+      errorKey: "customs.declarations.required"
+      assert:
+        ">": [{ len: [{ var: "entity.declarations" }] }, 0]
+
+    allDeclarationsClean:
+      field: declarations
+      errorKey: "customs.declarations.notClean"
+      assert:
+        none:
+          - { var: "entity.declarations" }
+          - "!=": [{ var: "item.scanStatus" }, "CLEAN"]
+
+    detailedReasonForHighValue:
+      field: reason
+      assert:
+        $useRule: gov.detailedRejectionReason
+        with:
+          declaredValueChf: { var: "entity.declaredValueChf" }
+          thresholdChf: 5000
+          reason: { var: "command.reason" }
+          minChars: 15
+
+    clearanceCertificatePresent:
+      field: clearanceCertificate
+      errorKey: "customs.certificate.missing"
+      assert:
+        "!!": [{ var: "entity.clearanceCertificate.sha256" }]
+
+  readPolicies:
+    Dossier.confidentialInspectorNote:
+      visibleWhen:
+        in: ["AUDITOR", { var: "principal.roles" }]
+      mask: "[NUR REVISION]"
+
+  rowPolicies:
+    Dossier:
+      bypassRoles: [AUDITOR, ADMIN]
+      onDeny: FORBIDDEN
+      anyOf:
+        - whenRole: TEAM_LEAD
+          field: teamId
+          op: eq
+          principalFrom: claims.teamId
+        - whenRole: OFFICER
+          field: teamId
+          op: eq
+          principalFrom: claims.teamId
+
+inbound:
+  openapiBindings:
+    customsApi.lookupOrgUnits: { referenceModel: OrgUnit, kind: search }
+    customsApi.lookupTeams: { referenceModel: Team, kind: search }
+    customsApi.lookupOfficers: { referenceModel: Officer, kind: search }
+    customsApi.lookupTariffs: { referenceModel: Tariff, kind: search }
+    customsApi.searchDossiers: { aggregate: Dossier, kind: search }
+    customsApi.createDossier: { aggregate: Dossier, kind: create }
+    customsApi.getDossier: { aggregate: Dossier, kind: read }
+    customsApi.getDossierHistory: { aggregate: Dossier, kind: history }
+    customsApi.evaluateRiskRouting:
+      aggregate: Dossier
+      kind: transition
+      transitionIntent: EVALUATE_RISK
+    customsApi.approveClearance:
+      aggregate: Dossier
+      kind: transition
+      transitionIntent: APPROVE_CLEARANCE
+    customsApi.rejectDossier:
+      aggregate: Dossier
+      kind: transition
+      transitionIntent: REJECT
+
+  documentBindings:
+    customsApi.stageDocument:
+      kind: upload
+      maxBytes: 5242880
+      allowedMimeTypes: ["application/pdf", "image/png"]
+      requireScan: true
+    customsApi.downloadDossierDocument:
+      kind: download
+      aggregate: Dossier
+      targetIdParam: id
+      blobIdParam: blobId
+
+  messageBindings:
+    onDocumentScanCompleted:
+      topic: dms.scan-results.v1
+      $fromSchema: customsEvents#/components/schemas/DocumentScanResultMessage
+      aggregate: Dossier
+      kind: transition
+      transitionIntent: RECORD_SCAN
+      targetIdFrom: dossierId
+
+outbound:
+  persistence:
+    Dossier:
+      table: customs_dossiers
+      idStrategy: uuidv7
+      camelToSnake: true
+      optimisticLockColumn: version
+      auditColumns: true
+      jsonbColumns: [matchedRoutingRules, declarations, clearanceCertificate]
+
+  documentTemplates:
+    CustomsClearanceCertificatePdf:
+      mimeType: application/pdf
+      filenamePattern: "zollfreigabe-{{dossierNumber}}.pdf"
+      wormLock: true
+      template: "EIDGENOESSISCHE ZOLLFREIGABE\nDossier: {{dossierNumber}} ({{title}})\nTeam: {{teamId}} | Badge: {{approvedOfficerBadge}}\nWarenwert: {{declaredValueChf}} CHF | Zollsatz (fixiert): {{lockedDutyRatePct}} %"
+      delta:
+        include:
+          - id
+          - dossierNumber
+          - title
+          - teamId
+          - approvedOfficerBadge
+          - declaredValueChf
+          - lockedDutyRatePct
+
+  outboxEvents:
+    DossierCleared:
+      topic: customs.dossiers.cleared.v1
+      $fromSchema: customsEvents#/components/schemas/CustomsDossierClearedEvent
+      keyFrom: id
+      delta:
+        include:
+          - id
+          - dossierNumber
+          - status
+          - teamId
+          - declaredValueChf
+          - lockedDutyRatePct
+          - approvedOfficerBadge
+          - clearanceCertificate

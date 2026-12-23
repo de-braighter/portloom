@@ -1,0 +1,141 @@
+$schema: "../usm-v1.schema.json"
+usmVersion: "1.0"
+kind: VerificationSuite
+suite: orders-fullstack-witness
+
+contracts:
+  ordersApi:
+    openapi: ./orders.openapi.yaml
+    affordanceField: _actions
+    versionField: _version
+  customersApi:
+    openapi: ./customers.openapi.yaml
+
+actors:
+  claraCreator:
+    subject: "clara@post.ch"
+    roles: ["ORDER_CREATOR"]
+    tenantId: "tenant-post"
+  martinApprover:
+    subject: "martin@post.ch"
+    roles: ["ORDER_APPROVER"]
+    tenantId: "tenant-post"
+
+scenarios:
+  - name: "MCP Agent drives 2-Step Wizard, verifies HATEOAS gating across roles, and enforces JSONLogic + RFC-7807"
+    steps:
+      # 1. AI Agent opens Create Order Wizard via MCP usm_navigate
+      - actor: claraCreator
+        navigate: "/orders/new"
+        expectUiState: "creating.stepBasics"
+        expectActiveDialogs: ["createWizard"]
+        expectIntentEnabled: { NEXT: false }
+
+      # 2. Agent fills STANDARD order first -> confirmExpressFee stays hidden
+      - patchForm:
+          model: CreateOrderDraft
+          fields:
+            customerId: "33333333-3333-7333-8333-333333333333"
+            deliveryType: "STANDARD"
+            currency: "CHF"
+            items:
+              - { sku: "FIBER-CORE", quantity: 2, unitPrice: 3500 }
+        expectFieldState:
+          model: CreateOrderDraft
+          field: confirmExpressFee
+          visible: false
+        expectIntentEnabled: { NEXT: true }
+
+      # 3. Agent switches to EXPRESS -> confirmExpressFee dynamically appears & becomes required
+      - patchForm:
+          model: CreateOrderDraft
+          fields:
+            deliveryType: "EXPRESS"
+        expectFieldState:
+          model: CreateOrderDraft
+          field: confirmExpressFee
+          visible: true
+          required: true
+
+      # 4. Agent advances to stepReview without checking confirmExpressFee -> SUBMIT_ORDER is disabled,
+      #    so Agent goes BACK to stepBasics (where the editable Form lives), checks it, and returns to stepReview!
+      - triggerIntent: NEXT
+        expectUiState: "creating.stepReview"
+        expectIntentEnabled: { SUBMIT_ORDER: false, BACK: true }
+
+      - triggerIntent: BACK
+        expectUiState: "creating.stepBasics"
+
+      - patchForm:
+          model: CreateOrderDraft
+          fields:
+            confirmExpressFee: true
+        triggerIntent: NEXT
+        expectUiState: "creating.stepReview"
+        expectIntentEnabled: { SUBMIT_ORDER: true }
+
+      - triggerIntent: SUBMIT_ORDER
+        expectUiState: "browsing"
+        expectActiveDialogs: []
+        expectNotification: "order.created"
+        expectCollectionCount: 1
+        captureFromCollectionRow0:
+          orderId: id
+          orderVersion: _version
+
+      # 5. Direct Black-Box API check: internalRiskFlag is absent, Clara (creator) gets _actions: [] and 403 on reject
+      - actor: claraCreator
+        callOperation: ordersApi.getOrder
+        params: { id: "$captured.orderId" }
+        expectStatus: 200
+        expectData: { status: "SUBMITTED", totalAmount: 7000 }
+        expectAbsentFields: ["internalRiskFlag"]
+        expectActions: []
+
+      - actor: claraCreator
+        callOperation: ordersApi.rejectOrder
+        params: { id: "$captured.orderId" }
+        body: { reason: "Unberechtigter Storno-Versuch durch Ersteller", _version: "$captured.orderVersion" }
+        expectStatus: 403
+        expectProblemCode: "FORBIDDEN"
+
+      # 6. Switch MCP Agent to Martin (ORDER_APPROVER): OPEN_REJECT is now enabled via HATEOAS-light!
+      - actor: martinApprover
+        navigate: "/orders/$captured.orderId"
+        expectUiState: "viewing"
+        expectIntentEnabled: { OPEN_REJECT: true }
+
+      - triggerIntent: OPEN_REJECT
+        expectUiState: "viewing.confirmingReject"
+        expectActiveDialogs: ["rejectModal"]
+
+      # 7. Short reason (< 20 chars for >= 1,000 CHF) is flagged invalid by shared RuleLibrary in MCP surface
+      - patchForm:
+          model: RejectCommand
+          fields: { reason: "Zu teuer" }
+        expectFieldState:
+          model: RejectCommand
+          field: reason
+          visible: true
+          valid: false
+
+      # 8. Detailed reason succeeds -> transitions back to browsing, optimistic lock blocks stale retry with 409
+      - patchForm:
+          model: RejectCommand
+          fields: { reason: "Lieferfenster im Q4 konnte vom Lieferanten nicht garantiert werden" }
+        expectFieldState:
+          model: RejectCommand
+          field: reason
+          visible: true
+          valid: true
+
+      - triggerIntent: CONFIRM_REJECT
+        expectUiState: "browsing"
+        expectNotification: "order.rejected"
+
+      - actor: martinApprover
+        callOperation: ordersApi.rejectOrder
+        params: { id: "$captured.orderId" }
+        ifMatch: "$captured.orderVersion"
+        body: { reason: "Veralteter paralleler Request mit Version 1", _version: "$captured.orderVersion" }
+        expectStatus: 409

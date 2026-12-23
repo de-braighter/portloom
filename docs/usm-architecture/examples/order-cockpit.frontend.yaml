@@ -1,0 +1,196 @@
+$schema: "../usm-v1.schema.json"
+usmVersion: "1.0"
+kind: FrontendModule
+module: order-cockpit
+
+ruleLibraries:
+  gov:
+    source: ./governance-core.rules.yaml
+    version: "1.0.0"
+
+contracts:
+  ordersApi:
+    openapi: ./orders.openapi.yaml
+    affordanceField: _actions
+    versionField: _version
+  customersApi:
+    openapi: ./customers.openapi.yaml
+
+models:
+  OrderView:
+    $fromSchema: ordersApi#/components/schemas/Order
+    delta:
+      extend:
+        itemCount: { type: integer, readOnly: true }
+      semantics:
+        totalAmount: { kind: money, currencyField: currency }
+        customerId:
+          kind: lookup
+          searchPort: customersApi.searchCustomers
+          displayField: displayName
+          valueField: id
+
+  CreateOrderDraft:
+    $fromOperation: ordersApi.createOrder
+    delta:
+      extend:
+        confirmExpressFee: { type: boolean, default: false }
+      semantics:
+        customerId:
+          kind: lookup
+          searchPort: customersApi.searchCustomers
+          displayField: displayName
+          valueField: id
+
+  RejectCommand:
+    $fromOperation: ordersApi.rejectOrder
+
+  CockpitContext:
+    ephemeral: true
+    properties:
+      selectedOrderId: { type: string, format: uuid }
+      filter: { $fromOperationParams: ordersApi.searchOrders }
+
+rules:
+  guards:
+    canAdvanceToReview:
+      and:
+        - "!!": { var: "CreateOrderDraft.customerId" }
+        - "!!": { var: "CreateOrderDraft.deliveryType" }
+    canSubmitCreate:
+      or:
+        - "!=": [{ var: "CreateOrderDraft.deliveryType" }, "EXPRESS"]
+        - "===": [{ var: "CreateOrderDraft.confirmExpressFee" }, true]
+
+  fieldPolicies:
+    CreateOrderDraft.confirmExpressFee:
+      visibleWhen: { "===": [{ var: "CreateOrderDraft.deliveryType" }, "EXPRESS"] }
+      requiredWhen: { "===": [{ var: "CreateOrderDraft.deliveryType" }, "EXPRESS"] }
+
+    RejectCommand.reason:
+      validWhen:
+        $useRule: gov.highValueJustification
+        with:
+          amount: { var: "OrderView.totalAmount" }
+          threshold: 1000
+          justification: { var: "RejectCommand.reason" }
+          minChars: 20
+
+  derivations:
+    OrderView.itemCount:
+      count: [{ var: "OrderView.items" }]
+
+stateMachine:
+  initial: browsing
+  states:
+    browsing:
+      entry:
+        - { invoke: ordersApi.searchOrders, inputFrom: CockpitContext.filter }
+      on:
+        FILTER_CHANGED: { patch: CockpitContext.filter, invoke: ordersApi.searchOrders }
+        SELECT_ORDER: { patch: CockpitContext.selectedOrderId, target: viewing }
+        START_CREATE: { resetModel: CreateOrderDraft, target: creating.stepBasics }
+
+    viewing:
+      entry:
+        - invoke: ordersApi.getOrder
+          params: { id: CockpitContext.selectedOrderId }
+          outputTo: OrderView
+      on:
+        OPEN_REJECT:
+          affordance: { model: OrderView, operation: ordersApi.rejectOrder }
+          resetModel: RejectCommand
+          target: viewing.confirmingReject
+        CLOSE_DETAIL: { target: browsing }
+      states:
+        idle: {}
+        confirmingReject:
+          on:
+            CONFIRM_REJECT:
+              invoke: ordersApi.rejectOrder
+              params: { id: CockpitContext.selectedOrderId }
+              inputFrom: RejectCommand
+              onSuccess:
+                notify: { level: success, key: "order.rejected" }
+                target: ^.^.browsing
+            CANCEL: { target: idle }
+
+    creating:
+      states:
+        stepBasics:
+          on:
+            NEXT: { guard: canAdvanceToReview, target: stepReview }
+            CANCEL: { target: ^.browsing }
+        stepReview:
+          on:
+            BACK: { target: stepBasics }
+            SUBMIT_ORDER:
+              guard: canSubmitCreate
+              invoke: ordersApi.createOrder
+              inputFrom: CreateOrderDraft
+              portDelta: { exclude: [confirmExpressFee] }
+              onSuccess:
+                notify: { level: success, key: "order.created" }
+                target: ^.browsing
+
+routes:
+  - { path: "/orders", state: browsing, queryBindings: { status: CockpitContext.filter.status } }
+  - { path: "/orders/new", state: creating.stepBasics }
+  - { path: "/orders/:id", state: viewing, paramBindings: { id: CockpitContext.selectedOrderId } }
+
+surfaces:
+  root:
+    archetype: Workspace
+    regions:
+      header:
+        archetype: ActionBar
+        triggers: [{ intent: START_CREATE, role: primary }]
+      primary:
+        archetype: Collection
+        bindPort: ordersApi.searchOrders
+        filterModel: CockpitContext.filter
+        rowIntent: SELECT_ORDER
+        uiDelta:
+          columns: [orderNumber, customerId, status, totalAmount]
+      detail:
+        visibleInStates: [viewing]
+        archetype: ReadView
+        model: OrderView
+        uiDelta:
+          groups:
+            - { id: summary, fields: [orderNumber, status, customerId, totalAmount, itemCount, rejectionReason] }
+        triggers:
+          - { intent: OPEN_REJECT, role: destructive }
+          - { intent: CLOSE_DETAIL, role: neutral }
+
+  overlays:
+    - id: createWizard
+      activeInStates: [creating]
+      archetype: Dialog
+      content:
+        archetype: Steps
+        steps:
+          - state: creating.stepBasics
+            content:
+              archetype: Form
+              model: CreateOrderDraft
+              uiDelta: { fields: [customerId, deliveryType, currency, items, confirmExpressFee] }
+            triggers:
+              - { intent: CANCEL, role: neutral }
+              - { intent: NEXT, role: primary }
+          - state: creating.stepReview
+            content: { archetype: ReadView, model: CreateOrderDraft }
+            triggers:
+              - { intent: BACK, role: neutral }
+              - { intent: SUBMIT_ORDER, role: primary }
+
+    - id: rejectModal
+      activeInStates: [viewing.confirmingReject]
+      archetype: Dialog
+      content:
+        archetype: Form
+        model: RejectCommand
+        uiDelta: { hidden: [_version] }
+      triggers:
+        - { intent: CANCEL, role: neutral }
+        - { intent: CONFIRM_REJECT, role: destructive }

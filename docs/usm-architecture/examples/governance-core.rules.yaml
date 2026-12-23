@@ -1,0 +1,148 @@
+$schema: "../usm-v1.schema.json"
+usmVersion: "1.0"
+kind: RuleLibrary
+library: governance-core
+version: "1.0.0"
+description: "Projektuebergreifende Compliance-, Schwellenwert- und Rollenregeln."
+
+rules:
+  hasRole:
+    description: "Prueft, ob eine geforderte Rolle in den Rollen des Benutzers enthalten ist."
+    params:
+      requiredRole: { type: string }
+      assignedRoles: { type: array, items: { type: string } }
+    returns: boolean
+    defaultErrorKey: "governance.access.missingRole"
+    logic:
+      in: [{ var: "requiredRole" }, { var: "assignedRoles" }]
+    tests:
+      - name: "Erlaubt wenn Rolle vorhanden"
+        given: { requiredRole: "APPROVER", assignedRoles: ["READER", "APPROVER"] }
+        expect: true
+      - name: "Abgelehnt wenn Rolle fehlt"
+        given: { requiredRole: "APPROVER", assignedRoles: ["READER"] }
+        expect: false
+
+  highValueJustification:
+    description: "Ab einem Schwellenwert muss eine ausfuehrliche Begruendung angegeben werden."
+    params:
+      amount: { type: number, minimum: 0 }
+      threshold: { type: number, minimum: 0 }
+      justification: { type: string }
+      minChars: { type: integer, minimum: 1 }
+    returns: boolean
+    defaultErrorKey: "governance.justification.tooShortForHighValue"
+    logic:
+      or:
+        - "<": [{ var: "amount" }, { var: "threshold" }]
+        - ">=": [{ len: [{ var: "justification" }] }, { var: "minChars" }]
+    tests:
+      - name: "Kleiner Betrag braucht nur kurze Begruendung"
+        given: { amount: 250, threshold: 1000, justification: "Storno", minChars: 20 }
+        expect: true
+      - name: "Hoher Betrag mit zu kurzer Begruendung schlaegt fehl"
+        given: { amount: 1500, threshold: 1000, justification: "Storno", minChars: 20 }
+        expect: false
+      - name: "Hoher Betrag mit ausfuehrlicher Begruendung ist gueltig"
+        given: { amount: 1500, threshold: 1000, justification: "Kunde hat Liefertermin schriftlich storniert", minChars: 20 }
+        expect: true
+
+decisionTables:
+  orderApprovalRouting:
+    description: "DMN-Routing-Tabelle (Hit-Policy FIRST) fuer automatische Kreditfreigabe, Vier-Augen-Review oder Direktablehnung."
+    hitPolicy: FIRST
+    returns: string
+    inputs:
+      customerBlocked: { type: boolean }
+      creditScore:     { type: integer }
+      orderAmount:     { type: number }
+    rows:
+      - id: R1_BLOCKED_CUSTOMER
+        annotation: "Gesperrte Kunden werden sofort abgelehnt."
+        when: { customerBlocked: true }
+        then: AUTO_REJECT
+      - id: R2_INSUFFICIENT_CREDIT_SCORE
+        annotation: "Bonitaetsscore unter 500 fuehrt zur Direktablehnung."
+        when: { creditScore: "< 500" }
+        then: AUTO_REJECT
+      - id: R3_FAST_TRACK_AUTO_APPROVE
+        annotation: "Top-Bonitaet (>= 700) bis unter 10'000 CHF wird vollautomatisch freigegeben."
+        when: { creditScore: ">= 700", orderAmount: "< 10000" }
+        then: AUTO_APPROVE
+      - id: R4_EXECUTIVE_HIGH_VALUE
+        annotation: "Grossauftraege ab 10'000 CHF gehen in das manuelle Vier-Augen-Review."
+        when: { orderAmount: "[10000..1000000]" }
+        then: MANUAL_REVIEW
+      - id: R5_FALLBACK_MANUAL_REVIEW
+        annotation: "Alle uebrigen Grenzfaelle werden manuell geprueft."
+        when: { customerBlocked: "*", creditScore: "*", orderAmount: "*" }
+        then: MANUAL_REVIEW
+    tests:
+      - name: "Gesperrter Kunde wird durch R1 abgelehnt"
+        given: { customerBlocked: true, creditScore: 850, orderAmount: 500 }
+        expect: AUTO_REJECT
+        expectMatchedRules: [R1_BLOCKED_CUSTOMER]
+      - name: "Gute Bonitaet und moderater Betrag -> AUTO_APPROVE"
+        given: { customerBlocked: false, creditScore: 760, orderAmount: 4200 }
+        expect: AUTO_APPROVE
+        expectMatchedRules: [R3_FAST_TRACK_AUTO_APPROVE]
+      - name: "Grossauftrag ab 10'000 CHF -> MANUAL_REVIEW trotz guter Bonitaet"
+        given: { customerBlocked: false, creditScore: 810, orderAmount: 25000 }
+        expect: MANUAL_REVIEW
+        expectMatchedRules: [R4_EXECUTIVE_HIGH_VALUE]
+
+  orderRiskScorecard:
+    description: "Additive Risiko-Scorecard (Hit-Policy SUM) ueber mehrere unabhaengige Risikoindikatoren."
+    hitPolicy: SUM
+    returns: number
+    inputs:
+      orderAmount:  { type: number }
+      deliveryType: { type: string }
+      currency:     { type: string }
+      creditScore:  { type: integer }
+    rows:
+      - id: S1_HIGH_AMOUNT
+        when: { orderAmount: ">= 10000" }
+        then: 35
+      - id: S2_EXPRESS_FULFILLMENT
+        when: { deliveryType: "EXPRESS" }
+        then: 20
+      - id: S3_FOREIGN_CURRENCY
+        when: { currency: ["USD", "GBP"] }
+        then: 15
+      - id: S4_BORDERLINE_SCORE
+        when: { creditScore: "[500..650)" }
+        then: 30
+    tests:
+      - name: "Standard-CHF-Auftrag mit Top-Bonitaet hat Risiko-Score 0"
+        given: { orderAmount: 800, deliveryType: "STANDARD", currency: "CHF", creditScore: 750 }
+        expect: 0
+        expectMatchedRules: []
+      - name: "Grossauftrag + Express + USD + Grenz-Score summiert alle 4 Regeln auf 100"
+        given: { orderAmount: 15000, deliveryType: "EXPRESS", currency: "USD", creditScore: 580 }
+        expect: 100
+        expectMatchedRules: [S1_HIGH_AMOUNT, S2_EXPRESS_FULFILLMENT, S3_FOREIGN_CURRENCY, S4_BORDERLINE_SCORE]
+
+  complianceAuditFlags:
+    description: "Sammelt alle zutreffenden regulatorischen Pruefhinweise (Hit-Policy COLLECT)."
+    hitPolicy: COLLECT
+    returns: array
+    inputs:
+      orderAmount:  { type: number }
+      currency:     { type: string }
+      deliveryType: { type: string }
+    rows:
+      - id: C1_AML_HIGH_VALUE
+        when: { orderAmount: ">= 15000" }
+        then: "AML_THRESHOLD_EXCEEDED"
+      - id: C2_FX_TREASURY
+        when: { currency: "!= CHF" }
+        then: "FX_TREASURY_REPORTING"
+      - id: C3_PRIORITY_LOGISTICS
+        when: { deliveryType: "EXPRESS" }
+        then: "SLA_PRIORITY_DISPATCH"
+    tests:
+      - name: "Sammelt AML- und FX-Flag gleichzeitig"
+        given: { orderAmount: 20000, currency: "EUR", deliveryType: "STANDARD" }
+        expect: ["AML_THRESHOLD_EXCEEDED", "FX_TREASURY_REPORTING"]
+        expectMatchedRules: [C1_AML_HIGH_VALUE, C2_FX_TREASURY]

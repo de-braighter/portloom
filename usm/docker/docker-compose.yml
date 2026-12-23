@@ -1,0 +1,88 @@
+name: usm-launchpad
+
+services:
+  postgres:
+    image: postgres:17-alpine
+    container_name: usm-launchpad-postgres
+    environment:
+      POSTGRES_USER: usm
+      POSTGRES_PASSWORD: usm_launchpad_2026
+      POSTGRES_DB: usm_mission
+    ports:
+      - "127.0.0.1:15432:5432"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U usm -d usm_mission"]
+      interval: 2s
+      timeout: 3s
+      retries: 20
+
+  redpanda:
+    image: redpandadata/redpanda:v26.2.6
+    container_name: usm-launchpad-redpanda
+    command:
+      - redpanda
+      - start
+      - --smp=1
+      - --memory=384M
+      - --overprovisioned
+      - --node-id=0
+      - --check=false
+      - --kafka-addr=internal://0.0.0.0:9092,external://0.0.0.0:19092
+      - --advertise-kafka-addr=internal://redpanda:9092,external://127.0.0.1:19092
+    ports:
+      - "127.0.0.1:19092:19092"
+    healthcheck:
+      test: ["CMD-SHELL", "rpk cluster health | grep -E 'Healthy:.+true' || exit 1"]
+      interval: 3s
+      timeout: 5s
+      retries: 25
+
+  s3:
+    image: motoserver/moto:5.2.2
+    container_name: usm-launchpad-s3
+    environment:
+      MOTO_PORT: "5000"
+    ports:
+      - "127.0.0.1:19000:5000"
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "python3",
+          "-c",
+          "import urllib.request; urllib.request.urlopen('http://127.0.0.1:5000/moto-api/')"
+        ]
+      interval: 2s
+      timeout: 3s
+      retries: 20
+
+  usm-mission:
+    build:
+      context: ../..
+      dockerfile: usm/docker/Dockerfile
+    image: portloom/usm-golden-mission:1.0.0
+    container_name: usm-launchpad-mission
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redpanda:
+        condition: service_healthy
+      s3:
+        condition: service_healthy
+    environment:
+      PORT: "4321"
+      DATABASE_URL: "postgresql://usm:usm_launchpad_2026@postgres:5432/usm_mission"
+      KAFKA_BROKERS: "redpanda:9092"
+      S3_ENDPOINT: "http://s3:5000"
+      S3_REGION: "eu-central-1"
+      S3_BUCKET: "portloom-customs-vault"
+      S3_ACCESS_KEY: "AKIAUSMLAUNCHPAD2026"
+      S3_SECRET_KEY: "usm_launchpad_s3_secret_key_2026_rocket"
+      S3_OBJECT_LOCK_MODE: "GOVERNANCE"
+    ports:
+      - "127.0.0.1:4321:4321"
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:4321/readyz | grep -q '\"READY\"'"]
+      interval: 3s
+      timeout: 3s
+      retries: 25

@@ -1,0 +1,90 @@
+openapi: 3.1.0
+info:
+  title: Golden Reference Mission — Kafka Master-Data, AV/OCR Scan & Lifecycle Event Contracts
+  version: 1.0.0
+components:
+  schemas:
+    OrgUnitMasterMessage:
+      type: object
+      required: [id, name, regionCode, sourceVersion]
+      properties:
+        id: { type: string }
+        name: { type: string }
+        parentOrgId: { type: string }
+        regionCode: { type: string }
+        sourceVersion: { type: integer }
+
+    TeamMasterMessage:
+      type: object
+      required: [id, name, orgUnitId, sourceVersion]
+      properties:
+        id: { type: string }
+        name: { type: string }
+        orgUnitId: { type: string }
+        sourceVersion: { type: integer }
+
+    OfficerMasterMessage:
+      type: object
+      required: [id, teamId, displayName, badgeCode, active, sourceVersion]
+      properties:
+        id: { type: string }
+        teamId: { type: string }
+        displayName: { type: string }
+        badgeCode: { type: string }
+        active: { type: boolean }
+        sourceVersion: { type: integer }
+
+    TariffMasterMessage:
+      type: object
+      required: [id, tariffCode, description, dutyRatePct, validFrom, sourceVersion]
+      properties:
+        id: { type: string }
+        tariffCode: { type: string }
+        description: { type: string }
+        dutyRatePct: { type: number }
+        validFrom: { type: string }
+        validTo: { type: string }
+        sourceVersion: { type: integer }
+
+    DocumentScanResultMessage:
+      type: object
+      required: [dossierId, blobId, scanStatus]
+      properties:
+        dossierId: { type: string }
+        blobId: { type: string }
+        scanStatus:
+          type: string
+          enum: [CLEAN, QUARANTINED]
+        extractedMeta:
+          type: object
+
+    DocumentRefEventPayload:
+      type: object
+      required: [blobId, filename, mimeType, sizeBytes, sha256, scanStatus]
+      properties:
+        blobId: { type: string }
+        filename: { type: string }
+        mimeType: { type: string }
+        sizeBytes: { type: integer }
+        sha256: { type: string }
+        scanStatus:
+          type: string
+          enum: [PENDING_SCAN, CLEAN, QUARANTINED]
+        uploadedBy: { type: string }
+        uploadedAt: { type: string }
+        wormLocked: { type: boolean }
+        templateId: { type: string }
+
+    CustomsDossierClearedEvent:
+      type: object
+      required: [id, dossierNumber, status, teamId, declaredValueChf, lockedDutyRatePct, clearanceCertificate]
+      properties:
+        id: { type: string }
+        dossierNumber: { type: string }
+        status: { type: string }
+        teamId: { type: string }
+        declaredValueChf: { type: number }
+        lockedDutyRatePct: { type: number }
+        approvedOfficerBadge: { type: string }
+        clearanceCertificate:
+          $ref: "#/components/schemas/DocumentRefEventPayload"

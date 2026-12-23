@@ -1,0 +1,87 @@
+$schema: "../../usm-v1.schema.json"
+usmVersion: "1.0"
+kind: RuleLibrary
+library: customs-governance
+version: "1.0.0"
+description: "Projektuebergreifende Zoll-, Compliance- und DMN-Risikorouting-Regelbibliothek der Golden Reference Mission."
+
+rules:
+  hasRole:
+    description: "Prueft, ob eine geforderte Rolle in den Rollen des Benutzers vorhanden ist."
+    params:
+      requiredRole: { type: string }
+      assignedRoles: { type: array, items: { type: string } }
+    returns: boolean
+    defaultErrorKey: "customs.access.missingRole"
+    logic:
+      in: [{ var: "requiredRole" }, { var: "assignedRoles" }]
+    tests:
+      - name: "Erlaubt bei vorhandener Rolle"
+        given: { requiredRole: "TEAM_LEAD", assignedRoles: ["OFFICER", "TEAM_LEAD"] }
+        expect: true
+      - name: "Abgelehnt bei fehlender Rolle"
+        given: { requiredRole: "AUDITOR", assignedRoles: ["OFFICER"] }
+        expect: false
+
+  detailedRejectionReason:
+    description: "Ablehnungen erfordern ab einem Schwellenwert eine nachvollziehbare Begruendung."
+    params:
+      declaredValueChf: { type: number, minimum: 0 }
+      thresholdChf: { type: number, minimum: 0 }
+      reason: { type: string }
+      minChars: { type: integer, minimum: 1 }
+    returns: boolean
+    defaultErrorKey: "customs.rejection.reasonTooShort"
+    logic:
+      or:
+        - "<": [{ var: "declaredValueChf" }, { var: "thresholdChf" }]
+        - ">=": [{ len: [{ var: "reason" }] }, { var: "minChars" }]
+    tests:
+      - name: "Kleinsendung akzeptiert kurze Begruendung"
+        given: { declaredValueChf: 400, thresholdChf: 5000, reason: "Falsch", minChars: 15 }
+        expect: true
+      - name: "Grosssendung verlangt mindestens 15 Zeichen"
+        given: { declaredValueChf: 18000, thresholdChf: 5000, reason: "Falsch", minChars: 15 }
+        expect: false
+      - name: "Grosssendung mit ausfuehrlicher Begruendung ist gueltig"
+        given:
+          declaredValueChf: 18000
+          thresholdChf: 5000
+          reason: "Ursprungszeugnis EUR.1 weicht von Handelsrechnung ab"
+          minChars: 15
+        expect: true
+
+decisionTables:
+  customsClearanceRouting:
+    description: "DMN-Routing (Hit-Policy FIRST) fuer Standard-Freigabe vs. Vier-Augen-Revisionspruefung."
+    hitPolicy: FIRST
+    returns: string
+    inputs:
+      hazardClass: { type: string }
+      declaredValueChf: { type: number }
+    rows:
+      - id: R1_HAZARDOUS_GOODS_AUDIT
+        annotation: "Gefahrgutsendungen gehen zwingend in die Revisionspruefung."
+        when: { hazardClass: ["HAZARD_ADR", "HAZARD_BIO"] }
+        then: ESCALATED_AUDIT
+      - id: R2_HIGH_VALUE_AUDIT
+        annotation: "Sendungen ab 25'000 CHF erfordern eine Revisionsfreigabe."
+        when: { declaredValueChf: ">= 25000" }
+        then: ESCALATED_AUDIT
+      - id: R3_STANDARD_TEAM_CLEARANCE
+        annotation: "Standardwaren unter 25'000 CHF werden direkt im Zollteam freigegeben."
+        when: { hazardClass: "*", declaredValueChf: "*" }
+        then: FAST_TRACK_CLEARANCE
+    tests:
+      - name: "Gefahrgut wird immer eskaliert"
+        given: { hazardClass: "HAZARD_ADR", declaredValueChf: 1200 }
+        expect: ESCALATED_AUDIT
+        expectMatchedRules: [R1_HAZARDOUS_GOODS_AUDIT]
+      - name: "Hoher Warenwert ab 25'000 CHF wird eskaliert"
+        given: { hazardClass: "NONE", declaredValueChf: 42000 }
+        expect: ESCALATED_AUDIT
+        expectMatchedRules: [R2_HIGH_VALUE_AUDIT]
+      - name: "Normalsendung geht in FAST_TRACK_CLEARANCE"
+        given: { hazardClass: "NONE", declaredValueChf: 6800 }
+        expect: FAST_TRACK_CLEARANCE
+        expectMatchedRules: [R3_STANDARD_TEAM_CLEARANCE]

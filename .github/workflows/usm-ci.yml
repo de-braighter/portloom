@@ -1,0 +1,65 @@
+name: USM v1.0 Skeleton Runtime CI
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "doc/**"
+      - "schemas/v1/doc-portloom.schema.json"
+      - "usm/**"
+      - "docs/usm-architecture/**"
+      - ".github/workflows/usm-ci.yml"
+  pull_request:
+    paths:
+      - "doc/**"
+      - "schemas/v1/doc-portloom.schema.json"
+      - "usm/**"
+      - "docs/usm-architecture/**"
+      - ".github/workflows/usm-ci.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  usm-runtime-and-golden-mission:
+    name: USM v1.0 & @portloom/doc Build, 53-Suite Coverage & Golden Mission Verification (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+          cache: npm
+          cache-dependency-path: |
+            doc/package-lock.json
+            usm/package-lock.json
+
+      - name: Install, build & test @portloom/doc multi-format renderer
+        working-directory: doc
+        run: |
+          npm ci
+          npm run build
+          npm test
+
+      - name: Install USM runtime dependencies
+        working-directory: usm
+        run: npm ci
+
+      - name: Build, run all 53 USM test suites & generate coverage report
+        working-directory: usm
+        run: npm run test:coverage
+
+      - name: Validate RuleLibraries, BackendModules & FrontendModules (Classic + Golden Mission)
+        working-directory: usm
+        run: |
+          node --disable-warning=ExperimentalWarning dist/src/cli.js check ../docs/usm-architecture/examples/governance-core.rules.yaml ../docs/usm-architecture/examples/customer.backend.yaml ../docs/usm-architecture/examples/order.backend.yaml ../docs/usm-architecture/examples/order-cockpit.frontend.yaml ../docs/usm-architecture/examples/golden-mission/customs-governance.rules.yaml ../docs/usm-architecture/examples/golden-mission/customs-mission.backend.yaml ../docs/usm-architecture/examples/golden-mission/customs-cockpit.frontend.yaml
+
+      - name: Execute declarative E2E VerificationSuite (API + Headless MCP Agent)
+        working-directory: usm
+        run: |
+          node --disable-warning=ExperimentalWarning dist/src/cli.js verify ../docs/usm-architecture/examples/orders.e2e.usm.yaml --backend ../docs/usm-architecture/examples/customer.backend.yaml --backend ../docs/usm-architecture/examples/order.backend.yaml --frontend ../docs/usm-architecture/examples/order-cockpit.frontend.yaml

@@ -1,0 +1,51 @@
+openapi: 3.1.0
+info:
+  title: Customers Directory API
+  version: 1.0.0
+paths:
+  /api/customers:
+    get:
+      operationId: searchCustomers
+      parameters:
+        - { name: q, in: query, schema: { type: string } }
+      responses:
+        "200":
+          description: Kundenverzeichnis fuer Lookup-Felder
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/CustomerSummary"
+    post:
+      operationId: createCustomer
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CreateCustomerRequest"
+      responses:
+        "201":
+          description: Kunde angelegt
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CustomerSummary"
+components:
+  schemas:
+    CreateCustomerRequest:
+      type: object
+      required: [displayName]
+      properties:
+        displayName: { type: string, minLength: 2 }
+    CustomerSummary:
+      type: object
+      required: [id, displayName]
+      properties:
+        id: { type: string, format: uuid, readOnly: true }
+        displayName: { type: string }
