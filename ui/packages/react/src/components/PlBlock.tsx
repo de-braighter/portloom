@@ -95,28 +95,11 @@ export function PlBlock({ block, pageContext }: PlBlockProps) {
   const [tableSortField, setTableSortField] = useState<string | undefined>(undefined);
   const [tableSortDirection, setTableSortDirection] = useState<SortDirection>('ASC');
   const [quickFilterValues, setQuickFilterValues] = useState<Record<string, string>>({});
+  const [cardsSearchQuery, setCardsSearchQuery] = useState('');
   const [tableLoading, setTableLoading] = useState(false);
   const [tableError, setTableError] = useState<string | undefined>(undefined);
   const [lookupLabels, setLookupLabels] = useState<Record<string, Record<string, string>>>({});
   const [tableLiveTick, setTableLiveTick] = useState(0);
-
-  // Act / Form state
-  const [submitting, setSubmitting] = useState(false);
-  const [loadingFlowId, setLoadingFlowId] = useState<string | undefined>(undefined);
-  const [formError, setFormError] = useState<string | undefined>(undefined);
-  const [formValues, setFormValues] = useState<Record<string, unknown>>({});
-  const [formFields, setFormFields] = useState<BuiltFormFieldMeta[]>([]);
-  const [mergedCurrencyFields, setMergedCurrencyFields] = useState<Set<string>>(
-    () => new Set(),
-  );
-  const [touchedFields, setTouchedFields] = useState<Record<string, boolean>>({});
-  const [clientErrors, setClientErrors] = useState<Record<string, string>>({});
-  const [serverErrors, setServerErrors] = useState<Record<string, string>>({});
-  const [actDialogOpen, setActDialogOpen] = useState(false);
-  const [actDialogTitle, setActDialogTitle] = useState<string | undefined>(undefined);
-  const [actDialogPresentation, setActDialogPresentation] = useState<'modal' | 'drawer'>('modal');
-  const [modalOperation, setModalOperation] = useState<ResolvedOperation | undefined>(undefined);
-  const [confirmState, setConfirmState] = useState<PendingConfirmState | undefined>(undefined);
 
   const activeOperation = useMemo(
     () => (block.operationId ? safeGetOperation(block.operationId) : undefined),
@@ -138,6 +121,55 @@ export function PlBlock({ block, pageContext }: PlBlockProps) {
     const propCount = Object.keys(activeOperation?.requestSchema?.properties ?? {}).length;
     return propCount === 0;
   }, [block, isOverlayAct, isFlowBarAct, activeOperation]);
+
+  const initialInlineBuiltForm = useMemo(() => {
+    if (
+      block.kind !== 'act' ||
+      isOverlayAct ||
+      isFlowBarAct ||
+      isButtonAct ||
+      !activeOperation?.requestSchema
+    ) {
+      return undefined;
+    }
+    const rawInitial = block.initialFrom ? getPathValue(pageContext, block.initialFrom) : undefined;
+    const initialRecord =
+      rawInitial && typeof rawInitial === 'object' && !Array.isArray(rawInitial)
+        ? (rawInitial as Record<string, unknown>)
+        : undefined;
+    return buildInitialFormState(
+      activeOperation.requestSchemaName,
+      activeOperation.requestSchema,
+      client.manifest,
+      client.openApi,
+      block.fields,
+      initialRecord,
+    );
+    // Only used for synchronous first-render / SSR initialization.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  // Act / Form state
+  const [submitting, setSubmitting] = useState(false);
+  const [loadingFlowId, setLoadingFlowId] = useState<string | undefined>(undefined);
+  const [formError, setFormError] = useState<string | undefined>(undefined);
+  const [formValues, setFormValues] = useState<Record<string, unknown>>(
+    () => initialInlineBuiltForm?.values ?? {},
+  );
+  const [formFields, setFormFields] = useState<BuiltFormFieldMeta[]>(
+    () => initialInlineBuiltForm?.fields ?? [],
+  );
+  const [mergedCurrencyFields, setMergedCurrencyFields] = useState<Set<string>>(
+    () => initialInlineBuiltForm?.mergedCurrencyFields ?? new Set(),
+  );
+  const [touchedFields, setTouchedFields] = useState<Record<string, boolean>>({});
+  const [clientErrors, setClientErrors] = useState<Record<string, string>>({});
+  const [serverErrors, setServerErrors] = useState<Record<string, string>>({});
+  const [actDialogOpen, setActDialogOpen] = useState(false);
+  const [actDialogTitle, setActDialogTitle] = useState<string | undefined>(undefined);
+  const [actDialogPresentation, setActDialogPresentation] = useState<'modal' | 'drawer'>('modal');
+  const [modalOperation, setModalOperation] = useState<ResolvedOperation | undefined>(undefined);
+  const [confirmState, setConfirmState] = useState<PendingConfirmState | undefined>(undefined);
 
   // Load markdown content for content blocks.
   useEffect(() => {
@@ -212,11 +244,11 @@ export function PlBlock({ block, pageContext }: PlBlockProps) {
   const quickFiltersKey = useMemo(() => JSON.stringify(quickFilterValues), [quickFilterValues]);
   const refreshTick = pageHost?.refreshTick ?? 0;
 
-  // Load table/list rows whenever query inputs change.
+  // Load table/list/cards rows whenever query inputs change.
   useEffect(() => {
     if (
       block.kind !== 'view' ||
-      (block.variant !== 'table' && block.variant !== 'list') ||
+      (block.variant !== 'table' && block.variant !== 'list' && block.variant !== 'cards') ||
       !block.operationId ||
       fixedFilterResolution.missing
     ) {
@@ -233,15 +265,30 @@ export function PlBlock({ block, pageContext }: PlBlockProps) {
         filters[k] = v;
       }
     }
+    if (block.variant === 'cards' && cardsSearchQuery.trim()) {
+      const op = safeGetOperation(block.operationId);
+      const filterProps = Object.keys(op?.requestSchema?.properties ?? {});
+      const queryKey = filterProps.includes('query')
+        ? 'query'
+        : filterProps.includes('q')
+          ? 'q'
+          : filterProps.includes('name')
+            ? 'name'
+            : undefined;
+      if (queryKey) {
+        filters[queryKey] = cardsSearchQuery.trim();
+      }
+    }
     const sort = tableSortField
       ? [{ field: tableSortField, direction: tableSortDirection }]
       : undefined;
+    const effectivePageSize = block.variant === 'cards' ? 100 : tableSize;
 
     void (async () => {
       try {
         const resp = await client.search<Record<string, unknown>>(block.operationId!, {
           filters,
-          pagination: { page: tablePage, size: tableSize },
+          pagination: { page: tablePage, size: effectivePageSize },
           sort,
         });
         if (cancelled) {
@@ -279,6 +326,7 @@ export function PlBlock({ block, pageContext }: PlBlockProps) {
     fixedFilterResolution.missing,
     fixedFilterResolution.key,
     quickFiltersKey,
+    cardsSearchQuery,
     tablePage,
     tableSize,
     tableSortField,
@@ -289,11 +337,11 @@ export function PlBlock({ block, pageContext }: PlBlockProps) {
     prefetchLookupLabels,
   ]);
 
-  // Subscribe to live invalidations for table/list blocks.
+  // Subscribe to live invalidations for table/list/cards blocks.
   useEffect(() => {
     if (
       block.kind !== 'view' ||
-      (block.variant !== 'table' && block.variant !== 'list') ||
+      (block.variant !== 'table' && block.variant !== 'list' && block.variant !== 'cards') ||
       !block.operationId
     ) {
       return;
@@ -320,7 +368,11 @@ export function PlBlock({ block, pageContext }: PlBlockProps) {
   }, [block.kind, block.variant, block.schema, block.dataFrom, pageContext, prefetchLookupLabels]);
 
   const initFormForOperation = useCallback(
-    (op: ResolvedOperation, blockOverrides?: Record<string, FieldHint>) => {
+    (
+      op: ResolvedOperation,
+      blockOverrides?: Record<string, FieldHint>,
+      initialRecord?: Record<string, unknown>,
+    ) => {
       if (!op.requestSchema) {
         return;
       }
@@ -330,6 +382,7 @@ export function PlBlock({ block, pageContext }: PlBlockProps) {
         client.manifest,
         client.openApi,
         blockOverrides,
+        initialRecord,
       );
       formValuesRef.current = built.values;
       setFormValues(built.values);
@@ -343,7 +396,22 @@ export function PlBlock({ block, pageContext }: PlBlockProps) {
     [client],
   );
 
-  // Initialize inline form when block renders an inline operation.
+  const initialFromRecord = useMemo<Record<string, unknown> | undefined>(() => {
+    if (!block.initialFrom) {
+      return undefined;
+    }
+    const raw = getPathValue(pageContext, block.initialFrom);
+    return raw && typeof raw === 'object' && !Array.isArray(raw)
+      ? (raw as Record<string, unknown>)
+      : undefined;
+  }, [block.initialFrom, pageContext]);
+
+  const initialFromKey = useMemo(
+    () => (initialFromRecord ? JSON.stringify(initialFromRecord) : ''),
+    [initialFromRecord],
+  );
+
+  // Initialize inline form when block renders an inline operation (and re-sync when initialFrom loads/updates).
   useEffect(() => {
     if (
       block.kind === 'act' &&
@@ -352,9 +420,19 @@ export function PlBlock({ block, pageContext }: PlBlockProps) {
       !isButtonAct &&
       activeOperation?.requestSchema
     ) {
-      initFormForOperation(activeOperation, block.fields);
+      initFormForOperation(activeOperation, block.fields, initialFromRecord);
     }
-  }, [block.kind, block.fields, isOverlayAct, isFlowBarAct, isButtonAct, activeOperation, initFormForOperation]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [
+    block.kind,
+    block.fields,
+    isOverlayAct,
+    isFlowBarAct,
+    isButtonAct,
+    activeOperation,
+    initFormForOperation,
+    initialFromKey,
+  ]);
 
   const pageContextRef = useRef(pageContext);
   pageContextRef.current = pageContext;
@@ -720,6 +798,25 @@ export function PlBlock({ block, pageContext }: PlBlockProps) {
     [formFields, mergedCurrencyFields, formValues],
   );
 
+  const formFieldsRef = useRef(formFields);
+  formFieldsRef.current = formFields;
+
+  const submitCurrentFormValues = useCallback(
+    async (candidateValues: Record<string, unknown>) => {
+      if (!activeOperation) {
+        return;
+      }
+      const validation = validateFormValues(candidateValues, formFieldsRef.current, client.openApi);
+      setClientErrors(validation.errors);
+      if (!validation.valid) {
+        return;
+      }
+      const payload = coerceSchemaValue(candidateValues, activeOperation.requestSchema, client.openApi);
+      await executeOperation(activeOperation, payload, true);
+    },
+    [activeOperation, client.openApi, executeOperation],
+  );
+
   const handleFieldValueChange = useCallback(
     (meta: BuiltFormFieldMeta, nextValue: unknown) => {
       const nextValues = { ...formValuesRef.current, [meta.name]: nextValue };
@@ -742,8 +839,19 @@ export function PlBlock({ block, pageContext }: PlBlockProps) {
         }
         return copy;
       });
+
+      const widget = inferWidgetForSchema(meta.schema, meta.hint);
+      const isDiscreteWidget =
+        widget === 'radio' ||
+        widget === 'radio-cards' ||
+        widget === 'checkbox-cards' ||
+        widget === 'select' ||
+        widget === 'toggle';
+      if (block.autoSubmit && !actDialogOpen && isDiscreteWidget && !errMsg) {
+        void submitCurrentFormValues(nextValues);
+      }
     },
-    [client.openApi],
+    [client.openApi, block.autoSubmit, actDialogOpen, submitCurrentFormValues],
   );
 
   const formValuesRef = useRef(formValues);
@@ -762,8 +870,18 @@ export function PlBlock({ block, pageContext }: PlBlockProps) {
         }
         return copy;
       });
+      const widget = inferWidgetForSchema(meta.schema, meta.hint);
+      const isDiscreteWidget =
+        widget === 'radio' ||
+        widget === 'radio-cards' ||
+        widget === 'checkbox-cards' ||
+        widget === 'select' ||
+        widget === 'toggle';
+      if (block.autoSubmit && !actDialogOpen && !isDiscreteWidget && !errMsg) {
+        void submitCurrentFormValues(formValuesRef.current);
+      }
     },
-    [client.openApi],
+    [client.openApi, block.autoSubmit, actDialogOpen, submitCurrentFormValues],
   );
 
   const revalidateSubTable = useCallback(
@@ -830,9 +948,17 @@ export function PlBlock({ block, pageContext }: PlBlockProps) {
     return visibleFormFields.map((meta) => {
       const widget = inferWidgetForSchema(meta.schema, meta.hint);
       const value = formValues[meta.name];
-      const options: SelectOption[] | undefined = meta.schema.enum?.map((v) => ({
+      const itemEnum =
+        meta.schema.type === 'array' && meta.schema.items
+          ? (resolveSchema(client.openApi, meta.schema.items).schema ?? meta.schema.items).enum
+          : undefined;
+      const enumSource = meta.schema.enum ?? itemEnum;
+      const options: SelectOption[] | undefined = enumSource?.map((v) => ({
         value: v,
         label: humanizeIdentifier(v),
+        description: meta.hint.optionDescriptions?.[v]
+          ? i18n(meta.hint.optionDescriptions[v])
+          : undefined,
       }));
       const serverErr = serverErrors[meta.name];
       const clientErr = clientErrors[meta.name];
@@ -978,6 +1104,7 @@ export function PlBlock({ block, pageContext }: PlBlockProps) {
           }
           currencyOptions={['EUR', 'USD', 'GBP', 'CHF']}
           options={options}
+          exclusiveOption={meta.hint.exclusiveOption}
           error={error}
           readOnly={Boolean(meta.hint.readOnly)}
           required={meta.required}
@@ -1147,8 +1274,10 @@ export function PlBlock({ block, pageContext }: PlBlockProps) {
         );
       }
 
-      if (block.variant === 'list') {
+      if (block.variant === 'list' || block.variant === 'cards') {
+        const isCards = block.variant === 'cards';
         const List = widgetKit.list;
+        const Cards = widgetKit.cards;
         const op = block.operationId ? safeGetOperation(block.operationId) : undefined;
         const schemaName = block.schema ?? op?.responseItemSchemaName ?? op?.responseSchemaName;
         const schema = schemaName ? resolveSchema(client.openApi, schemaName).schema : undefined;
@@ -1167,6 +1296,49 @@ export function PlBlock({ block, pageContext }: PlBlockProps) {
           ) {
             sourceItems = (fromCtx as { items: Array<Record<string, unknown>> }).items;
           }
+        }
+
+        const quickFilters: QuickFilterView[] = isCards
+          ? (block.quickFilters ?? []).map((qf) => {
+              const reqProp = op?.requestSchema?.properties?.[qf] ?? schema?.properties?.[qf];
+              const distinctValues =
+                reqProp?.enum ??
+                [...new Set(sourceItems.map((it) => it[qf]).filter(Boolean).map(String))];
+              const options: SelectOption[] = distinctValues.map((v) => ({
+                value: v,
+                label: humanizeIdentifier(v),
+              }));
+              return {
+                field: qf,
+                label: humanizeIdentifier(qf),
+                options,
+                value: quickFilterValues[qf] ?? '',
+              };
+            })
+          : [];
+
+        let filteredItems = sourceItems;
+        if (isCards && !block.operationId) {
+          const q = cardsSearchQuery.trim().toLowerCase();
+          filteredItems = sourceItems.filter((item) => {
+            for (const [fKey, fVal] of Object.entries(quickFilterValues)) {
+              if (!fVal) continue;
+              const actual = item[fKey];
+              if (Array.isArray(actual)) {
+                if (!actual.map(String).includes(fVal)) return false;
+              } else if (String(actual ?? '') !== fVal) {
+                return false;
+              }
+            }
+            if (q) {
+              const textBlob = Object.values(item)
+                .filter((v) => typeof v === 'string' || typeof v === 'number')
+                .join(' ')
+                .toLowerCase();
+              if (!textBlob.includes(q)) return false;
+            }
+            return true;
+          });
         }
 
         const columnNames =
@@ -1191,7 +1363,7 @@ export function PlBlock({ block, pageContext }: PlBlockProps) {
         const selectedId =
           selectedIdVal !== undefined && selectedIdVal !== null ? String(selectedIdVal) : undefined;
 
-        const rows: TableRowView[] = sourceItems.map((raw) => {
+        const rows: TableRowView[] = filteredItems.map((raw) => {
           const cells: Record<string, TableCellValue> = {};
           for (const col of columnNames) {
             const hint = client.resolveFieldHint(schemaName, col, block.fields);
@@ -1227,6 +1399,34 @@ export function PlBlock({ block, pageContext }: PlBlockProps) {
           Boolean(block.onSelect) ||
           Boolean(block.selectedIdFrom) ||
           Boolean(wsMeta && wsMeta.role === 'list' && block.schema === wsMeta.schema);
+
+        if (isCards && Cards) {
+          return (
+            <Cards
+              title={block.titleKey ? i18n(block.titleKey) : undefined}
+              subtitle={block.subtitleKey ? i18n(block.subtitleKey) : undefined}
+              columns={columns}
+              rows={rows}
+              quickFilters={quickFilters}
+              searchQuery={cardsSearchQuery}
+              loading={block.operationId ? tableLoading : (pageHost?.loading ?? false)}
+              error={block.operationId ? tableError : pageHost?.error}
+              selectable={selectable}
+              onSearchQueryChange={(q) => {
+                setCardsSearchQuery(q);
+                setTablePage(0);
+              }}
+              onQuickFilterChange={(field, value) => {
+                setQuickFilterValues((prev) => ({ ...prev, [field]: value }));
+                setTablePage(0);
+              }}
+              onSelect={handleRowSelection}
+              onRowAction={(row, actionKey) => {
+                void triggerDeclaredAction(actionKey, row.raw);
+              }}
+            />
+          );
+        }
 
         if (List) {
           return (
@@ -1434,17 +1634,19 @@ export function PlBlock({ block, pageContext }: PlBlockProps) {
           {formFields.length > 0 && (
             <form onSubmit={(e) => void handleSubmitForm(e, activeOperation)} noValidate>
               {renderFormFields(activeOperation)}
-              <div className="pl-act-actions mt-3">
-                <Button
-                  label={block.submitLabelKey ? i18n(block.submitLabelKey) : 'Submit'}
-                  tone={block.tone ?? 'primary'}
-                  variant="solid"
-                  type="submit"
-                  disabled={submitting}
-                  loading={submitting}
-                  operationId={block.operationId}
-                />
-              </div>
+              {(!block.autoSubmit || Boolean(block.submitLabelKey)) && (
+                <div className="pl-act-actions mt-3">
+                  <Button
+                    label={block.submitLabelKey ? i18n(block.submitLabelKey) : 'Submit'}
+                    tone={block.tone ?? 'primary'}
+                    variant="solid"
+                    type="submit"
+                    disabled={submitting}
+                    loading={submitting}
+                    operationId={block.operationId}
+                  />
+                </div>
+              )}
             </form>
           )}
         </div>

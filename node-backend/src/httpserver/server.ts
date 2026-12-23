@@ -37,9 +37,53 @@ interface CompiledRoute {
 }
 
 export interface ServerConfig {
+  basePath?: string;
   openApiPath?: string;
   corsOrigin?: string;
   security?: SecurityConfig;
+}
+
+export interface BinaryResponsePayload {
+  readonly dataBytes: Uint8Array | Buffer | string;
+  readonly contentType?: string;
+  readonly filename?: string;
+}
+
+function normalizeBasePath(raw?: string): string {
+  if (!raw || raw.trim() === "" || raw.trim() === "/") {
+    return "";
+  }
+  const trimmed = raw.trim().replace(/\/+$/, "");
+  return trimmed.startsWith("/") ? trimmed : `/${trimmed}`;
+}
+
+function isBinaryResponsePayload(value: unknown): value is BinaryResponsePayload {
+  if (!isRecord(value)) {
+    return false;
+  }
+  return (
+    value.dataBytes instanceof Uint8Array ||
+    Buffer.isBuffer(value.dataBytes) ||
+    typeof value.dataBytes === "string"
+  );
+}
+
+function sanitizeAttachmentFilename(raw: string): string {
+  const cleaned = raw.replace(/[\r\n"\\/]+/g, "_").trim();
+  return cleaned || "download.bin";
+}
+
+function inferBinaryOperationContentType(op: PathOperation): string | undefined {
+  const responses = isRecord(op.rawOperation.responses) ? op.rawOperation.responses : null;
+  const statusObj = responses && isRecord(responses[String(op.successStatus)])
+    ? (responses[String(op.successStatus)] as Record<string, unknown>)
+    : null;
+  const content = statusObj && isRecord(statusObj.content) ? statusObj.content : null;
+  if (!content) {
+    return undefined;
+  }
+  const firstKey = Object.keys(content)[0];
+  return firstKey || undefined;
 }
 
 export const MAX_REQUEST_BODY_BYTES = 10 * 1024 * 1024;
@@ -51,6 +95,7 @@ export const MAX_REQUEST_BODY_BYTES = 10 * 1024 * 1024;
 export class PortloomHttpServer {
   private readonly engine: Engine;
   private readonly auth: Authenticator;
+  private readonly basePath: string;
   private readonly openApiPath: string;
   private readonly corsOrigin: string;
   private readonly sanitizedOpenApi: string;
@@ -58,6 +103,7 @@ export class PortloomHttpServer {
 
   public constructor(engine: Engine, cfg: ServerConfig = {}) {
     this.engine = engine;
+    this.basePath = normalizeBasePath(cfg.basePath);
     this.openApiPath = cfg.openApiPath || "/openapi.json";
     this.corsOrigin = cfg.corsOrigin || "http://localhost:4200";
     this.auth = new Authenticator(
@@ -81,6 +127,17 @@ export class PortloomHttpServer {
 
   public get securityEnabled(): boolean {
     return this.auth.enabled;
+  }
+
+  public matchesRequest(method: string, pathname: string): boolean {
+    const upper = method.toUpperCase();
+    if (upper === "OPTIONS") {
+      if (!this.basePath) {
+        return true;
+      }
+      return pathname === this.basePath || pathname.startsWith(`${this.basePath}/`);
+    }
+    return this.matchRoute(upper, pathname) !== null;
   }
 
   public async authenticateScopes(
@@ -132,6 +189,9 @@ export class PortloomHttpServer {
     for (const [k, v] of Object.entries(corsHeaders)) {
       merged.set(k, v);
     }
+    if (merged.has("content-disposition")) {
+      merged.set("access-control-expose-headers", "ETag, Content-Disposition");
+    }
     return new Response(response.body, {
       status: response.status,
       statusText: response.statusText,
@@ -143,7 +203,17 @@ export class PortloomHttpServer {
     method: string,
     pathname: string,
   ): { route: CompiledRoute; params: Record<string, string> } | null {
-    const pathSegments = splitPathSegments(pathname);
+    let localPath = pathname;
+    if (this.basePath) {
+      if (pathname === this.basePath) {
+        localPath = "/";
+      } else if (pathname.startsWith(`${this.basePath}/`)) {
+        localPath = pathname.slice(this.basePath.length);
+      } else {
+        return null;
+      }
+    }
+    const pathSegments = splitPathSegments(localPath);
     for (const route of this.routes) {
       if (route.method !== method || route.segments.length !== pathSegments.length) {
         continue;
@@ -251,6 +321,42 @@ export class PortloomHttpServer {
     if (!sl) {
       return createProblemResponse(createNotFoundError("slice", op.binding.flow.slice));
     }
+
+    if (res.outOverrideValue !== undefined) {
+      if (res.outOverrideValue instanceof Uint8Array || Buffer.isBuffer(res.outOverrideValue)) {
+        const rawBytes = new Uint8Array(res.outOverrideValue);
+        return new Response(rawBytes, {
+          status: op.successStatus,
+          headers: {
+            "content-type": inferBinaryOperationContentType(op) ?? "application/octet-stream",
+            etag: `"${res.version}"`,
+          },
+        });
+      }
+      if (isBinaryResponsePayload(res.outOverrideValue)) {
+        const rawBytes =
+          typeof res.outOverrideValue.dataBytes === "string"
+            ? new Uint8Array(Buffer.from(res.outOverrideValue.dataBytes, "base64"))
+            : new Uint8Array(res.outOverrideValue.dataBytes);
+        const headers: Record<string, string> = {
+          "content-type":
+            res.outOverrideValue.contentType ??
+            inferBinaryOperationContentType(op) ??
+            "application/octet-stream",
+          etag: `"${res.version}"`,
+        };
+        if (res.outOverrideValue.filename) {
+          headers["content-disposition"] =
+            `attachment; filename="${sanitizeAttachmentFilename(res.outOverrideValue.filename)}"`;
+        }
+        return new Response(rawBytes, {
+          status: op.successStatus,
+          headers,
+        });
+      }
+      return jsonResponse(op.successStatus, res.outOverrideValue, { etag: `"${res.version}"` });
+    }
+
     const body = sl.http
       ? res.value
       : mapDomainToWire(
@@ -311,11 +417,17 @@ export async function listenFetchServer(
   };
 }
 
-async function dispatchNodeRequest(
+export interface DispatchNodeRequestOptions {
+  readonly maxBodyBytes?: number;
+}
+
+export async function dispatchNodeRequest(
   fetchHandler: (req: Request) => Promise<Response>,
   nodeReq: IncomingMessage,
   nodeRes: ServerResponse,
+  options?: DispatchNodeRequestOptions,
 ): Promise<void> {
+  const maxBodyBytes = options?.maxBodyBytes ?? MAX_REQUEST_BODY_BYTES;
   try {
     const method = (nodeReq.method ?? "GET").toUpperCase();
     const hostHeader = nodeReq.headers.host ?? "127.0.0.1";
@@ -333,16 +445,27 @@ async function dispatchNodeRequest(
 
     const init: RequestInit = { method, headers };
     if (method !== "GET" && method !== "HEAD") {
-      enforceContentLengthHeader(headers.get("content-length"));
+      const contentLengthLimitExceeded = checkContentLengthExceeds(
+        headers.get("content-length"),
+        maxBodyBytes,
+      );
       const chunks: Buffer[] = [];
       let totalBytes = 0;
+      let exceededBodyCap = contentLengthLimitExceeded;
       for await (const chunk of nodeReq) {
         const buf = typeof chunk === "string" ? Buffer.from(chunk) : chunk;
         totalBytes += buf.length;
         if (totalBytes > MAX_REQUEST_BODY_BYTES) {
-          throw createPayloadTooLargeError(MAX_REQUEST_BODY_BYTES);
+          throw createPayloadTooLargeError(maxBodyBytes);
         }
-        chunks.push(buf);
+        if (totalBytes > maxBodyBytes) {
+          exceededBodyCap = true;
+        } else if (!exceededBodyCap) {
+          chunks.push(buf);
+        }
+      }
+      if (exceededBodyCap) {
+        throw createPayloadTooLargeError(maxBodyBytes);
       }
       if (chunks.length > 0) {
         init.body = Buffer.concat(chunks);
@@ -434,8 +557,8 @@ function parseSearchRequest(
   return { filters, page, size, sort };
 }
 
-function enforceContentLengthHeader(rawHeader: string | null): void {
-  if (rawHeader === null || rawHeader.trim() === "") return;
+function checkContentLengthExceeds(rawHeader: string | null, limitBytes: number): boolean {
+  if (rawHeader === null || rawHeader.trim() === "") return false;
   const trimmed = rawHeader.trim();
   if (!/^\d+$/.test(trimmed)) {
     throw createFieldValidationError("request", "Content-Length", "must be a valid non-negative integer");
@@ -445,6 +568,13 @@ function enforceContentLengthHeader(rawHeader: string | null): void {
     throw createFieldValidationError("request", "Content-Length", "must be a valid non-negative integer");
   }
   if (len > MAX_REQUEST_BODY_BYTES) {
+    throw createPayloadTooLargeError(limitBytes);
+  }
+  return len > limitBytes;
+}
+
+function enforceContentLengthHeader(rawHeader: string | null): void {
+  if (checkContentLengthExceeds(rawHeader, MAX_REQUEST_BODY_BYTES)) {
     throw createPayloadTooLargeError(MAX_REQUEST_BODY_BYTES);
   }
 }
@@ -481,6 +611,9 @@ function splitPathSegments(pathname: string): string[] {
 }
 
 function buildCorsHeaders(request: Request, corsOrigin: string): Record<string, string> {
+  if (corsOrigin === "none" || corsOrigin === "same-origin") {
+    return {};
+  }
   const origin = request.headers.get("origin") ?? "";
   let allowOrigin = "";
   if (corsOrigin === "*") {

@@ -323,6 +323,10 @@ export function resolveEffectiveFieldHint(
       globalHint?.tones || localHint?.tones
         ? { ...globalHint?.tones, ...localHint?.tones }
         : undefined,
+    optionDescriptions:
+      globalHint?.optionDescriptions || localHint?.optionDescriptions
+        ? { ...globalHint?.optionDescriptions, ...localHint?.optionDescriptions }
+        : undefined,
     lookup: localHint?.lookup ?? globalHint?.lookup,
   };
 }
@@ -350,6 +354,9 @@ export function inferWidgetForSchema(
     return 'number';
   }
   if (primaryType === 'array') {
+    if (schema.items?.enum && schema.items.enum.length > 0) {
+      return 'checkbox-cards';
+    }
     return 'sub-table';
   }
   if (primaryType === 'string') {

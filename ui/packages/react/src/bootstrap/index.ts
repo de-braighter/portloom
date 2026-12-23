@@ -10,6 +10,7 @@ import {
   BsToast,
 } from './widgets-core.js';
 import {
+  BsCards,
   BsDetail,
   BsField,
   BsFlowBar,
@@ -28,6 +29,7 @@ export const bootstrapWidgetKit: WidgetKit = {
   content: BsContent,
   table: BsTable,
   list: BsList,
+  cards: BsCards,
   detail: BsDetail,
   kpi: BsKpi,
   field: BsField,

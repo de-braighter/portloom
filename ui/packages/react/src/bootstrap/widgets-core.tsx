@@ -243,6 +243,7 @@ export function BsShell({
   pageKey,
   pageState,
   title,
+  stepper,
   nav,
   showcase,
   main,
@@ -250,6 +251,24 @@ export function BsShell({
   slotNames,
   renderSlot,
 }: ShellWidgetProps) {
+  const stepperNode = stepper ? (
+    <nav className="d-flex flex-wrap gap-2 mb-3" aria-label="Wizard steps" data-pl-stepper="true">
+      {stepper.items.map((item) => (
+        <button
+          key={item.state}
+          type="button"
+          className={`btn btn-sm ${item.active ? 'btn-primary' : 'btn-outline-secondary'}`}
+          disabled={!item.enabled}
+          aria-current={item.active ? 'step' : undefined}
+          data-pl-step={item.state}
+          onClick={() => stepper.onSelectState(item.state)}
+        >
+          {item.badge && <span className="me-1 fw-bold">{item.badge}</span>}
+          {item.label}
+        </button>
+      ))}
+    </nav>
+  ) : null;
   const hasSlot = (name: string) => Boolean(slotNames?.includes(name));
   const hasLeft = hasSlot('leftRail');
   const hasRight = hasSlot('rightGate');
@@ -403,6 +422,7 @@ export function BsShell({
               <h1 className="h3 fw-bold mb-0">{title}</h1>
             </header>
           )}
+          {stepperNode}
           <div className="d-flex flex-column gap-4">{main}</div>
         </main>
       </div>

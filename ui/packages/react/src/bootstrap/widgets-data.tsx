@@ -1,5 +1,7 @@
 import { useEffect, useRef, useState, type ChangeEvent, type MouseEvent } from 'react';
+import { applyExclusiveCheckboxToggle } from '../form-engine.js';
 import type {
+  CardsWidgetProps,
   DetailWidgetProps,
   FieldWidgetProps,
   FlowBarWidgetProps,
@@ -652,6 +654,7 @@ export function BsField(props: FieldWidgetProps) {
     onCurrencyChange,
     currencyOptions,
     options,
+    exclusiveOption,
     error,
     readOnly,
     required,
@@ -808,26 +811,76 @@ export function BsField(props: FieldWidgetProps) {
             </option>
           ))}
         </select>
-      ) : widget === 'radio' ? (
+      ) : widget === 'radio' || widget === 'radio-cards' ? (
         <div className="d-flex flex-wrap gap-3">
           {(options ?? []).map((opt) => (
-            <div key={opt.value} className="form-check">
-              <input
-                type="radio"
-                className="form-check-input"
-                aria-invalid={error ? 'true' : undefined}
-                id={`${fieldId}-${opt.value}`}
-                name={name}
-                value={opt.value}
-                checked={strValue === opt.value}
-                onChange={() => onChange(opt.value)}
-                onBlur={onBlur}
-              />
-              <label className="form-check-label" htmlFor={`${fieldId}-${opt.value}`}>
-                {opt.label}
-              </label>
+            <div
+              key={opt.value}
+              className={
+                widget === 'radio-cards'
+                  ? `card p-3 ${strValue === opt.value ? 'border-primary shadow-sm' : ''}`
+                  : 'form-check'
+              }
+            >
+              <div className={widget === 'radio-cards' ? 'form-check mb-0' : undefined}>
+                <input
+                  type="radio"
+                  className="form-check-input"
+                  aria-invalid={error ? 'true' : undefined}
+                  id={`${fieldId}-${opt.value}`}
+                  name={name}
+                  value={opt.value}
+                  checked={strValue === opt.value}
+                  onChange={() => onChange(opt.value)}
+                  onBlur={onBlur}
+                />
+                <label className="form-check-label fw-medium" htmlFor={`${fieldId}-${opt.value}`}>
+                  {opt.label}
+                  {opt.description && (
+                    <span className="d-block small text-body-secondary fw-normal">
+                      {opt.description}
+                    </span>
+                  )}
+                </label>
+              </div>
             </div>
           ))}
+        </div>
+      ) : widget === 'checkbox-cards' ? (
+        <div className="d-flex flex-wrap gap-3">
+          {(options ?? []).map((opt) => {
+            const currentArray = Array.isArray(value) ? value.map(String) : [];
+            const isChecked = currentArray.includes(opt.value);
+            return (
+              <div
+                key={opt.value}
+                className={`card p-3 ${isChecked ? 'border-primary shadow-sm' : ''}`}
+              >
+                <div className="form-check mb-0">
+                  <input
+                    type="checkbox"
+                    className="form-check-input"
+                    aria-invalid={error ? 'true' : undefined}
+                    id={`${fieldId}-${opt.value}`}
+                    value={opt.value}
+                    checked={isChecked}
+                    onChange={() =>
+                      onChange(applyExclusiveCheckboxToggle(currentArray, opt.value, exclusiveOption))
+                    }
+                    onBlur={onBlur}
+                  />
+                  <label className="form-check-label fw-medium" htmlFor={`${fieldId}-${opt.value}`}>
+                    {opt.label}
+                    {opt.description && (
+                      <span className="d-block small text-body-secondary fw-normal">
+                        {opt.description}
+                      </span>
+                    )}
+                  </label>
+                </div>
+              </div>
+            );
+          })}
         </div>
       ) : widget === 'currency' && onCurrencyChange ? (
         <div className="input-group has-validation">
@@ -1027,5 +1080,122 @@ export function BsField(props: FieldWidgetProps) {
         </div>
       )}
     </div>
+  );
+}
+
+export function BsCards({
+  title,
+  subtitle,
+  columns,
+  rows,
+  quickFilters,
+  searchQuery,
+  loading,
+  error,
+  selectable,
+  onSearchQueryChange,
+  onQuickFilterChange,
+  onSelect,
+  onRowAction,
+}: CardsWidgetProps) {
+  return (
+    <section data-pl-cards="true">
+      {(title || subtitle) && (
+        <header className="mb-3">
+          {title && <h2 className="h5 fw-semibold mb-1">{title}</h2>}
+          {subtitle && <p className="text-body-secondary small mb-0">{subtitle}</p>}
+        </header>
+      )}
+      <div className="d-flex flex-wrap gap-2 mb-3">
+        <input
+          type="search"
+          className="form-control form-control-sm"
+          style={{ maxWidth: '18rem' }}
+          placeholder="Filter items…"
+          aria-label="Filter items"
+          value={searchQuery}
+          onChange={(e) => onSearchQueryChange(e.target.value)}
+        />
+        {quickFilters.map((qf) => (
+          <select
+            key={qf.field}
+            className="form-select form-select-sm"
+            style={{ maxWidth: '14rem' }}
+            aria-label={qf.label}
+            value={qf.value}
+            onChange={(e) => onQuickFilterChange(qf.field, e.target.value)}
+          >
+            <option value="">All {qf.label}</option>
+            {qf.options.map((opt) => (
+              <option key={opt.value} value={opt.value}>
+                {opt.label}
+              </option>
+            ))}
+          </select>
+        ))}
+      </div>
+      {error && (
+        <div className="alert alert-danger" role="alert">
+          {error}
+        </div>
+      )}
+      {loading && <div className="text-body-secondary small mb-2">Loading…</div>}
+      <div className="row g-3">
+        {rows.map((row, idx) => {
+          const primaryCol = columns[0];
+          const restCols = columns.slice(1);
+          return (
+            <div key={row.id ?? idx} className="col-12 col-md-6 col-xl-4">
+              <div
+                className={`card h-100 shadow-sm ${row.selected ? 'border-primary' : ''}`}
+                role={selectable ? 'button' : undefined}
+                tabIndex={selectable ? 0 : undefined}
+                data-pl-card-id={row.id}
+                onClick={() => {
+                  if (selectable) onSelect(row);
+                }}
+                onKeyDown={(e) => {
+                  if (selectable && (e.key === 'Enter' || e.key === ' ')) {
+                    e.preventDefault();
+                    onSelect(row);
+                  }
+                }}
+              >
+                <div className="card-body d-flex flex-column gap-2">
+                  {primaryCol && (
+                    <h3 className="h6 fw-bold mb-0">
+                      {row.cells[primaryCol.key]?.display ?? row.id}
+                    </h3>
+                  )}
+                  {restCols.map((col) => (
+                    <div key={col.key} className="small text-body-secondary">
+                      <span className="fw-medium">{col.label}: </span>
+                      <span>{row.cells[col.key]?.display ?? '—'}</span>
+                    </div>
+                  ))}
+                  {row.actions && row.actions.length > 0 && (
+                    <div className="mt-auto pt-2 d-flex flex-wrap gap-2">
+                      {row.actions.map((act) => (
+                        <button
+                          key={act.key}
+                          type="button"
+                          className={bsButtonClass(act.tone, 'outline')}
+                          onClick={(e: MouseEvent<HTMLButtonElement>) => {
+                            e.stopPropagation();
+                            onRowAction?.(row, act.key);
+                          }}
+                        >
+                          {act.label}
+                        </button>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              </div>
+            </div>
+          );
+        })}
+      </div>
+    </section>
   );
 }

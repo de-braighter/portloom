@@ -51,6 +51,41 @@ function extractAllowedFlows(data: unknown): string[] | undefined {
   return undefined;
 }
 
+function parseContentDispositionFilename(header: string | null): string | undefined {
+  if (!header) {
+    return undefined;
+  }
+  const utf8Match = /filename\*=UTF-8''([^;\s]+)/i.exec(header);
+  if (utf8Match?.[1]) {
+    try {
+      return decodeURIComponent(utf8Match[1]);
+    } catch {
+      return utf8Match[1];
+    }
+  }
+  const quotedMatch = /filename="([^"]+)"/i.exec(header);
+  if (quotedMatch?.[1]) {
+    return quotedMatch[1];
+  }
+  const plainMatch = /filename=([^;\s]+)/i.exec(header);
+  return plainMatch?.[1];
+}
+
+function isBinaryResponse(contentType: string, contentDisposition: string | null): boolean {
+  const lower = contentType.toLowerCase();
+  if (contentDisposition?.toLowerCase().includes('attachment')) {
+    return !lower.includes('json');
+  }
+  return (
+    lower.includes('application/zip') ||
+    lower.includes('application/octet-stream') ||
+    lower.includes('application/pdf') ||
+    lower.startsWith('image/') ||
+    lower.startsWith('audio/') ||
+    lower.startsWith('video/')
+  );
+}
+
 export class HttpTransportAdapter implements TransportAdapter {
   readonly kind = 'http' as const;
   private readonly baseUrl: string;
@@ -81,7 +116,7 @@ export class HttpTransportAdapter implements TransportAdapter {
     }
 
     const headers: Record<string, string> = {
-      Accept: 'application/json, application/problem+json',
+      Accept: 'application/json, application/problem+json, application/octet-stream, */*;q=0.8',
       ...this.defaultHeaders,
       ...request.headers,
     };
@@ -109,10 +144,18 @@ export class HttpTransportAdapter implements TransportAdapter {
     });
 
     const contentType = response.headers.get('content-type') ?? '';
+    const contentDisposition = response.headers.get('content-disposition');
     let payload: unknown = undefined;
     if (response.status !== 204) {
       if (contentType.includes('json')) {
         payload = await response.json();
+      } else if (response.ok && isBinaryResponse(contentType, contentDisposition)) {
+        const buffer = await response.arrayBuffer();
+        payload = {
+          blobBytes: new Uint8Array(buffer),
+          contentType: contentType || 'application/octet-stream',
+          filename: parseContentDispositionFilename(contentDisposition),
+        };
       } else {
         const text = await response.text();
         payload = text.length > 0 ? text : undefined;
