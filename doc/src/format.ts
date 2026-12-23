@@ -7,17 +7,32 @@ export const MONEY_DIGITS = 2;
  * 1.005 becomes 1.01, although its binary value lies just below.
  */
 export function rounded(v: number, digits: number): number {
+  if (!Number.isFinite(v)) return v;
   const shortest = String(Math.abs(v));
-  if (!Number.isFinite(v) || shortest.includes("e")) return Number(v.toFixed(digits));
-  return Math.sign(v) * Number(`${Math.round(Number(`${shortest}e${digits}`))}e-${digits}`);
+  // A number that prints with an exponent is below any decimal that is kept, or too large to hold one.
+  if (shortest.includes("e")) return Math.abs(v) < 1 ? 0 : v;
+  const scaled = Number(`${shortest}e${digits}`);
+  if (scaled >= MOST_EXACT) return v;
+  const answer = Math.sign(v) * Number(`${Math.round(scaled)}e-${digits}`);
+  return answer === 0 ? 0 : answer; // never -0, which would show as -0.00
+}
+/** From here on a number no longer holds every integer, so its decimals cannot be rounded. */
+const MOST_EXACT = 2 ** 53;
+const DAY = /^(\d{4})-(\d\d)-(\d\d)(?:T.*)?$/;
+/** The day as the text writes it. A time after it is left out, so no time zone moves the day; a day that no calendar holds is refused. */
+function dayOf(text: string): Date {
+  const [, year, month, day] = DAY.exec(text) ?? [];
+  const d = new Date(Date.UTC(Number(year), Number(month) - 1, Number(day)));
+  if (year === undefined || d.toISOString().slice(0, 10) !== `${year}-${month}-${day}`) throw new Error(`"${text}" is not a date`);
+  return d;
 }
 export function infer(v: unknown, format?: Format): Cell {
   if (typeof v === "string" && (format === "date" || (!format && /^\d{4}-\d\d-\d\d$/.test(v)))) {
-    const d = new Date(v);
-    if (Number.isNaN(d.getTime())) throw new Error(`"${v}" is not a date`);
-    return { value: d, format: "date" };
+    return { value: dayOf(v), format: "date" };
   }
   if (v instanceof Date) return { value: v, format: "date" };
+  if (format === "date" && v !== undefined) throw new Error(`format "date" needs a day as YYYY-MM-DD, not ${JSON.stringify(v)}`);
+  if (typeof v === "number" && !Number.isFinite(v)) throw new Error(`${String(v)} is not a number that can be shown`);
   if (v !== undefined && typeof v === "object") throw new Error("an object or a list cannot be shown as a value");
   if (format && ["number", "int", "money", "percent"].includes(format) && v !== undefined && typeof v !== "number")
     throw new Error(`format "${format}" needs a number, not "${String(v)}"`);

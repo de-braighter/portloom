@@ -275,10 +275,7 @@
         "font": {
           "type": "string"
         },
-        "size": {
-          "type": "number",
-          "exclusiveMinimum": 0
-        },
+        "size": { "type": "number", "minimum": 4, "maximum": 72 },
         "color": {
           "type": "string",
           "pattern": "^[0-9A-Fa-f]{6}$"

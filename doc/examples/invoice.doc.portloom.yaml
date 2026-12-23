@@ -21,6 +21,6 @@ body:
     sum: Amount
   - fields:
       VAT: vat | percent
-      Amount due: sum(lines, quantity * price) * (1 + vat) | money
+      Amount due: sum(lines, round(quantity * price, 2)) * (1 + vat) | money
   - if: discount > 0
     text: Pay within 10 days and deduct *{discount | percent}*.

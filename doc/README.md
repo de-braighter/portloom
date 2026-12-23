@@ -47,18 +47,22 @@ body:
 | `if`, `each`, `align` | Apply to any block; `align` to text and images. |
 
 Formats are `text`, `number`, `int`, `money`, `percent` and `date`. ISO dates, alignment and column widths need no hint.
+A day is a text `YYYY-MM-DD`. A time after it is left out, so no time zone moves the day, and a day that no calendar holds, such as 30 February, is refused.
 
 ## The core and what lies beyond it
 
 The **core** of a definition is structure: blocks, paths into the data, formats, and comparisons for `if`. It computes no value.
 A host that has a place for computation uses the core alone: its rules or queries compute each amount, exactly and once, and the document shows it.
-`build(source, data, theme, { expressions: Expressions.core })` refuses a definition that computes, and names the place.
+`build(source, data, theme, { expressions: Expressions.core })` refuses a definition that computes, and names the place. It reads the whole definition for that, also a branch that the data at hand does not reach, so a host can judge a definition when it is stored.
+A format still shapes a value in the core: `money` rounds to the cent.
 
 Beyond the core, for data that nothing else computes, an expression may use `+ - * /`, `sum(list, expression)`, `count(list)` and `round(value, digits)`, and a table may `sum` a column. Only these become live formulas in Excel.
 
 Money is exact to the cent in both. A value of the format `money` is rounded to two decimals, half away from zero, when the model is built.
-A computed total adds the rounded amounts, so it equals the sum of the lines that a reader sees, and Excel's `ROUND` and `SUM` give the same.
-In `sum(list, expression)` a row without a value adds nothing, as an empty cell does in a total; a text there is refused.
+A table's `sum` adds the rounded amounts, so it equals the sum of the lines that a reader sees, and Excel's `ROUND` and `SUM` give the same.
+A column that computes reads a `money` column of its row as that column shows it: a quantity of 100 at a price shown as 1.01 gives 101.00, in Word, PDF and the sheet's formula.
+`sum(list, expression)` adds exact values. To equal a table's total it must round each line itself, as `sum(lines, round(quantity * price, 2))` does.
+In `sum(list, expression)` a row whose value is null adds nothing, as an empty cell does in a total; a text there is refused. A row that lacks the key is refused, unless the data around the list holds that name.
 
 ## Use it from code
 
@@ -74,7 +78,7 @@ const wire = JSON.stringify(jsonOf(model));                // the model for a re
 
 ## A port in another language
 
-[`conformance/cases.json`](conformance/cases.json) holds 44 cases: a definition, its data, theme and images, and the model or the refusal that this package answers.
+[`conformance/cases.json`](conformance/cases.json) holds 62 cases: a definition, its data, theme and images, and the model or the refusal that this package answers.
 A port passes when it answers every case with `"core": true` alike, value for value and message for message. A case that computes holds, as `coreError`, the refusal of a port that knows the core alone.
 `npm run conformance` writes the file again; the tests fail while it differs, so a change of behaviour shows as a diff.
 

@@ -188,6 +188,36 @@ describe("renderers", () => {
   });
 });
 
+describe("review of 2026-12-23", () => {
+  it("rounds without NaN, without -0 and without a wrong cent on a large number", () => {
+    assert.equal(rounded(1e19, MONEY_DIGITS), 1e19);
+    assert.equal(rounded(123456789012345.67, MONEY_DIGITS), 123456789012345.67);
+    assert.ok(Object.is(rounded(-0.004, MONEY_DIGITS), 0));
+    assert.equal(rounded(1e-9, MONEY_DIGITS), 0);
+    assert.equal(rounded(-1.005, MONEY_DIGITS), -1.01);
+  });
+  it("computes an amount from the price that the row shows, as the sheet's formula does", async () => {
+    const built = doc({ body: [{ table: "l", columns: { Qty: "q", Price: "p | money", Amount: "q * p | money" }, sum: "Amount" }], data: { l: [{ q: 100, p: 1.005 }, { q: 3, p: 0.335 }] } });
+    const table = built.blocks[0];
+    assert.ok(table?.kind === "table");
+    assert.deepEqual(table.rows.map((r) => r[2]?.value), [101, 1.02]);
+    assert.equal(table.totals?.[2]?.value, 102.02);
+    const sheet = (await sheets(await renderXlsx(built))).worksheets[0];
+    assert.deepEqual([sheet?.getCell("B2").value, (sheet?.getCell("C2").value as ExcelJS.CellFormulaValue).formula], [1.01, "ROUND(A2*B2,2)"]);
+  });
+  it("refuses in the core a computation that the data does not reach", () => {
+    const core = (body: unknown, data: Record<string, unknown>) => () => build({ yaml: { title: "T", body }, image }, data, undefined, { expressions: Expressions.core });
+    assert.throws(core([{ if: "a == 2", text: "{b * 2}" }], { a: 1, b: 2 }), /body\[1\]: expression "b \* 2": the core computes no value/);
+    assert.throws(core([{ each: "l", body: ["x", { fields: { A: "sum(l, v)" } }] }], { l: [] }), /body\[1\]\.body\[2\]: expression "sum\(l, v\)"/);
+    assert.doesNotThrow(core([{ if: "a == 2", text: "{b}" }], { a: 1 }));
+  });
+  it("takes a day as it is written and refuses one that no calendar holds", () => {
+    const day = (d: unknown) => { const b = doc({ body: [{ fields: { D: "d | date" } }], data: { d } }).blocks[0]; return b?.kind === "fields" ? b.rows[0]?.cell.value : undefined; };
+    assert.deepEqual(day("2026-12-21T00:30:00+01:00"), new Date("2026-12-21T00:00:00Z"));
+    for (const bad of ["2026-02-30", "2026-02-29", "2026-13-01", "21.12.2026", 45000, true]) assert.throws(() => day(bad), /is not a date|needs a day/, String(bad));
+  });
+});
+
 describe("cli", () => {
   const run = (...args: string[]) => spawnSync(process.execPath, [at("../src/cli.ts"), ...args], { encoding: "utf8" });
   it("writes one file per format", () => {

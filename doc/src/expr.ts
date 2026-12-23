@@ -6,7 +6,8 @@ export type Expr =
   | { t: "path"; p: string }
   | { t: "bin"; op: string; l: Expr; r: Expr }
   | { t: "call"; fn: string; args: Expr[] };
-export type Scope = { vars: Record<string, unknown>; parent?: Scope };
+/** `shown` holds, by path, what a table's row already shows: a later column computes from it, as the sheet's formula does. */
+export type Scope = { vars: Record<string, unknown>; parent?: Scope; shown?: ReadonlyMap<string, unknown> };
 const FORMATS: Format[] = ["text", "number", "int", "money", "percent", "date"];
 const LEVEL: Record<string, number> = { "==": 1, "!=": 1, "<": 1, ">": 1, "<=": 1, ">=": 1, "+": 2, "-": 2, "*": 3, "/": 3 };
 
@@ -62,6 +63,7 @@ export function computes(e: Expr): boolean {
 }
 
 function lookup(path: string, scope: Scope): unknown {
+  if (scope.shown?.has(path)) return scope.shown.get(path);
   const [head = "", ...rest] = path.split(".");
   let s: Scope | undefined = scope;
   while (s && !Object.hasOwn(s.vars, head)) s = s.parent;

@@ -7,6 +7,10 @@ export const DEFAULT_THEME: Theme = { font: "Arial", size: 10, color: "1F3A5F", 
 const DEFAULT_FOOTER = "| {page} / {pages}";
 const LAYOUT = ["page", "header", "footer"];
 const SIGNS = ["group", "decimal"] as const;
+/** The font sizes in points that a page can still set. */
+const SMALLEST_SIZE = 4, LARGEST_SIZE = 72;
+/** Width and height in mm. */
+const PAPER = { A4: [210, 297], LETTER: [215.9, 279.4] } as const;
 /** A YAML file and the loader for the images beside it. */
 export type Source = { yaml: unknown; image: (path: string) => Image };
 /** `band` is set while a header or footer is built: only there {page} and {pages} exist. */
@@ -35,6 +39,45 @@ const at = <T>(where: string, run: () => T): T => {
   }
 };
 
+const CORE_SUM = "sum: the core computes no value, so the data must hold the total; name it in totals";
+/**
+ * Refuses a definition that computes, without its data: a branch that this data does not reach is checked too,
+ * so a host can judge a definition when it is stored. It names the place as the build does.
+ */
+function refuseComputation(own: Map_, theme: Map_) {
+  const ctx = { expressions: Expressions.core } as Ctx; // read() needs the profile alone
+  const expression = (source: unknown) => { read(String(source), ctx); };
+  const filled = (source: unknown) => { for (const [, inner] of String(source).matchAll(/\{([^}]*)\}/g)) expression(inner); };
+  const value = (source: unknown) => (String(source).includes("{") ? filled(source) : expression(source));
+  const values = (v: unknown) => { if (isMap(v) || Array.isArray(v)) for (const [, source] of named(v)) value(source); };
+  const listed = (body: unknown, where: string) => (Array.isArray(body) ? body : [body]).forEach((item, i) => at(`${where}[${i + 1}]`, () => one(item, `${where}[${i + 1}]`)));
+  const one = (item: unknown, where: string) => {
+    if (typeof item === "string") return filled(item);
+    if (!isMap(item)) return;
+    if (item.each !== undefined) expression(item.each);
+    if (item.if !== undefined) expression(item.if);
+    if (item.text !== undefined) filled(item.text);
+    if (item.body !== undefined) listed(item.body, `${where}.body`);
+    if (Array.isArray(item.row)) item.row.forEach((c, i) => listed(c, `${where}.row[${i + 1}]`));
+    values(item.fields);
+    if (item.table === undefined) return;
+    expression(item.table);
+    values(item.columns);
+    if (item.sum !== undefined && [item.sum].flat().length > 0) throw new Error(CORE_SUM);
+    if (isMap(item.totals)) for (const source of Object.values(item.totals)) value(source);
+  };
+  const strip = (v: unknown, key: string) => (v === "" ? undefined : partsOf(v).length > 1 ? filled(v) : listed(v, key));
+  const banded = (key: "header" | "footer") => at(key, () => {
+    const v = (own[key] !== undefined ? own : theme)[key];
+    if (isMap(v) && ("first" in v || "rest" in v)) { strip(v.first ?? "", key); strip(v.rest ?? "", key); }
+    else if (v !== undefined) strip(v, key);
+  });
+  at("title", () => filled(own.title ?? ""));
+  banded("header");
+  banded("footer");
+  listed(own.body, "body");
+}
+
 export function build(source: Source, data?: Map_, themeFile?: Source, options: Options = {}): Doc {
   const expressions = options.expressions ?? Expressions.computed;
   const own = source.yaml;
@@ -44,8 +87,11 @@ export function build(source: Source, data?: Map_, themeFile?: Source, options: 
   const baseYaml = base.yaml;
   if (!isMap(baseYaml)) throw new Error("theme: expected a file or {key: value}");
   only(baseYaml, [...Object.keys(DEFAULT_THEME), ...SIGNS, ...LAYOUT], "theme");
-  for (const sign of SIGNS) if (baseYaml[sign] !== undefined && typeof baseYaml[sign] !== "string") throw new Error(`theme: ${sign} must be a text`);
+  for (const key of [...SIGNS, "font", "color", "locale", "currency", "total"]) if (baseYaml[key] !== undefined && typeof baseYaml[key] !== "string") throw new Error(`theme: ${key} must be a text`);
+  const size = baseYaml.size;
+  if (size !== undefined && (typeof size !== "number" || !(size >= SMALLEST_SIZE && size <= LARGEST_SIZE))) throw new Error(`theme: size must be a number from ${SMALLEST_SIZE} to ${LARGEST_SIZE}`);
   const theme = { ...DEFAULT_THEME, ...Object.fromEntries(Object.entries(baseYaml).filter(([k]) => !LAYOUT.includes(k))) } as Theme;
+  if (expressions === Expressions.core) refuseComputation(own, baseYaml);
   const root: Scope = { vars: data ?? (isMap(own.data) ? own.data : {}) };
   const title = at("title", () => plainText(String(own.title ?? ""), root, { theme, image: source.image, expressions }));
   const banding: Scope = { vars: { title }, parent: root };
@@ -65,6 +111,9 @@ function pageOf(theme: Map_, own: Map_): Page {
   const m: unknown[] = [p.margin].flat();
   if (![1, 2, 4].includes(m.length) || m.some((n) => typeof n !== "number" || n < 0)) throw new Error("margin: one number, [top/bottom, left/right] or [top, right, bottom, left] in mm");
   const [top, right = top, bottom = top, left = right] = m as [number, number?, number?, number?];
+  const [short, long] = PAPER[p.size];
+  const [width, height] = p.landscape === true ? [long, short] : [short, long];
+  if (left + right >= width || top + bottom >= height) throw new Error("margin: the margins leave no room on the page");
   return { size: p.size, landscape: p.landscape === true, margin: { top, right, bottom, left } };
 }
 
@@ -77,11 +126,12 @@ function band(v: unknown, scope: Scope, ctx: Ctx): Band {
   const both = strip(v, scope, ctx);
   return { first: both, rest: both };
 }
+const partsOf = (v: unknown): string[] => typeof v === "string" && !v.trim().includes("\n")
+  ? (v.match(/(?:\{[^}]*\}|[^|{])+|\|/g) ?? []).reduce<string[]>((a, t) => (t === "|" ? [...a, ""] : [...a.slice(0, -1), t.trim()]), [""]) : [];
 function strip(v: unknown, scope: Scope, ctx: Ctx): Block[] {
   if (v === "") return [];
   // The bar inside {value | format} is no separator.
-  const parts = typeof v === "string" && !v.trim().includes("\n")
-    ? (v.match(/(?:\{[^}]*\}|[^|{])+|\|/g) ?? []).reduce<string[]>((a, t) => (t === "|" ? [...a, ""] : [...a.slice(0, -1), t.trim()]), [""]) : [];
+  const parts = partsOf(v);
   if (parts.length > 3) throw new Error("at most three parts: left | center | right");
   if (parts.length > 1) {
     const aligns = parts.length === 2 ? (["left", "right"] as const) : (["left", "center", "right"] as const);
@@ -127,7 +177,9 @@ function block(item: unknown, scope: Scope, ctx: Ctx, where: string): Block[] {
   if (kind[0] === "text") return text(String(item.text), scope, ctx);
   if (kind[0] === "body") return blocks(item.body, scope, ctx, `${where}.body`);
   if (kind[0] === "fields") return [{ kind: "fields", rows: named(item.fields).map(([label, e]) => ({ label, cell: cell(e, scope, ctx) })) }];
-  return [table(item, scope, ctx)];
+  const built = table(item, scope, ctx);
+  // An empty list without columns names no column, and a table of none is no table.
+  return built.kind === "table" && built.columns.length === 0 ? [] : [built];
 }
 
 /** Each entry is one cell: a block, or a list of blocks that stand below each other. */
@@ -161,10 +213,14 @@ function table(item: Map_, scope: Scope, ctx: Ctx): Block {
   const parsed = defs.map(([, source]) => (source.includes("{") ? undefined : read(source, ctx)));
   const byPath = new Map(parsed.flatMap((p, i) => (p?.expr.t === "path" ? [[p.expr.p, i] as const] : [])));
   const rows = data.map((vars) => {
-    const row: Scope = { vars, parent: scope };
+    // A column that computes reads the amounts as the row shows them, rounded, so Word, PDF and the sheet's formula agree.
+    const shown = new Map<string, unknown>();
+    const row: Scope = { vars, parent: scope, shown };
+    const paths = defs.map(([, source], i) => (parsed[i]?.expr.t === "path" ? cell(source, { vars, parent: scope }, ctx) : undefined));
+    paths.forEach((c, i) => { const p = parsed[i]?.expr; if (c && p?.t === "path" && c.format === "money") shown.set(p.p, c.value); });
     return defs.map(([, source], i): Cell => {
       const p = parsed[i];
-      const c = cell(source, row, ctx);
+      const c = paths[i] ?? cell(source, row, ctx);
       const formula = p && isNumeric(c) ? toFormula(p.expr, row, byPath) : undefined;
       if (!formula) return c;
       // The sheet computes what the cell holds: an amount of money rounded, so its SUM equals the total of Word and PDF.
@@ -177,7 +233,7 @@ function table(item: Map_, scope: Scope, ctx: Ctx): Block {
     if (column.some((c) => c.format === "number")) for (const c of column) if (c.format === "int") c.format = "number";
   });
   const sum = item.sum === undefined ? [] : [item.sum].flat().map(String);
-  if (sum.length > 0 && ctx.expressions === Expressions.core) throw new Error("sum: the core computes no value, so the data must hold the total; name it in totals");
+  if (sum.length > 0 && ctx.expressions === Expressions.core) throw new Error(CORE_SUM);
   for (const s of sum) if (!defs.some(([label]) => label === s)) throw new Error(`sum: there is no column "${s}"`);
   // A total that the data holds: {Column: expression}, read beside the table, not in a row.
   if (item.totals !== undefined && !isMap(item.totals)) throw new Error("totals: expected {Column: expression}");
@@ -192,7 +248,7 @@ function table(item: Map_, scope: Scope, ctx: Ctx): Block {
     if (!sum.includes(label)) return undefined;
     const column = rows.map((r) => r[i]!);
     if (column.some((c) => c.value !== undefined && !isNumeric(c))) throw new Error(`sum: column "${label}" is not numeric`);
-    const format = column[0]?.format ?? parsed[i]?.format ?? "int";
+    const format = column.find((c) => c.value !== undefined)?.format ?? parsed[i]?.format ?? "int";
     const total = column.reduce((n, c) => n + ((c.value as number | undefined) ?? 0), 0);
     return { value: format === "money" ? rounded(total, MONEY_DIGITS) : total, format, sum: true }; // rounded lines can add up to 100.35000000000001
   });
@@ -238,7 +294,9 @@ function text(source: string, scope: Scope, ctx: Ctx): Block[] {
     else if (image) {
       flush();
       const loaded = ctx.image(image[2]!);
-      out.push({ kind: "image", image: loaded, mm: image[1] ? Number(image[1]) : (loaded.width * 25.4) / 96 });
+      const mm = image[1] ? Number(image[1]) : (loaded.width * 25.4) / 96;
+      if (!(mm > 0)) throw new Error(`the width of the image ${image[2]!} must be a number of mm above 0`);
+      out.push({ kind: "image", image: loaded, mm });
     }
     else if (line === "---") { flush(); out.push({ kind: "pagebreak" }); }
     else if (item) {
