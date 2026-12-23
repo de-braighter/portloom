@@ -74,7 +74,7 @@ const wire = JSON.stringify(jsonOf(model));                // the model for a re
 
 ## A port in another language
 
-[`conformance/cases.json`](conformance/cases.json) holds 42 cases: a definition, its data, theme and images, and the model or the refusal that this package answers.
+[`conformance/cases.json`](conformance/cases.json) holds 44 cases: a definition, its data, theme and images, and the model or the refusal that this package answers.
 A port passes when it answers every case with `"core": true` alike, value for value and message for message. A case that computes holds, as `coreError`, the refusal of a port that knows the core alone.
 `npm run conformance` writes the file again; the tests fail while it differs, so a change of behaviour shows as a diff.
 

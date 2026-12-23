@@ -4049,6 +4049,251 @@
   "error": "theme: group must be a text"
  },
  {
+  "name": "core-comparisons",
+  "definition": {
+   "title": "T",
+   "body": [
+    {
+     "if": "n <= 2",
+     "text": "a"
+    },
+    {
+     "if": "n >= 2",
+     "text": "b"
+    },
+    {
+     "if": "n < 2",
+     "text": "c"
+    },
+    {
+     "if": "n > 2",
+     "text": "d"
+    },
+    {
+     "if": "n <= 1",
+     "text": "e"
+    },
+    {
+     "if": "n >= 3",
+     "text": "f"
+    },
+    {
+     "if": "name == 'x'",
+     "text": "g"
+    },
+    {
+     "if": "name != 'x'",
+     "text": "h"
+    },
+    {
+     "if": "name < 'y'",
+     "text": "i"
+    },
+    {
+     "if": "name >= 'y'",
+     "text": "j"
+    },
+    {
+     "if": "n == 2",
+     "text": "k"
+    },
+    {
+     "if": "n != 2",
+     "text": "l"
+    },
+    {
+     "if": "flag",
+     "text": "m"
+    },
+    {
+     "if": "zero",
+     "text": "n"
+    },
+    {
+     "if": "empty",
+     "text": "o"
+    },
+    {
+     "if": "none",
+     "text": "p"
+    },
+    {
+     "if": "name == n",
+     "text": "q"
+    }
+   ],
+   "data": {
+    "n": 2,
+    "name": "x",
+    "flag": true,
+    "zero": 0,
+    "empty": "",
+    "none": null
+   }
+  },
+  "core": true,
+  "model": {
+   "title": "T",
+   "theme": {
+    "font": "Arial",
+    "size": 10,
+    "color": "1F3A5F",
+    "locale": "en",
+    "currency": "EUR",
+    "total": "Total"
+   },
+   "page": {
+    "size": "A4",
+    "landscape": false,
+    "margin": {
+     "top": 20,
+     "right": 20,
+     "bottom": 20,
+     "left": 20
+    }
+   },
+   "header": {
+    "first": [],
+    "rest": []
+   },
+   "footer": {
+    "first": [
+     {
+      "kind": "row",
+      "cells": [
+       {
+        "share": 0.5,
+        "blocks": []
+       },
+       {
+        "share": 0.5,
+        "blocks": [
+         {
+          "kind": "paragraph",
+          "runs": [
+           {
+            "text": "",
+            "page": "current"
+           },
+           {
+            "text": " / "
+           },
+           {
+            "text": "",
+            "page": "total"
+           }
+          ],
+          "align": "right"
+         }
+        ]
+       }
+      ]
+     }
+    ],
+    "rest": [
+     {
+      "kind": "row",
+      "cells": [
+       {
+        "share": 0.5,
+        "blocks": []
+       },
+       {
+        "share": 0.5,
+        "blocks": [
+         {
+          "kind": "paragraph",
+          "runs": [
+           {
+            "text": "",
+            "page": "current"
+           },
+           {
+            "text": " / "
+           },
+           {
+            "text": "",
+            "page": "total"
+           }
+          ],
+          "align": "right"
+         }
+        ]
+       }
+      ]
+     }
+    ]
+   },
+   "blocks": [
+    {
+     "kind": "paragraph",
+     "runs": [
+      {
+       "text": "a"
+      }
+     ]
+    },
+    {
+     "kind": "paragraph",
+     "runs": [
+      {
+       "text": "b"
+      }
+     ]
+    },
+    {
+     "kind": "paragraph",
+     "runs": [
+      {
+       "text": "g"
+      }
+     ]
+    },
+    {
+     "kind": "paragraph",
+     "runs": [
+      {
+       "text": "i"
+      }
+     ]
+    },
+    {
+     "kind": "paragraph",
+     "runs": [
+      {
+       "text": "k"
+      }
+     ]
+    },
+    {
+     "kind": "paragraph",
+     "runs": [
+      {
+       "text": "m"
+      }
+     ]
+    }
+   ]
+  }
+ },
+ {
+  "name": "refuses-to-order-a-text-and-a-number",
+  "definition": {
+   "title": "T",
+   "body": [
+    {
+     "if": "name < 2",
+     "text": "x"
+    }
+   ],
+   "data": {
+    "name": "x"
+   }
+  },
+  "core": true,
+  "error": "body[1]: \"name\" is not a number: \"x\""
+ },
+ {
   "name": "example-invoice",
   "definition": {
    "title": "Invoice {number}",
