@@ -572,7 +572,7 @@ Primitive 1: Global schema presentation catalog (labelTemplate + field widgets).
 | `labelKey` | `I18nKey` | no | — | — |
 | `placeholderKey` | `I18nKey` | no | — | — |
 | `helpKey` | `I18nKey` | no | — | — |
-| `widget` | enum (`text`, `textarea`, `markdown`, `password`, `number`, `currency`, `date`, `datetime`, `select`, `radio`, `toggle`, `lookup`, `sub-table`, `badge`, `custom`) | no | — | — |
+| `widget` | enum (`text`, `textarea`, `markdown`, `password`, `number`, `currency`, `date`, `datetime`, `select`, `radio`, `radio-cards`, `checkbox-cards`, `toggle`, `lookup`, `sub-table`, `badge`, `custom`) | no | — | — |
 | `hidden` | boolean | no | default: `false` | — |
 | `readOnly` | boolean | no | — | — |
 | `autocomplete` | string | no | — | — |
@@ -583,6 +583,8 @@ Primitive 1: Global schema presentation catalog (labelTemplate + field widgets).
 | `visibleWhen` | `ConditionRule` | no | — | — |
 | `requiredWhen` | `ConditionRule` | no | — | — |
 | `customHook` | `HookId` | no | — | — |
+| `exclusiveOption` | string | no | — | For 'checkbox-cards': option value mutually exclusive with all other options (e.g. 'markdown'). |
+| `optionDescriptions` | map<string, string> | no | — | Optional per-enum-option subtitle or description key/text. |
 
 > **Conditional:** when `widget="custom"`, requires `customHook`
 
@@ -710,7 +712,7 @@ Primitive 1: Schema-bound field widget override inherited automatically by every
 | `labelKey` | `I18nKey` | no | — | — |
 | `placeholderKey` | `I18nKey` | no | — | — |
 | `helpKey` | `I18nKey` | no | — | — |
-| `widget` | enum (`text`, `textarea`, `markdown`, `password`, `number`, `currency`, `date`, `datetime`, `select`, `radio`, `toggle`, `lookup`, `sub-table`, `badge`, `custom`) | no | — | — |
+| `widget` | enum (`text`, `textarea`, `markdown`, `password`, `number`, `currency`, `date`, `datetime`, `select`, `radio`, `radio-cards`, `checkbox-cards`, `toggle`, `lookup`, `sub-table`, `badge`, `custom`) | no | — | — |
 | `hidden` | boolean | no | default: `false` | — |
 | `readOnly` | boolean | no | — | — |
 | `autocomplete` | string | no | — | — |
@@ -721,6 +723,8 @@ Primitive 1: Schema-bound field widget override inherited automatically by every
 | `visibleWhen` | `ConditionRule` | no | — | — |
 | `requiredWhen` | `ConditionRule` | no | — | — |
 | `customHook` | `HookId` | no | — | — |
+| `exclusiveOption` | string | no | — | For 'checkbox-cards': option value mutually exclusive with all other options (e.g. 'markdown'). |
+| `optionDescriptions` | map<string, string> | no | — | Optional per-enum-option subtitle or description key/text. |
 
 #### `FieldHint.lookup`
 
@@ -749,8 +753,11 @@ Primitive 4: Client-side reaction step or discrete response branch ('switchOn') 
 
 | Property | Type | Required | Constraints / Default | Description |
 | :--- | :--- | :--- | :--- | :--- |
-| `effect` | enum (`establish-session`, `clear-session`, `refresh-data`, `close-dialog`, `custom-hook`) | no | — | — |
+| `effect` | enum (`establish-session`, `clear-session`, `refresh-data`, `close-dialog`, `copy-to-clipboard`, `download-file`, `custom-hook`) | no | — | — |
 | `effectHook` | `HookId` | no | — | — |
+| `valueFrom` | `DataPath` | no | — | — |
+| `valueTemplate` | string | no | — | — |
+| `filename` | string | no | — | — |
 | `setState` | `Identifier` | no | — | — |
 | `openDialog` | `Identifier` | no | — | — |
 | `toastKey` | `I18nKey` | no | — | — |
@@ -779,7 +786,7 @@ Primitive 3: The 4 orthogonal UI building blocks — 'content' (editorial/static
 | `inStates` | array<`Identifier`> | no | minItems: 1 | — |
 | `visibleWhen` | `ConditionRule` | no | — | — |
 | `kind` | enum (`content`, `view`, `act`, `custom`) | **yes** | — | — |
-| `variant` | string | no | — | For 'content': hero\|prose\|callout\|faq\|links. For 'view': table\|list\|detail\|kpi. For 'act': inline\|button\|modal\|drawer\|flow-bar. |
+| `variant` | string | no | — | For 'content': hero\|prose\|callout\|faq\|links. For 'view': table\|list\|cards\|detail\|kpi. For 'act': inline\|button\|modal\|drawer\|flow-bar. |
 | `titleKey` | `I18nKey` | no | — | — |
 | `subtitleKey` | `I18nKey` | no | — | — |
 | `tone` | `SemanticTone` | no | — | — |
@@ -803,6 +810,8 @@ Primitive 3: The 4 orthogonal UI building blocks — 'content' (editorial/static
 | `sections` | array<`FieldGroup`> | no | — | — |
 | `fields` | map<string, `FieldHint`> | no | — | Optional block-local overrides on top of global 'schemas.<Schema>.fields'. |
 | `submitLabelKey` | `I18nKey` | no | — | — |
+| `initialFrom` | `DataPath` | no | — | For inline 'act' forms: populates initial form values from a loaded DataPath (e.g. '$self' or 'draft'). |
+| `autoSubmit` | boolean | no | default: `false` | For inline 'act' forms: submits automatically on discrete widget change or input blur. |
 | `confirmKey` | `I18nKey` | no | — | — |
 | `onSuccess` | `Reaction` | no | — | — |
 | `customHook` | `HookId` | no | — | — |
@@ -839,7 +848,7 @@ Optional block-local overrides on top of global 'schemas.<Schema>.fields'.
 | `labelKey` | `I18nKey` | no | — | — |
 | `placeholderKey` | `I18nKey` | no | — | — |
 | `helpKey` | `I18nKey` | no | — | — |
-| `widget` | enum (`text`, `textarea`, `markdown`, `password`, `number`, `currency`, `date`, `datetime`, `select`, `radio`, `toggle`, `lookup`, `sub-table`, `badge`, `custom`) | no | — | — |
+| `widget` | enum (`text`, `textarea`, `markdown`, `password`, `number`, `currency`, `date`, `datetime`, `select`, `radio`, `radio-cards`, `checkbox-cards`, `toggle`, `lookup`, `sub-table`, `badge`, `custom`) | no | — | — |
 | `hidden` | boolean | no | default: `false` | — |
 | `readOnly` | boolean | no | — | — |
 | `autocomplete` | string | no | — | — |
@@ -850,6 +859,8 @@ Optional block-local overrides on top of global 'schemas.<Schema>.fields'.
 | `visibleWhen` | `ConditionRule` | no | — | — |
 | `requiredWhen` | `ConditionRule` | no | — | — |
 | `customHook` | `HookId` | no | — | — |
+| `exclusiveOption` | string | no | — | For 'checkbox-cards': option value mutually exclusive with all other options (e.g. 'markdown'). |
+| `optionDescriptions` | map<string, string> | no | — | Optional per-enum-option subtitle or description key/text. |
 
 > **Conditional:** when `widget="custom"`, requires `customHook`
 
@@ -895,6 +906,16 @@ Primitive 2: Universal page container combining route, shell, optional local UI 
 | :--- | :--- | :--- | :--- | :--- |
 | `initial` | `Identifier` | **yes** | — | — |
 | `values` | array<`Identifier`> | **yes** | minItems: 2 | — |
+| `queryParam` | `Identifier` | no | — | Optional URL query parameter synchronized bidirectionally with the active local state (e.g. 'step' -> '?step=2'). |
+| `meta` | map<string, object (`labelKey`, `badge`, `enabledWhen`)> | no | — | — |
+
+#### `PageDefinition.states.meta.<key>`
+
+| Property | Type | Required | Constraints / Default | Description |
+| :--- | :--- | :--- | :--- | :--- |
+| `labelKey` | `I18nKey` | no | — | — |
+| `badge` | string | no | — | — |
+| `enabledWhen` | `ConditionRule` | no | — | — |
 
 #### `PageDefinition.load.<key>`
 

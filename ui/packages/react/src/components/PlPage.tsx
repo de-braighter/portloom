@@ -15,8 +15,25 @@ import {
   usePortloomToast,
   type PortloomPageHost,
 } from '../runtime.js';
-import { useWidgetKit, type ResolvedNavItem } from '../widget-kit.js';
+import {
+  useWidgetKit,
+  type ResolvedNavItem,
+  type StepperItemView,
+  type StepperView,
+} from '../widget-kit.js';
 import { PlBlock } from './PlBlock.js';
+
+function buildUrlWithQueryParam(
+  pathname: string,
+  search: string,
+  paramName: string,
+  value: string,
+): string {
+  const sp = new URLSearchParams(search.startsWith('?') ? search.slice(1) : search);
+  sp.set(paramName, value);
+  const qs = sp.toString();
+  return qs ? `${pathname}?${qs}` : pathname;
+}
 
 export interface PlPageProps {
   /** Optional explicit pageKey override (used in tests or standalone embedding). */
@@ -27,7 +44,8 @@ export interface PlPageProps {
 
 export function PlPage({ pageKey: pageKeyProp, routeParams: routeParamsProp }: PlPageProps) {
   const widgetKit = useWidgetKit();
-  const { client, manifest, i18n, customHooks, brandLabel } = usePortloomRuntime();
+  const { client, manifest, i18n, customHooks, brandLabel, initialLoadedSlots } =
+    usePortloomRuntime();
   const session = usePortloomSession();
   const toast = usePortloomToast();
   const router = usePortloomRouter();
@@ -42,9 +60,29 @@ export function PlPage({ pageKey: pageKeyProp, routeParams: routeParamsProp }: P
   );
   const paramsKey = useMemo(() => JSON.stringify(params), [params]);
 
-  const [loadedSlots, setLoadedSlots] = useState<Record<string, unknown>>({});
-  const [currentState, setCurrentState] = useState<string | undefined>(
-    () => pageDef?.states?.initial,
+  const resolveStateFromUrlOrInitial = useCallback(
+    (def: typeof pageDef, queryParams: Record<string, string>): string | undefined => {
+      if (!def?.states) {
+        return undefined;
+      }
+      const qp = def.states.queryParam;
+      const fromUrl = qp ? queryParams[qp] : undefined;
+      if (fromUrl && def.states.values.includes(fromUrl)) {
+        return fromUrl;
+      }
+      return def.states.initial;
+    },
+    [],
+  );
+
+  const [loadedSlots, setLoadedSlots] = useState<Record<string, unknown>>(
+    () => (activePageKey ? initialLoadedSlots?.[activePageKey] : undefined) ?? {},
+  );
+  const [hasLoadedOnce, setHasLoadedOnce] = useState(
+    () => !pageDef?.load || Boolean(activePageKey && initialLoadedSlots?.[activePageKey]),
+  );
+  const [currentState, setCurrentState] = useState<string | undefined>(() =>
+    resolveStateFromUrlOrInitial(pageDef, router.queryParams),
   );
   const [openDialogKey, setOpenDialogKey] = useState<string | undefined>(undefined);
   const [loading, setLoading] = useState(false);
@@ -56,14 +94,27 @@ export function PlPage({ pageKey: pageKeyProp, routeParams: routeParamsProp }: P
   useEffect(() => {
     if (prevPageKeyRef.current !== activePageKey) {
       prevPageKeyRef.current = activePageKey;
-      setCurrentState(pageDef?.states?.initial);
+      setCurrentState(resolveStateFromUrlOrInitial(pageDef, router.queryParams));
       setOpenDialogKey(undefined);
       setLoadedSlots({});
+      setHasLoadedOnce(!pageDef?.load);
       setError(undefined);
     } else if (pageDef?.states && currentState === undefined) {
-      setCurrentState(pageDef.states.initial);
+      setCurrentState(resolveStateFromUrlOrInitial(pageDef, router.queryParams));
     }
-  }, [activePageKey, pageDef, currentState]);
+  }, [activePageKey, pageDef, currentState, router.queryParams, resolveStateFromUrlOrInitial]);
+
+  // Synchronize currentState when URL query parameter changes externally (e.g. popstate Back/Forward).
+  const stateQueryParam = pageDef?.states?.queryParam;
+  const urlQueryStateValue = stateQueryParam ? router.queryParams[stateQueryParam] : undefined;
+  useEffect(() => {
+    if (!pageDef?.states || !stateQueryParam) {
+      return;
+    }
+    if (urlQueryStateValue && pageDef.states.values.includes(urlQueryStateValue)) {
+      setCurrentState((prev) => (prev === urlQueryStateValue ? prev : urlQueryStateValue));
+    }
+  }, [pageDef, stateQueryParam, urlQueryStateValue]);
 
   const sessionAuthRef = useRef({
     authenticated: session.authenticated,
@@ -80,6 +131,7 @@ export function PlPage({ pageKey: pageKeyProp, routeParams: routeParamsProp }: P
   useEffect(() => {
     if (!pageDef?.load) {
       setLoadedSlots({});
+      setHasLoadedOnce(true);
       setLoading(false);
       setError(undefined);
       return;
@@ -121,6 +173,7 @@ export function PlPage({ pageKey: pageKeyProp, routeParams: routeParamsProp }: P
         );
         if (!cancelled) {
           setLoadedSlots(nextSlots);
+          setHasLoadedOnce(true);
         }
       } catch (err) {
         if (!cancelled) {
@@ -198,6 +251,75 @@ export function PlPage({ pageKey: pageKeyProp, routeParams: routeParamsProp }: P
     [router],
   );
 
+  const applyPageState = useCallback(
+    (nextState: string, options?: { replace?: boolean }) => {
+      if (!pageDef?.states || !pageDef.states.values.includes(nextState)) {
+        return;
+      }
+      const meta = pageDef.states.meta?.[nextState];
+      if (meta?.enabledWhen && !evaluateConditionRule(meta.enabledWhen, pageContextRef.current)) {
+        return;
+      }
+      setCurrentState(nextState);
+      const qp = pageDef.states.queryParam;
+      if (qp && router.queryParams[qp] !== nextState) {
+        router.navigate(
+          buildUrlWithQueryParam(router.pathname, router.search, qp, nextState),
+          { replace: options?.replace },
+        );
+      }
+    },
+    [pageDef, router],
+  );
+
+  // Normalize active state via replaceState if enabledWhen becomes unsatisfied after initial load.
+  useEffect(() => {
+    if (!pageDef?.states || !currentState || loading || !hasLoadedOnce) {
+      return;
+    }
+    const activeMeta = pageDef.states.meta?.[currentState];
+    if (activeMeta?.enabledWhen && !evaluateConditionRule(activeMeta.enabledWhen, pageContext)) {
+      const fallback =
+        pageDef.states.values.find((st) => {
+          const m = pageDef.states?.meta?.[st];
+          return !m?.enabledWhen || evaluateConditionRule(m.enabledWhen, pageContext);
+        }) ?? pageDef.states.initial;
+      if (fallback !== currentState) {
+        setCurrentState(fallback);
+        const qp = pageDef.states.queryParam;
+        if (qp) {
+          router.navigate(
+            buildUrlWithQueryParam(router.pathname, router.search, qp, fallback),
+            { replace: true },
+          );
+        }
+      }
+    }
+  }, [pageDef, currentState, loading, hasLoadedOnce, pageContext, router]);
+
+  const stepper = useMemo<StepperView | undefined>(() => {
+    if (!pageDef?.states) {
+      return undefined;
+    }
+    const items: StepperItemView[] = pageDef.states.values.map((st) => {
+      const meta = pageDef.states?.meta?.[st];
+      const enabled = meta?.enabledWhen
+        ? evaluateConditionRule(meta.enabledWhen, pageContext)
+        : true;
+      return {
+        state: st,
+        label: meta?.labelKey ? i18n(meta.labelKey) : st,
+        badge: meta?.badge,
+        active: currentState === st,
+        enabled,
+      };
+    });
+    return {
+      items,
+      onSelectState: (nextState) => applyPageState(nextState, { replace: false }),
+    };
+  }, [pageDef, pageContext, currentState, i18n, applyPageState]);
+
   const runReaction = useCallback(
     async (reaction: Reaction | undefined, responseData: unknown) => {
       await executeReaction(reaction, responseData, {
@@ -208,14 +330,24 @@ export function PlPage({ pageKey: pageKeyProp, routeParams: routeParamsProp }: P
         establishSession: (payload) => session.establish(payload),
         clearSession: () => session.clear(),
         refreshData,
-        setState: (st) => setCurrentState(st),
+        setState: (st) => applyPageState(st, { replace: false }),
         openDialog,
         closeDialog,
         showToast: (msg, tone, key) => toast.show(msg, tone, 4500, key),
         navigate,
       });
     },
-    [i18n, customHooks.effects, session, refreshData, openDialog, closeDialog, toast, navigate],
+    [
+      i18n,
+      customHooks.effects,
+      session,
+      refreshData,
+      applyPageState,
+      openDialog,
+      closeDialog,
+      toast,
+      navigate,
+    ],
   );
 
   const pageHost = useMemo<PortloomPageHost>(
@@ -230,7 +362,7 @@ export function PlPage({ pageKey: pageKeyProp, routeParams: routeParamsProp }: P
       returnUrl: router.returnUrl,
       refreshTick,
       runReaction,
-      setState: setCurrentState,
+      setState: (st) => applyPageState(st, { replace: false }),
       openDialog,
       closeDialog,
       refreshData,
@@ -247,6 +379,7 @@ export function PlPage({ pageKey: pageKeyProp, routeParams: routeParamsProp }: P
       router.returnUrl,
       refreshTick,
       runReaction,
+      applyPageState,
       openDialog,
       closeDialog,
       refreshData,
@@ -335,6 +468,7 @@ export function PlPage({ pageKey: pageKeyProp, routeParams: routeParamsProp }: P
         pageKey={activePageKey || undefined}
         pageState={currentState}
         title={pageDef.titleKey ? i18n(pageDef.titleKey) : undefined}
+        stepper={stepper}
         nav={
           <Nav
             items={navItems}

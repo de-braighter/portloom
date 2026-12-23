@@ -21,7 +21,7 @@
     "@angular/router": "^19.2.0",
     "@portloom/angular": "1.0.0",
     "@portloom/angular-bootstrap": "1.0.0",
-    "@portloom/client-core": "1.0.0",
+    "@portloom/client-core": "^1.0.0",
     "bootstrap": "^5.3.3",
     "rxjs": "^7.8.1",
     "zone.js": "^0.15.0"

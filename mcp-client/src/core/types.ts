@@ -23,6 +23,8 @@ export type FieldWidget =
   | 'datetime'
   | 'select'
   | 'radio'
+  | 'radio-cards'
+  | 'checkbox-cards'
   | 'toggle'
   | 'lookup'
   | 'sub-table'
@@ -39,6 +41,8 @@ export type ReactionEffect =
   | 'clear-session'
   | 'refresh-data'
   | 'close-dialog'
+  | 'copy-to-clipboard'
+  | 'download-file'
   | 'custom-hook';
 
 export type ConditionScalar = string | number | boolean | null;
@@ -72,6 +76,8 @@ export interface FieldHint {
   visibleWhen?: ConditionRule;
   requiredWhen?: ConditionRule;
   customHook?: string;
+  exclusiveOption?: string;
+  optionDescriptions?: Record<string, string>;
 }
 
 export interface FieldGroup {
@@ -90,6 +96,9 @@ export interface NavigateReaction {
 export interface Reaction {
   effect?: ReactionEffect;
   effectHook?: string;
+  valueFrom?: string;
+  valueTemplate?: string;
+  filename?: string;
   setState?: string;
   openDialog?: string;
   toastKey?: string;
@@ -153,6 +162,8 @@ export interface Block {
   sections?: FieldGroup[];
   fields?: Record<string, FieldHint>;
   submitLabelKey?: string;
+  initialFrom?: string;
+  autoSubmit?: boolean;
   confirmKey?: string;
   onSuccess?: Reaction;
   customHook?: string;
@@ -167,9 +178,17 @@ export interface PageLoadSlot {
   liveRefresh?: boolean;
 }
 
+export interface PageStateMeta {
+  labelKey?: string;
+  badge?: string;
+  enabledWhen?: ConditionRule;
+}
+
 export interface PageStateMachine {
   initial: string;
   values: string[];
+  queryParam?: string;
+  meta?: Record<string, PageStateMeta>;
 }
 
 export interface DialogDefinition {

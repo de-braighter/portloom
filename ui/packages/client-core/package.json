@@ -1,6 +1,6 @@
 {
   "name": "@portloom/client-core",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "license": "Apache-2.0",
   "description": "Framework-neutral Portloom UI manifest parser, cross-contract validator, workspace desugarer, schema validator, filter engine, and transport adapters.",
   "type": "module",

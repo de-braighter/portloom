@@ -1,9 +1,42 @@
 {
   "name": "@portloom/node-backend",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "license": "Apache-2.0",
-  "private": true,
   "type": "module",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "files": [
+    "dist",
+    "!dist/test-run",
+    "!dist/__review-test",
+    "!dist/examples"
+  ],
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    },
+    "./httpserver": {
+      "types": "./dist/httpserver/server.d.ts",
+      "default": "./dist/httpserver/server.js"
+    },
+    "./runtime": {
+      "types": "./dist/runtime/executor.d.ts",
+      "default": "./dist/runtime/executor.js"
+    },
+    "./spec": {
+      "types": "./dist/spec/parser.d.ts",
+      "default": "./dist/spec/parser.js"
+    },
+    "./sqlstore": {
+      "types": "./dist/sqlstore/adapter.d.ts",
+      "default": "./dist/sqlstore/adapter.js"
+    },
+    "./errors": {
+      "types": "./dist/errors/problem.d.ts",
+      "default": "./dist/errors/problem.js"
+    }
+  },
   "description": "Polyglot TypeScript / Node.js 24 backend runtime, spec validator, codegen, and orders example for Portloom.",
   "engines": {
     "node": ">=24.0.0"

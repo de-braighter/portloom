@@ -85,13 +85,24 @@ export function coerceSchemaValue(
   if (typeof value === 'object' && !Array.isArray(value) && schema.properties) {
     const out: Record<string, unknown> = {};
     for (const [key, entry] of Object.entries(value as Record<string, unknown>)) {
+      const propSchema = schema.properties[key];
+      const resolvedProp =
+        propSchema && openApi ? resolveSchema(openApi, propSchema).schema ?? propSchema : propSchema;
+      const keepEmptyString =
+        entry === '' &&
+        resolvedProp?.type === 'string' &&
+        !resolvedProp.enum &&
+        !resolvedProp.format &&
+        !resolvedProp.pattern &&
+        !(resolvedProp.minLength && resolvedProp.minLength > 0) &&
+        resolvedProp.default === '';
       if (
         (entry === '' || entry === null || entry === undefined) &&
-        !schema.required?.includes(key)
+        !schema.required?.includes(key) &&
+        !keepEmptyString
       ) {
         continue;
       }
-      const propSchema = schema.properties[key];
       out[key] = propSchema ? coerceSchemaValue(entry, propSchema, openApi) : entry;
     }
     return out;
@@ -159,12 +170,23 @@ export function buildInitialFormState(
 
     if (propSchema.type === 'array' && propSchema.items) {
       const itemSchema = resolveSchema(openApi, propSchema.items).schema ?? propSchema.items;
-      const initialRows = Array.isArray(initial?.[propName])
-        ? (initial![propName] as Array<Record<string, unknown>>)
-        : [];
-      values[propName] = initialRows.map((row, idx) =>
-        createEmptySubTableRow(itemSchema, openApi, row, idx + 1),
-      );
+      const isObjectSubTable =
+        itemSchema.type === 'object' ||
+        Boolean(itemSchema.properties && Object.keys(itemSchema.properties).length > 0);
+      if (isObjectSubTable) {
+        const initialRows = Array.isArray(initial?.[propName])
+          ? (initial![propName] as Array<Record<string, unknown>>)
+          : [];
+        values[propName] = initialRows.map((row, idx) =>
+          createEmptySubTableRow(itemSchema, openApi, row, idx + 1),
+        );
+      } else if (Array.isArray(initial?.[propName])) {
+        values[propName] = [...(initial![propName] as unknown[])];
+      } else if (Array.isArray(propSchema.default)) {
+        values[propName] = [...propSchema.default];
+      } else {
+        values[propName] = [];
+      }
     } else {
       values[propName] =
         initial?.[propName] ??
@@ -261,4 +283,18 @@ export function extractProblemFieldErrors(error: unknown): {
     fieldErrors,
     bannerMessage: matchedAny && !error.problem.detail ? undefined : error.message,
   };
+}
+
+export function applyExclusiveCheckboxToggle(
+  current: readonly string[],
+  optionValue: string,
+  exclusiveOption?: string,
+): string[] {
+  if (current.includes(optionValue)) {
+    return current.filter((item) => item !== optionValue);
+  }
+  if (exclusiveOption && optionValue === exclusiveOption) {
+    return [exclusiveOption];
+  }
+  return [...current.filter((item) => item !== exclusiveOption), optionValue];
 }

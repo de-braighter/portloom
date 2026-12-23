@@ -10,6 +10,20 @@ import type {
 export interface SelectOption {
   value: string;
   label: string;
+  description?: string;
+}
+
+export interface StepperItemView {
+  state: string;
+  label: string;
+  badge?: string;
+  active: boolean;
+  enabled: boolean;
+}
+
+export interface StepperView {
+  items: StepperItemView[];
+  onSelectState: (nextState: string) => void;
 }
 
 export interface ToastMessage {
@@ -127,6 +141,7 @@ export interface ShellWidgetProps {
   pageKey?: string;
   pageState?: string;
   title?: string;
+  stepper?: StepperView;
   nav?: ReactNode;
   showcase?: ReactNode;
   main: ReactNode;
@@ -189,6 +204,22 @@ export interface ListWidgetProps {
   onRowAction?: (row: TableRowView, actionKey: string) => void;
 }
 
+export interface CardsWidgetProps {
+  title?: string;
+  subtitle?: string;
+  columns: TableColumnView[];
+  rows: TableRowView[];
+  quickFilters: QuickFilterView[];
+  searchQuery: string;
+  loading: boolean;
+  error?: string;
+  selectable: boolean;
+  onSearchQueryChange: (query: string) => void;
+  onQuickFilterChange: (field: string, value: string) => void;
+  onSelect: (row: TableRowView) => void;
+  onRowAction?: (row: TableRowView, actionKey: string) => void;
+}
+
 export interface DetailWidgetProps {
   title?: string;
   sections: DetailSectionView[];
@@ -215,6 +246,7 @@ export interface FieldWidgetProps {
   onCurrencyChange?: (currency: string) => void;
   currencyOptions?: string[];
   options?: SelectOption[];
+  exclusiveOption?: string;
   error?: string;
   readOnly: boolean;
   required: boolean;
@@ -277,6 +309,7 @@ export interface WidgetKit {
   content: ComponentType<ContentWidgetProps>;
   table: ComponentType<TableWidgetProps>;
   list?: ComponentType<ListWidgetProps>;
+  cards?: ComponentType<CardsWidgetProps>;
   detail: ComponentType<DetailWidgetProps>;
   kpi: ComponentType<KpiWidgetProps>;
   field: ComponentType<FieldWidgetProps>;

@@ -1,6 +1,6 @@
 {
   "name": "@portloom/react",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "license": "Apache-2.0",
   "description": "Idiomatic React 19 runtime kernel and Bootstrap 5 CSS WidgetKit (zero UI JS dependencies) for Portloom.",
   "type": "module",
@@ -20,14 +20,13 @@
     "build": "tsc -p tsconfig.json && node -e \"import('node:fs').then((fs)=>fs.copyFileSync('../angular-bootstrap/src/bootstrap-portloom.css','dist/bootstrap-portloom.css'))\"",
     "typecheck": "tsc -p tsconfig.json --noEmit"
   },
-  "dependencies": {
-    "@portloom/client-core": "1.0.0"
-  },
   "peerDependencies": {
+    "@portloom/client-core": "^1.0.0",
     "react": "^19.0.0",
     "react-dom": "^19.0.0"
   },
   "devDependencies": {
+    "@portloom/client-core": "^1.0.0",
     "@types/react": "^19.0.10",
     "@types/react-dom": "^19.0.4",
     "react": "^19.0.0",
