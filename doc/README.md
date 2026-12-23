@@ -74,11 +74,11 @@ const wire = JSON.stringify(jsonOf(model));                // the model for a re
 
 ## A port in another language
 
-[`conformance/cases.json`](conformance/cases.json) holds 40 cases: a definition, its data, theme and images, and the model or the refusal that this package answers.
+[`conformance/cases.json`](conformance/cases.json) holds 42 cases: a definition, its data, theme and images, and the model or the refusal that this package answers.
 A port passes when it answers every case with `"core": true` alike, value for value and message for message. A case that computes holds, as `coreError`, the refusal of a port that knows the core alone.
 `npm run conformance` writes the file again; the tests fail while it differs, so a change of behaviour shows as a diff.
 
-The shown texts of numbers and days come from the locale data of the runtime, here ICU 78 with CLDR 48. A port with other locale data may differ in a separator; this is open, see Limits.
+The cases with a locale other than `en` name `group` and `decimal` in their theme, so they do not depend on the locale data of a runtime.
 
 ## Page, header and footer
 
@@ -92,6 +92,9 @@ header:
 footer: "left | center | Page {page} of {pages}"
 ```
 
+The theme also holds `font`, `size`, `color`, `locale`, `currency` and `total`, the word of a total row.
+`group` and `decimal` name the signs of a number, such as `group: "’"`. A theme that names them gives the same text in every runtime.
+
 ## Limits
 
 - An Excel header holds text only, at most 255 characters, so a logo there is left out.
@@ -99,7 +102,7 @@ footer: "left | center | Page {page} of {pages}"
 - PDF always uses the embedded font Roboto; `font` of the theme applies to Word and Excel.
 - Computed `fields` are constants in Excel. Table columns and totals are live formulas.
 - There is no table of contents, no nested list and no text flowing from column to column.
-- The text of a number or a day follows the runtime's locale data, so two runtimes may differ in a separator. The model holds the value beside it only in `fields` and tables, not in running text.
+- Without `group` and `decimal` in the theme, the text of a number follows the runtime's locale data: Node.js 24 writes `1'234.50` for `de-CH`, Java 21 writes `1’234.50`. The text of a day always follows it.
 - Only `money` is rounded when the model is built. A column of `number` shows two decimals, and its computed total adds the unrounded values.
 - `jsonOf` writes the model; nothing here reads it back yet, so a renderer cannot take a model that another language built.
 - No file was opened in Microsoft Office by the tests; they read the files with exceljs and as XML.

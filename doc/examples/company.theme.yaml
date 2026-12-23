@@ -1,6 +1,8 @@
 color: 0B5C5C
 currency: CHF
 locale: de-CH
+group: "’"
+decimal: "."
 page: { margin: [25, 20] }
 header:
   first:

@@ -293,6 +293,14 @@
           "type": "string",
           "description": "The label of a table's total row."
         },
+        "group": {
+          "type": "string",
+          "description": "The sign between thousands, such as \u2019. Default: that of the locale in the runtime that builds the document, so two runtimes may differ."
+        },
+        "decimal": {
+          "type": "string",
+          "description": "The sign before decimals. Default: that of the locale in the runtime that builds the document."
+        },
         "page": {
           "$ref": "#/$defs/Page"
         },

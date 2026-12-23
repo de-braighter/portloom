@@ -6,6 +6,7 @@ import type { Align, Band, Block, Cell, Doc, Image, Page, Run, Theme } from "./m
 export const DEFAULT_THEME: Theme = { font: "Arial", size: 10, color: "1F3A5F", locale: "en", currency: "EUR", total: "Total" };
 const DEFAULT_FOOTER = "| {page} / {pages}";
 const LAYOUT = ["page", "header", "footer"];
+const SIGNS = ["group", "decimal"] as const;
 /** A YAML file and the loader for the images beside it. */
 export type Source = { yaml: unknown; image: (path: string) => Image };
 /** `band` is set while a header or footer is built: only there {page} and {pages} exist. */
@@ -42,7 +43,8 @@ export function build(source: Source, data?: Map_, themeFile?: Source, options: 
   const base = themeFile ?? { yaml: own.theme ?? {}, image: source.image };
   const baseYaml = base.yaml;
   if (!isMap(baseYaml)) throw new Error("theme: expected a file or {key: value}");
-  only(baseYaml, [...Object.keys(DEFAULT_THEME), ...LAYOUT], "theme");
+  only(baseYaml, [...Object.keys(DEFAULT_THEME), ...SIGNS, ...LAYOUT], "theme");
+  for (const sign of SIGNS) if (baseYaml[sign] !== undefined && typeof baseYaml[sign] !== "string") throw new Error(`theme: ${sign} must be a text`);
   const theme = { ...DEFAULT_THEME, ...Object.fromEntries(Object.entries(baseYaml).filter(([k]) => !LAYOUT.includes(k))) } as Theme;
   const root: Scope = { vars: data ?? (isMap(own.data) ? own.data : {}) };
   const title = at("title", () => plainText(String(own.title ?? ""), root, { theme, image: source.image, expressions }));

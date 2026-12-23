@@ -539,7 +539,9 @@
    "title": "T",
    "theme": {
     "locale": "de-CH",
-    "currency": "CHF"
+    "currency": "CHF",
+    "group": "’",
+    "decimal": "."
    },
    "body": "{n | money} {n | number} {r | percent} {d}",
    "data": {
@@ -557,7 +559,9 @@
     "color": "1F3A5F",
     "locale": "de-CH",
     "currency": "CHF",
-    "total": "Total"
+    "total": "Total",
+    "group": "’",
+    "decimal": "."
    },
    "page": {
     "size": "A4",
@@ -646,7 +650,129 @@
      "kind": "paragraph",
      "runs": [
       {
-       "text": "CHF 1'234.57 1'234.57 8.1% 21.12.2026"
+       "text": "CHF 1’234.57 1’234.57 8.1% 21.12.2026"
+      }
+     ]
+    }
+   ]
+  }
+ },
+ {
+  "name": "formats-signs-of-the-theme",
+  "definition": {
+   "title": "T",
+   "theme": {
+    "group": " ",
+    "decimal": ","
+   },
+   "body": "{n | money} {n | number} {big} {r | percent}",
+   "data": {
+    "n": 1234.565,
+    "r": 0.0815,
+    "big": 1250000
+   }
+  },
+  "core": true,
+  "model": {
+   "title": "T",
+   "theme": {
+    "font": "Arial",
+    "size": 10,
+    "color": "1F3A5F",
+    "locale": "en",
+    "currency": "EUR",
+    "total": "Total",
+    "group": " ",
+    "decimal": ","
+   },
+   "page": {
+    "size": "A4",
+    "landscape": false,
+    "margin": {
+     "top": 20,
+     "right": 20,
+     "bottom": 20,
+     "left": 20
+    }
+   },
+   "header": {
+    "first": [],
+    "rest": []
+   },
+   "footer": {
+    "first": [
+     {
+      "kind": "row",
+      "cells": [
+       {
+        "share": 0.5,
+        "blocks": []
+       },
+       {
+        "share": 0.5,
+        "blocks": [
+         {
+          "kind": "paragraph",
+          "runs": [
+           {
+            "text": "",
+            "page": "current"
+           },
+           {
+            "text": " / "
+           },
+           {
+            "text": "",
+            "page": "total"
+           }
+          ],
+          "align": "right"
+         }
+        ]
+       }
+      ]
+     }
+    ],
+    "rest": [
+     {
+      "kind": "row",
+      "cells": [
+       {
+        "share": 0.5,
+        "blocks": []
+       },
+       {
+        "share": 0.5,
+        "blocks": [
+         {
+          "kind": "paragraph",
+          "runs": [
+           {
+            "text": "",
+            "page": "current"
+           },
+           {
+            "text": " / "
+           },
+           {
+            "text": "",
+            "page": "total"
+           }
+          ],
+          "align": "right"
+         }
+        ]
+       }
+      ]
+     }
+    ]
+   },
+   "blocks": [
+    {
+     "kind": "paragraph",
+     "runs": [
+      {
+       "text": "EUR 1 234,57 1 234,57 1 250 000 8,2%"
       }
      ]
     }
@@ -3464,7 +3590,9 @@
     ],
     "rest": "{title} | Example Ltd"
    },
-   "footer": "Example Ltd | {title} | Page {page} of {pages}"
+   "footer": "Example Ltd | {title} | Page {page} of {pages}",
+   "group": "’",
+   "decimal": "."
   },
   "definition": {
    "title": "Invoice {number}",
@@ -3547,7 +3675,9 @@
     "color": "0B5C5C",
     "locale": "de-CH",
     "currency": "CHF",
-    "total": "Total"
+    "total": "Total",
+    "group": "’",
+    "decimal": "."
    },
    "page": {
     "size": "A4",
@@ -3907,6 +4037,18 @@
   }
  },
  {
+  "name": "refuses-a-sign-that-is-no-text",
+  "definition": {
+   "title": "T",
+   "theme": {
+    "group": 1
+   },
+   "body": "x"
+  },
+  "core": true,
+  "error": "theme: group must be a text"
+ },
+ {
   "name": "example-invoice",
   "definition": {
    "title": "Invoice {number}",
@@ -3984,6 +4126,8 @@
    "color": "0B5C5C",
    "currency": "CHF",
    "locale": "de-CH",
+   "group": "’",
+   "decimal": ".",
    "page": {
     "margin": [
      25,
@@ -4018,7 +4162,9 @@
     "color": "0B5C5C",
     "locale": "de-CH",
     "currency": "CHF",
-    "total": "Total"
+    "total": "Total",
+    "group": "’",
+    "decimal": "."
    },
    "page": {
     "size": "A4",

@@ -22,7 +22,11 @@ export type Block =
   | { kind: "table"; columns: Column[]; rows: Cell[][]; totals?: (Cell | undefined)[]; totalLabel: string }
   | { kind: "pagebreak" };
 export type Page = { size: "A4" | "LETTER"; landscape: boolean; margin: { top: number; right: number; bottom: number; left: number } }; // millimetres
-export type Theme = { font: string; size: number; color: string; locale: string; currency: string; total: string };
+/**
+ * `group` and `decimal` are the signs between thousands and before decimals. Where a theme names them, every runtime shows
+ * the same number; where it does not, the locale data of the runtime decides, and two runtimes may differ.
+ */
+export type Theme = { font: string; size: number; color: string; locale: string; currency: string; total: string; group?: string; decimal?: string };
 /** What stands on the first page and on every other one. */
 export type Band = { first: Block[]; rest: Block[] };
 export type Doc = { title: string; theme: Theme; page: Page; header: Band; footer: Band; blocks: Block[] };

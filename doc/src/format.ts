@@ -30,8 +30,11 @@ export function show({ value: v, format }: Cell, theme: Theme): string {
   if (v instanceof Date) return v.toLocaleDateString(theme.locale, { day: "2-digit", month: "2-digit", year: "numeric", timeZone: "UTC" });
   if (typeof v === "string" || format === "text") return String(v);
   const digits = { minimumFractionDigits: MONEY_DIGITS, maximumFractionDigits: MONEY_DIGITS };
-  if (format === "money") return `${theme.currency} ${v.toLocaleString(theme.locale, digits)}`;
-  if (format === "percent") return v.toLocaleString(theme.locale, { style: "percent", maximumFractionDigits: 1 });
-  return v.toLocaleString(theme.locale, format === "int" ? { maximumFractionDigits: 0 } : digits);
+  // The signs that the theme names replace those of the locale, so the text does not follow the runtime's locale data.
+  const written = (options: Intl.NumberFormatOptions) => new Intl.NumberFormat(theme.locale, options).formatToParts(v)
+    .map((part) => (part.type === "group" ? (theme.group ?? part.value) : part.type === "decimal" ? (theme.decimal ?? part.value) : part.value)).join("");
+  if (format === "money") return `${theme.currency} ${written(digits)}`;
+  if (format === "percent") return written({ style: "percent", maximumFractionDigits: 1 });
+  return written(format === "int" ? { maximumFractionDigits: 0 } : digits);
 }
 export const isNumeric = (c: Cell) => typeof c.value === "number" && c.format !== "text";
