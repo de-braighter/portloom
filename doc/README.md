@@ -40,7 +40,7 @@ body:
 | Part | Meaning |
 | :--- | :--- |
 | `text` | `#` to `###`, paragraphs, lists, `**bold**`, `*italic*`, `![45](logo.png)` (45 mm wide), `---` for a page break. A plain string is short for it. |
-| `fields` | `{Label: expression}`, or `[path, path]` with labels from the names. |
+| `fields` | `{Label: expression}`, or `[path, path]` with labels from the names, or a list of `{Label: expression}`. A label that is a whole number, such as a year, needs the list, since a map does not keep it in its place. |
 | `table` | A list of the data. `columns` as in `fields`; without it, every key of the first row. `totals: {Amount: net \| money}` adds a total row from the data; `sum` adds one that the table computes. |
 | `row` | Cells side by side, each a block or a list of blocks. |
 | `body` | Groups blocks under one `if` or `each`. |
@@ -78,7 +78,7 @@ const wire = JSON.stringify(jsonOf(model));                // the model for a re
 
 ## A port in another language
 
-[`conformance/cases.json`](conformance/cases.json) holds 62 cases: a definition, its data, theme and images, and the model or the refusal that this package answers.
+[`conformance/cases.json`](conformance/cases.json) holds 96 cases: a definition, its data, theme and images, and the model or the refusal that this package answers.
 A port passes when it answers every case with `"core": true` alike, value for value and message for message. A case that computes holds, as `coreError`, the refusal of a port that knows the core alone.
 `npm run conformance` writes the file again; the tests fail while it differs, so a change of behaviour shows as a diff.
 
@@ -106,7 +106,7 @@ The theme also holds `font`, `size`, `color`, `locale`, `currency` and `total`, 
 - PDF always uses the embedded font Roboto; `font` of the theme applies to Word and Excel.
 - Computed `fields` are constants in Excel. Table columns and totals are live formulas.
 - There is no table of contents, no nested list and no text flowing from column to column.
-- Without `group` and `decimal` in the theme, the text of a number follows the runtime's locale data: Node.js 24 writes `1'234.50` for `de-CH`, Java 21 writes `1’234.50`. The text of a day always follows it.
+- Without `group` and `decimal` in the theme, the text of a number follows the runtime's locale data: Node.js 24 writes `1'234.50` for `de-CH`, Java 21 writes `1’234.50`. The text of a day always follows it, and so does the grouping of a number: for 9 of 55 locales that a review compared, such as `es` and `it`, Java groups a four-digit amount where Node.js does not.
 - Only `money` is rounded when the model is built. A column of `number` shows two decimals, and its computed total adds the unrounded values.
 - `jsonOf` writes the model; nothing here reads it back yet, so a renderer cannot take a model that another language built.
 - No file was opened in Microsoft Office by the tests; they read the files with exceljs and as XML.

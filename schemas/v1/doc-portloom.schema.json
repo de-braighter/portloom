@@ -61,7 +61,7 @@
       "description": "A Markdown subset: # to ###, paragraphs, lists, **bold**, *italic*, ![width in mm](image) and --- for a page break. Data never becomes markup."
     },
     "Labelled": {
-      "description": "{Label: expression}, or a list of paths whose labels come from their names.",
+      "description": "{Label: expression}, or a list whose entries are paths, with labels from their names, or {Label: expression} each. A label that is a whole number, such as a year, needs the list.",
       "oneOf": [
         {
           "type": "object",
@@ -74,7 +74,19 @@
           "type": "array",
           "minItems": 1,
           "items": {
-            "$ref": "#/$defs/Expression"
+            "oneOf": [
+              {
+                "$ref": "#/$defs/Expression"
+              },
+              {
+                "type": "object",
+                "minProperties": 1,
+                "maxProperties": 1,
+                "additionalProperties": {
+                  "$ref": "#/$defs/Expression"
+                }
+              }
+            ]
           }
         }
       ]
@@ -275,7 +287,11 @@
         "font": {
           "type": "string"
         },
-        "size": { "type": "number", "minimum": 4, "maximum": 72 },
+        "size": {
+          "type": "number",
+          "minimum": 4,
+          "maximum": 72
+        },
         "color": {
           "type": "string",
           "pattern": "^[0-9A-Fa-f]{6}$"
@@ -292,7 +308,7 @@
         },
         "group": {
           "type": "string",
-          "description": "The sign between thousands, such as \u2019. Default: that of the locale in the runtime that builds the document, so two runtimes may differ."
+          "description": "The sign between thousands, such as ’. Default: that of the locale in the runtime that builds the document, so two runtimes may differ."
         },
         "decimal": {
           "type": "string",

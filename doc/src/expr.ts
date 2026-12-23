@@ -36,7 +36,7 @@ export function parse(source: string): { expr: Expr; format?: Format } {
     let l = primary();
     for (;;) {
       const op = tokens[i] ?? "";
-      const level = LEVEL[op] ?? 0;
+      const level = Object.hasOwn(LEVEL, op) ? LEVEL[op]! : 0; // a name such as toString is no operator
       if (level < min) return l;
       i++;
       l = { t: "bin", op, l, r: binary(level + 1) };
@@ -70,7 +70,7 @@ function lookup(path: string, scope: Scope): unknown {
   if (!s) throw new Error(`"${path}" is not in the data`);
   let v: unknown = s.vars[head];
   for (const key of rest) {
-    if (v === null || typeof v !== "object" || !Object.hasOwn(v, key)) throw new Error(`"${path}" is not in the data`);
+    if (v === null || typeof v !== "object" || Array.isArray(v) || !Object.hasOwn(v, key)) throw new Error(`"${path}" is not in the data`);
     v = (v as Record<string, unknown>)[key];
   }
   return v ?? undefined;
@@ -87,7 +87,7 @@ const digitsOf = (v: unknown, e: Expr): number => {
 const show = (e: Expr): string => e.t === "lit" ? String(e.v) : e.t === "path" ? e.p : e.t === "call" ? `${e.fn}(…)` : `${show(e.l)} ${e.op} ${show(e.r)}`;
 export const asRows = (v: unknown, name: string): Record<string, unknown>[] => {
   if (!Array.isArray(v)) throw new Error(`"${name}" is not a list`);
-  return v.map((x) => (x !== null && typeof x === "object" ? x : { value: x }));
+  return v.map((x) => (x !== null && typeof x === "object" && !Array.isArray(x) ? x : { value: x }));
 };
 
 export function evaluate(e: Expr, scope: Scope): unknown {
@@ -124,7 +124,7 @@ export function evaluate(e: Expr, scope: Scope): unknown {
 
 /** A live formula over the row's own columns; values that no column shows become constants. */
 export function toFormula(e: Expr, scope: Scope, columns: ReadonlyMap<string, number>): Formula | undefined {
-  if (e.t !== "bin" || LEVEL[e.op] === 1) return undefined;
+  if (e.t !== "bin" || LEVEL[e.op] === 1 || isNegativeLiteral(e)) return undefined;
   const parts = (x: Expr): (string | { col: number })[] => {
     if (x.t === "bin") return ["(", ...parts(x.l), x.op, ...parts(x.r), ")"];
     const col = x.t === "path" ? columns.get(x.p) : undefined;

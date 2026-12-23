@@ -90,6 +90,7 @@ export function build(source: Source, data?: Map_, themeFile?: Source, options: 
   for (const key of [...SIGNS, "font", "color", "locale", "currency", "total"]) if (baseYaml[key] !== undefined && typeof baseYaml[key] !== "string") throw new Error(`theme: ${key} must be a text`);
   const size = baseYaml.size;
   if (size !== undefined && (typeof size !== "number" || !(size >= SMALLEST_SIZE && size <= LARGEST_SIZE))) throw new Error(`theme: size must be a number from ${SMALLEST_SIZE} to ${LARGEST_SIZE}`);
+  try { Intl.getCanonicalLocales(String(baseYaml.locale ?? DEFAULT_THEME.locale)); } catch { throw new Error(`theme: locale "${String(baseYaml.locale)}" is not a language tag`); }
   const theme = { ...DEFAULT_THEME, ...Object.fromEntries(Object.entries(baseYaml).filter(([k]) => !LAYOUT.includes(k))) } as Theme;
   if (expressions === Expressions.core) refuseComputation(own, baseYaml);
   const root: Scope = { vars: data ?? (isMap(own.data) ? own.data : {}) };
@@ -105,6 +106,7 @@ export function build(source: Source, data?: Map_, themeFile?: Source, options: 
 }
 
 function pageOf(theme: Map_, own: Map_): Page {
+  for (const given of [theme.page, own.page]) if (given !== undefined && given !== null && !isMap(given)) throw new Error("expected {size, landscape, margin}");
   const p: Map_ = { size: "A4", landscape: false, margin: 20, ...(theme.page as Map_ | undefined), ...(own.page as Map_ | undefined) };
   only(p, ["size", "landscape", "margin"], "page");
   if (p.size !== "A4" && p.size !== "LETTER") throw new Error(`size "${String(p.size)}" is unknown, allowed: A4, LETTER`);
@@ -194,8 +196,14 @@ function row(item: Map_, scope: Scope, ctx: Ctx, where: string): Block {
 
 /** `{Label: expression}` or the short form `[path, path]`, whose labels come from the paths. */
 function named(v: unknown): [string, string][] {
-  if (isMap(v)) return Object.entries(v).map(([k, e]) => [k, String(e)]);
+  if (isMap(v)) {
+    // JavaScript moves a key that is a whole number before the others, so a map cannot keep such a label in its place.
+    for (const label of Object.keys(v)) if (/^(0|[1-9]\d*)$/.test(label)) throw new Error(`the label "${label}" is a whole number, which a map does not keep in its place; write a list of {Label: expression}`);
+    return Object.entries(v).map(([k, e]) => [k, String(e)]);
+  }
   if (Array.isArray(v)) return v.map((e) => {
+    if (isMap(e) && Object.keys(e).length === 1) return [Object.keys(e)[0]!, String(Object.values(e)[0])] as [string, string]; // one key, checked
+
     const name = String(e).split("|")[0]!.trim().split(".").at(-1)!; // split never answers an empty list
     return [name.charAt(0).toUpperCase() + name.slice(1), String(e)];
   });
@@ -209,7 +217,9 @@ function cell(source: string, scope: Scope, ctx: Ctx): Cell {
 
 function table(item: Map_, scope: Scope, ctx: Ctx): Block {
   const data = asRows(evaluate(read(String(item.table), ctx).expr, scope), String(item.table));
-  const defs = named(item.columns ?? Object.keys(data[0] ?? {}));
+  const keys = Object.keys(data[0] ?? {});
+  if (item.columns === undefined && keys.some((k) => /^(0|[1-9]\d*)$/.test(k))) throw new Error("table: a key of the rows is a whole number, which does not keep its place; name the columns");
+  const defs = named(item.columns ?? keys);
   const parsed = defs.map(([, source]) => (source.includes("{") ? undefined : read(source, ctx)));
   const byPath = new Map(parsed.flatMap((p, i) => (p?.expr.t === "path" ? [[p.expr.p, i] as const] : [])));
   const rows = data.map((vars) => {
@@ -281,7 +291,7 @@ function text(source: string, scope: Scope, ctx: Ctx): Block[] {
       if (part === "**") bold = !bold;
       else if (part === "*") italic = !italic;
       else if (ctx.band && (part === "{page}" || part === "{pages}")) push({ text: "", page: part === "{page}" ? "current" : "total", ...(bold && { bold }), ...(italic && { italic }) });
-      else if (part) push({ text: part.startsWith("{") ? fill(part.slice(1, -1), scope, ctx) : part, ...(bold && { bold }), ...(italic && { italic }) });
+      else if (part) push({ text: part.startsWith("{") && part.endsWith("}") ? fill(part.slice(1, -1), scope, ctx) : part, ...(bold && { bold }), ...(italic && { italic }) });
     }
     return runs;
   };

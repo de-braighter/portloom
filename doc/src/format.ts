@@ -11,13 +11,13 @@ export function rounded(v: number, digits: number): number {
   const shortest = String(Math.abs(v));
   // A number that prints with an exponent is below any decimal that is kept, or too large to hold one.
   if (shortest.includes("e")) return Math.abs(v) < 1 ? 0 : v;
-  const scaled = Number(`${shortest}e${digits}`);
-  if (scaled >= MOST_EXACT) return v;
-  const answer = Math.sign(v) * Number(`${Math.round(scaled)}e-${digits}`);
+  const [whole = "0", fraction = ""] = shortest.split(".");
+  if (fraction.length <= digits) return v === 0 ? 0 : v;
+  // The digits are rounded as a whole number, so no binary fraction decides a half.
+  const kept = (BigInt(whole + fraction.slice(0, digits)) + (fraction[digits]! >= "5" ? 1n : 0n)).toString().padStart(digits + 1, "0"); // longer than digits, checked above
+  const answer = Math.sign(v) * Number(`${kept.slice(0, kept.length - digits)}.${kept.slice(kept.length - digits)}`);
   return answer === 0 ? 0 : answer; // never -0, which would show as -0.00
 }
-/** From here on a number no longer holds every integer, so its decimals cannot be rounded. */
-const MOST_EXACT = 2 ** 53;
 const DAY = /^(\d{4})-(\d\d)-(\d\d)(?:T.*)?$/;
 /** The day as the text writes it. A time after it is left out, so no time zone moves the day; a day that no calendar holds is refused. */
 function dayOf(text: string): Date {
@@ -36,6 +36,7 @@ export function infer(v: unknown, format?: Format): Cell {
   if (v !== undefined && typeof v === "object") throw new Error("an object or a list cannot be shown as a value");
   if (format && ["number", "int", "money", "percent"].includes(format) && v !== undefined && typeof v !== "number")
     throw new Error(`format "${format}" needs a number, not "${String(v)}"`);
+  if (Object.is(v, -0)) return infer(0, format); // a zero has no sign to show
   if (format === "money" && typeof v === "number") return { value: rounded(v, MONEY_DIGITS), format };
   return { value: v as Value, format: format ?? (typeof v === "number" ? (Number.isInteger(v) ? "int" : "number") : "text") };
 }
