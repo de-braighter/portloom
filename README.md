@@ -1,5 +1,9 @@
 # Portloom
 
+> **Portloom is retired.** Its successor is [Declarative Hexagon](https://github.com/de-braighter/declarative-hexagon). This repository stays readable under its licence, but it gets no further changes.
+
+---
+
 > **Declare topology. Write only the delta.**  
 > One OpenAPI 3.1 contract · 4 core backend primitives · 4 core UI primitives · Zero generated controller/repository boilerplate.  
 > **Showroom & Live YAML Playground:** [portloom.de-braighter.cloud](https://portloom.de-braighter.cloud) · **Repository:** [github.com/de-braighter/portloom](https://github.com/de-braighter/portloom) · **License:** [Apache-2.0](LICENSE)
